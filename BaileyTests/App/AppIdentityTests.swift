@@ -443,7 +443,7 @@ final class AppIdentityTests: XCTestCase {
         let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
         let browser = try XCTUnwrap(main.items.first { $0.title == String(localized: "Browser", table: "Browser") }?.submenu)
         let commands: [(NSMenu, ShortcutCommand)] = [
-            (workspace, .showProjects), (project, .addSSHItems), (project, .closeProject),
+            (project, .addSSHItems), (project, .closeProject),
             (browser, .newBrowserTab), (browser, .stopLoading), (browser, .openInDefaultBrowser)
         ]
         for (menu, command) in commands {
@@ -558,7 +558,7 @@ final class AppIdentityTests: XCTestCase {
         let workspace = try XCTUnwrap(main.items.first { $0.title == WorkspaceMenuTitles.workspace }?.submenu)
         let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
         let tabs = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.tabs }?.submenu)
-        let projectTool = String(localized: "Projects Tab", table: "Interface")
+        let retiredProjectTools = ["Projects Tab", "项目标签页"]
         let filesTool = String(localized: "File Manager", table: "Sidebar")
         let gitTool = String(localized: "Git Manager", table: "Sidebar")
         for (menu, title, key, modifiers): (NSMenu, String, String, NSEvent.ModifierFlags) in [
@@ -584,10 +584,10 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertTrue(item.keyEquivalent.isEmpty, "Without a focused workspace, the tab shortcut is not registered.")
             XCTAssertFalse(item.isEnabled)
         }
-        let tools = Array(workspace.items.suffix(3))
-        XCTAssertEqual(tools.map(\.title), [projectTool, filesTool, gitTool])
+        let tools = Array(workspace.items.suffix(2))
+        XCTAssertEqual(tools.map(\.title), [filesTool, gitTool])
+        XCTAssertFalse(workspace.items.contains { retiredProjectTools.contains($0.title) })
         XCTAssertTrue(tools.allSatisfy { !$0.hasSubmenu })
-        XCTAssertTrue(tools.first?.keyEquivalent.isEmpty == true)
         for (title, key) in [(filesTool, "e"), (gitTool, "g")] {
             let item = try XCTUnwrap(tools.first { $0.title == title })
             XCTAssertEqual(item.keyEquivalent, key)
@@ -598,7 +598,7 @@ final class AppIdentityTests: XCTestCase {
         }
         XCTAssertFalse(workspace.items.contains { ["Show Panels", "显示面板"].contains($0.title) })
         let nonTopLevelTitles = ["Panel", "面板", "View", "显示", WorkspaceMenuTitles.space,
-                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, projectTool, filesTool, gitTool]
+                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, filesTool, gitTool] + retiredProjectTools
         XCTAssertFalse(main.items.contains { nonTopLevelTitles.contains($0.title) })
         let unchangedTopLevelTitles = [
             String(localized: "File", table: "Interface"),

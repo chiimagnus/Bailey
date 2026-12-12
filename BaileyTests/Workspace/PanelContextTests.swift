@@ -91,6 +91,29 @@ final class PanelContextTests: XCTestCase {
         }
     }
 
+    func testExplorerRootAndRowsShareSyncedTarget() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-explorer-target-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([folder])
+        let project = try XCTUnwrap(manager.selectedProject)
+        manager.showPanel(.files)
+        project.filesRootExpanded = true
+        _ = await project.syncFiles(isCurrent: { true })
+        let target = ProjectFilesTarget(manager: manager, project: project, git: manager.git)
+        XCTAssertTrue(target.isCurrentRoot)
+        XCTAssertTrue(target.isCurrent)
+        project.filesRootExpanded = false
+        XCTAssertTrue(target.isCurrentRoot, "A collapsed root still accepts its own drop")
+        XCTAssertFalse(target.isCurrent)
+        manager.close(project)
+        XCTAssertFalse(target.isCurrentRoot)
+        XCTAssertFalse(target.isCurrent)
+    }
+
     func testNewFileKeepsCurrentFileTreeIdentityAfterSync() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-files-target-" + UUID().uuidString)
@@ -199,6 +222,34 @@ final class PanelContextTests: XCTestCase {
         XCTAssertNil(project.fileTree.draft)
         XCTAssertNil(manager.selectedProject?.fileTree.draft)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+    }
+
+    func testRootMenuCreatesInsideCollapsedBackgroundProject() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([a, b])
+        let first = try XCTUnwrap(manager.projects.first { $0.customDirectory == a.path })
+        let second = try XCTUnwrap(manager.projects.first { $0.customDirectory == b.path })
+        manager.selectProject(id: second.id)
+        first.filesRootExpanded = false
+        let action = manager.newItemAction(isDirectory: false, in: first, directory: a.path, activatesProject: true)
+        await action()
+        XCTAssertTrue(manager.selectedProject === first)
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(first.fileTree.draft?.parentDir, a.path)
+        let written = await first.fileTree.commitDraft(name: "created.txt")
+        XCTAssertEqual(written, a.appendingPathComponent("created.txt").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: b.appendingPathComponent("created.txt").path))
+        let stale = manager.newItemAction(isDirectory: true, in: second, directory: b.path, activatesProject: true)
+        manager.close(second)
+        await stale()
+        XCTAssertNil(second.fileTree.draft)
+        XCTAssertTrue(manager.selectedProject === first)
     }
 
     func testRemountedFilesReusesTrustedTargetDuringPendingRefresh() async throws {
@@ -425,6 +476,8 @@ final class PanelContextTests: XCTestCase {
         for index in 0..<6 {
             let project = projects[index % 2]
             manager.selectedProjectID = project.id
+            XCTAssertEqual(project.filesRootExpanded, true)
+            XCTAssertEqual(projects[1 - index % 2].filesRootExpanded, false)
             _ = await project.syncFiles(isCurrent: { manager.selectedProject === project })
             XCTAssertEqual(project.fileTree.items.count, 3_001)
             XCTAssertTrue(project.fileTree.items.allSatisfy { $0.path.hasPrefix(roots[index % 2].path + "/") })

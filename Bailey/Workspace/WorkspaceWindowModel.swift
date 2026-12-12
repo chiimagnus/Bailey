@@ -152,12 +152,18 @@ final class WorkspaceWindowModel {
             guard selectedProjectID != oldValue else { return }
             if fileHistoryRequest != nil { fileHistoryRequest = nil }
             tabSwitcher.cancel()
-            if let oldValue {
-                let previous = projects.first { $0.id == oldValue }
-                previous?.dock.clearContextTarget()
-                previous?.tabs.forEach { $0.content.deactivate() }
+            let previous = oldValue.flatMap { id in projects.first { $0.id == id } }
+            let project = selectedProject
+            let settings = AppSettings.shared
+            if settings.filesAutoCollapsePreviousProject, let previous, let project,
+               !settings.spacesEnabled || spaceID(for: previous.id) == spaceID(for: project.id) {
+                previous.filesRootExpanded = false
+                project.filesRootExpanded = true
             }
-            if let project = selectedProject {
+            previous?.dock.clearContextTarget()
+            previous?.tabs.forEach { $0.content.deactivate() }
+            if let project {
+                if project.filesRootExpanded == nil { project.filesRootExpanded = true }
                 project.dock.clearContextTarget()
                 project.dock.reconcileLayout()
             }
@@ -887,25 +893,28 @@ final class WorkspaceWindowModel {
         return isCurrent() && editsNeedingSave(in: targets).isEmpty
     }
 
-    func close(_ project: Project) {
-        guard canStartProjectRemoval(project) else { return }
-        let edits = editsNeedingSave(in: [project])
-        guard !edits.isEmpty else {
-            if let closed = closedProject(project) { rememberClosed(.project(closed)) }
-            removeProjects([project])
-            return
+    func close(_ project: Project) { closeProjects([project]) }
+
+    func closeProjects(_ targets: [Project]) {
+        guard !targets.isEmpty, targets.allSatisfy(canStartProjectRemoval) else { return }
+        let edits = editsNeedingSave(in: targets)
+        func finish(_ owner: WorkspaceWindowModel) {
+            for project in targets {
+                if let closed = owner.closedProject(project) { owner.rememberClosed(.project(closed)) }
+            }
+            owner.removeProjects(targets)
         }
+        guard !edits.isEmpty else { finish(self); return }
         edits.forEach { $0.suspendAutoSaveForClose(true) }
         Task { [weak self] in
             guard let self else {
                 edits.forEach { $0.suspendAutoSaveForClose(false) }
                 return
             }
-            guard await saveBeforeRemovingProjects([project], edits: edits, isCurrent: {
-                !self.isClosed && self.projects.contains { $0 === project }
-            }), canStartProjectRemoval(project), editsNeedingSave(in: [project]).isEmpty else { return }
-            if let closed = closedProject(project) { rememberClosed(.project(closed)) }
-            removeProjects([project])
+            guard await saveBeforeRemovingProjects(targets, edits: edits, isCurrent: {
+                !self.isClosed && targets.allSatisfy { target in self.projects.contains { $0 === target } }
+            }), targets.allSatisfy(canStartProjectRemoval), editsNeedingSave(in: targets).isEmpty else { return }
+            finish(self)
         }
     }
 
@@ -1312,7 +1321,8 @@ final class WorkspaceWindowModel {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
               let project = selectedProject, let item = project.dock.activeGroup?.selected else { return nil }
         switch item {
-        case .projects, .files, .git: return .panel
+        case .projects: return nil
+        case .files, .git: return .panel
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal
@@ -1461,7 +1471,6 @@ final class WorkspaceWindowModel {
         let context = project.panelContext
         let tree = project.fileTree
         let root = context.cwd
-        let revision = context.connectionRevision
         let hasCurrentTree = tree.matchesIndexTarget(root: root, context: context)
         let directory: String
         if hasCurrentTree, project.dock.activeGroup?.selected == .files {
@@ -1473,13 +1482,29 @@ final class WorkspaceWindowModel {
         } else {
             directory = root
         }
+        return newItemAction(isDirectory: isDirectory, in: project, directory: directory)
+    }
+
+    /// A root context menu captures its own project and directory, even when collapsed.
+    func newItemAction(isDirectory: Bool, in project: Project, directory: String,
+                       activatesProject: Bool = false) -> (@MainActor () async -> Void) {
+        let context = project.panelContext
+        let revision = context.connectionRevision
+        let tree = project.fileTree
         return { [weak self] in
             guard let self, !isClosed,
-                  selectedProjectID == project.id, project.matchesPanelTarget(context.identity),
-                  context.connectionRevision == revision else { return }
+                  displayedProjects.contains(where: { $0 === project }),
+                  project.matchesPanelTarget(context.identity), context.connectionRevision == revision else { return }
+            if activatesProject {
+                selectProject(id: project.id)
+                tree.clearExplicitSelection()
+                tree.focusRoot()
+            }
+            guard selectedProjectID == project.id else { return }
+            project.filesRootExpanded = true
             showPanel(.files)
             guard await tree.sync(
-                root: root, backend: context.backend, scope: context.scope,
+                root: context.cwd, backend: context.backend, scope: context.scope,
                 panelIdentity: context.identity, connectionRevision: revision
             ), context.connectionRevision == revision,
                 selectedProjectID == project.id, project.matchesPanelTarget(context.identity)
@@ -2223,11 +2248,11 @@ final class WorkspaceWindowModel {
             }) ?? groups.last {
                 project.dock.place(item, in: target.id)
             }
-        } else if item == .projects, dockLayout.root.group(containing: .projects) == nil,
+        } else if item == .files, dockLayout.root.group(containing: .files) == nil,
                   let target = groups.first {
             dockLayout.root = dockLayout.root.editingGroup(target.id) { group in
-                group.items.insert(.projects, at: 0)
-                group.selected = .projects
+                group.items.insert(.files, at: 0)
+                group.selected = .files
             }
             requestSave()
         }
@@ -2288,6 +2313,7 @@ final class WorkspaceWindowModel {
                 return
             }
             // The menu already selected the intended row; opening its panel is not an auto reveal.
+            project.filesRootExpanded = true
             openingFilesAfterExplicitReveal = true
             defer { openingFilesAfterExplicitReveal = false }
             showPanel(.files)

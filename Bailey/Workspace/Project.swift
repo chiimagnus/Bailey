@@ -43,6 +43,8 @@ final class Project: nonisolated Identifiable {
     }
     /// File browser state belongs to the project, not a transient tool tab.
     let fileTree = FileTreeModel()
+    /// nil until the project is first selected or its root is explicitly opened.
+    var filesRootExpanded: Bool?
     @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
     let dock: DockWorkspaceModel
     private var storedTabs: [PaneTab] = []
@@ -259,7 +261,7 @@ final class Project: nonisolated Identifiable {
         })
     }
 
-    /// Synchronize only the selected project's fixed Files root.
+    /// Synchronize this project's fixed Files root under the caller's presentation lease.
     func syncFiles(isCurrent: () -> Bool) async -> PanelContext.Identity? {
         guard isCurrent() else { return nil }
         let context = panelContext
@@ -1120,7 +1122,8 @@ final class Project: nonisolated Identifiable {
     func selectPanel(_ item: DockItem) {
         switch item {
         case .tab(let id): selectTab(id)
-        case .projects, .files, .git, .filePreview: dock.select(item)
+        case .projects: break
+        case .files, .git, .filePreview: dock.select(item)
         }
     }
 

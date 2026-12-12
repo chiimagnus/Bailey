@@ -247,10 +247,10 @@ private struct MainMenuActions {
                 if command == .nextTab { owner.selectNextPanel() }
                 else { owner.selectPreviousPanel() }
             }
-        case .showProjects: return { owner.showPanel(.projects) }
-        case .showFiles, .showGit:
+        case .showFiles: return { owner.showPanel(.files) }
+        case .showGit:
             guard owner.selectedProject != nil else { return nil }
-            return { owner.showPanel(command == .showFiles ? .files : .git) }
+            return { owner.showPanel(.git) }
         case .toggleLeftPanels, .toggleRightPanels:
             let side: DockSide = command == .toggleLeftPanels ? .left : .right
             guard owner.selectedProject?.dock.root.sideGroups(side).isEmpty == false else { return nil }
@@ -713,15 +713,6 @@ private struct BaileyCommands: Commands {
             }
 
             Divider()
-
-            Button {
-                actions.run(.showProjects)
-            } label: {
-                ToolMenuLabel(item: .projects, title: String(localized: "Projects Tab", table: "Interface"),
-                              project: manager?.selectedProject, presentation: menuPresentation)
-            }
-            .keyboardShortcut(menuShortcut(.showProjects))
-            .disabled(!actions.enabled(.showProjects))
 
             Button(action: { actions.run(.showFiles) }) {
                 ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),

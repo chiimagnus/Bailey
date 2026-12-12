@@ -80,7 +80,15 @@ struct ProjectRowReorder {
     func offset(_ id: UUID, to slot: Int) -> CGFloat {
         guard drag != nil, let start = frames[id], start.slot != slot,
               let target = frames.values.first(where: { $0.slot == slot }) else { return 0 }
-        return target.top - start.top
+        guard let source = drag?.source, let sourceFrame = frames[source] else { return 0 }
+        if source == id {
+            return target.top - start.top + (slot > start.slot ? target.height - start.height : 0)
+        }
+        let following = frames.values.first { $0.slot == sourceFrame.slot + 1 }
+        let preceding = frames.values.first { $0.slot == sourceFrame.slot - 1 }
+        let gap = following.map { $0.top - sourceFrame.top - sourceFrame.height }
+            ?? preceding.map { sourceFrame.top - $0.top - $0.height } ?? 0
+        return (slot > start.slot ? 1 : -1) * (sourceFrame.height + max(0, gap))
     }
 
     private func slot(at point: CGPoint) -> Int? {
@@ -94,6 +102,8 @@ nonisolated struct ProjectRowFrame: Equatable, Sendable {
     let slot: Int
     let top: CGFloat
     let bounds: CGRect
+    var extent: CGFloat? = nil
+    var height: CGFloat { extent ?? bounds.height }
 }
 
 extension View {
@@ -109,7 +119,7 @@ extension View {
                     let visible = viewport.map { rect.intersection($0) } ?? rect
                     let origin = geometry.frame(in: .global).origin
                     return ProjectRowFrame(slot: slot, top: origin.y,
-                        bounds: visible.offsetBy(dx: origin.x, dy: origin.y))
+                        bounds: visible.offsetBy(dx: origin.x, dy: origin.y), extent: rect.height)
                 } action: { frame in
                     reorder.wrappedValue.frames[id] = frame
                 }

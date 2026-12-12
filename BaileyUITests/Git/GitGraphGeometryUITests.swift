@@ -859,7 +859,7 @@ final class GitGraphGeometryUITests: XCTestCase {
                       "The selected checkout must have a physically hittable current menu action")
         actionable.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         let openedProject = app.buttons.matching(identifier: "bailey.project.row")
-            .matching(NSPredicate(format: "label CONTAINS %@", first.path)).firstMatch
+            .matching(NSPredicate(format: "value == %@", first.path)).firstMatch
         XCTAssertTrue(openedProject.waitForExistence(timeout: 15),
                       "Only the refreshed Worktree menu can open the selected checkout")
         let selectedProject = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

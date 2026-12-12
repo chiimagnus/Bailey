@@ -68,13 +68,13 @@ PDF 内部跳转显示目标页码；没有链接导航的普通预览不增加�
 | --- | --- |
 | [Theme.swift](../Bailey/App/Theme.swift) | 应用外观、终端主题解析、窗口背景、强调色和分隔线 |
 | [PanelTypography.swift](../Bailey/UI/Panels/PanelTypography.swift) | 面板与 Markdown 阅读文字的相对字号缩放 |
-| [TreeRowStyle.swift](../Bailey/Shared/Tree/TreeRowStyle.swift) | 文件／Git 树的尺寸与共享行、Projects／命令面板的状态视觉 |
+| [TreeRowStyle.swift](../Bailey/Shared/Tree/TreeRowStyle.swift) | 文件／Git 树的尺寸与共享行、项目根节点／命令面板的状态视觉 |
 | [WorkspaceChrome.swift](../Bailey/UI/Components/WorkspaceChrome.swift) | 标签、工具按钮及其共享外壳 |
 | [WindowChrome.swift](../Bailey/UI/Components/WindowChrome.swift) | 原生窗口接入与窗口外壳 |
 
 外观支持系统、浅色、深色。工作区与终端共用所选配色，每种外观各自保存。
 默认直接使用 GitHub Light Default 和 GitHub Dark Default，其他主题按各自的 Ghostty 配色呈现。
-Dock 根按实际外观解析并绘制唯一工作区底色。Files、Git、Projects 与空面板继承该底色，不再各画一层；
+Dock 根按实际外观解析并绘制唯一工作区底色。Files、Git 与空面板继承该底色，不再各画一层；
 图谱轨道的遮罩与对比度也按同一底色计算。终端、编辑器等原生内容表面按各自契约同步主题。
 动态配色应更新现有表面，不重新创建内容；不要让缓存的动态 `NSColor` 留下旧底色。
 主题变更的观察必须覆盖实际绘制背景的子树；原生 Diff 分栏线每次渲染都重算 `CGColor`，
@@ -151,9 +151,9 @@ Bailey 的活动 Dock 组不绘制强调色外框，也不整体降低非活动�
 每组仍保留自己的 selected 标签背景：前台活动组使用主题色，
 后台组保留中性底色；前台 selected 标签的文字和图标对比度更强。
 命令面板或 Sheet 接管输入时不制造假聚焦。
-Projects 当前项目同样使用活动／非活动的选中底色，独立键盘游标仅有描边。
+文件管理器中的当前项目根节点同样使用活动／非活动的选中底色，独立键盘游标仅有描边。
 Hover 与拖放预览不等于原生第一响应者；文件／Git 树行规则一致。
-Projects 和 Dock 标签的右键目标仅显示临时细边框，不能同时叠加蓝色底色，
+项目根节点和 Dock 标签的右键目标仅显示临时细边框，不能同时叠加蓝色底色，
 不切换非活动内容；菜单取消后立即撤销描边及临时关闭目标。
 Dock 标签的右键目标仅在菜单期间优先作为 ⌘W 的关闭目标。
 命令面板当前结果使用选中底色，⌃Tab 的预览候选使用键盘游标描边；
@@ -215,7 +215,7 @@ Git 确认、分支／Tag 表单、归档和提交动作的选项及目标归 [G
 `Interface` 负责菜单、命令面板、标签和窗口，`InfoPlist` 负责权限说明，
 `ServicesMenu` 负责 Finder 服务。调用必须指定正确表，移动文案同步修改 `table`。
 
-面板统一称项目、文件管理器、Git 管理器、浏览器、终端与编辑器；
+面板统一称文件管理器、Git 管理器、浏览器、终端与编辑器；
 文件搜索结果仍叫文件，不把内容名称和面板名称混同。
 
 使用完整句子、复数形式和正确占位符，不拼接翻译片段；保留快捷键与产品名称。

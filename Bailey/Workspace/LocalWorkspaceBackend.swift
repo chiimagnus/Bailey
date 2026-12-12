@@ -117,32 +117,45 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
     // MARK: - Files
 
     @concurrent func list(directory: String) async throws -> [WorkspaceEntry] {
-        let names = try FileManager.default.contentsOfDirectory(atPath: directory)
-        return names.map { name in
-            let path = (directory as NSString).appendingPathComponent(name)
-            var info = Darwin.stat()
-            // lstat describes the link itself, and its mode already answers
-            // "directory?" for everything that is not a link. Only a link
-            // needs the second, symlink-following call.
-            guard lstat(path, &info) == 0 else {
-                return WorkspaceEntry(name: name, isDirectory: false, isSymlink: false)
+        guard !directory.utf8.contains(0) else { throw CocoaError(.fileReadInvalidFileName) }
+        func readError() -> NSError {
+            NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: directory])
+        }
+        guard let handle = opendir(directory) else { throw readError() }
+        defer { closedir(handle) }
+        let descriptor = dirfd(handle)
+        let fileManager = FileManager.default
+        var entries: [WorkspaceEntry] = []
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let entry = readdir(handle) else {
+                if errno != 0 { throw readError() }
+                return entries
             }
-            guard (info.st_mode & S_IFMT) == S_IFLNK else {
-                return WorkspaceEntry(
-                    name: name,
-                    isDirectory: (info.st_mode & S_IFMT) == S_IFDIR,
-                    isSymlink: false
-                )
+            let length = Int(entry.pointee.d_namlen)
+            let type = Int32(entry.pointee.d_type)
+            let value: WorkspaceEntry? = withUnsafePointer(to: &entry.pointee.d_name) { buffer in
+                buffer.withMemoryRebound(to: CChar.self, capacity: length + 1) { name in
+                    if name[0] == 46 && (length == 1 || (length == 2 && name[1] == 46)) { return nil }
+                    let text = fileManager.string(withFileSystemRepresentation: name, length: length)
+                    var isSymlink = type == DT_LNK
+                    var isDirectory = type == DT_DIR
+                    var info = Darwin.stat()
+                    // APFS supplies the type in each directory entry. Other
+                    // filesystems may require a metadata read; only links
+                    // need to inspect their target to determine expandability.
+                    if type == DT_UNKNOWN && fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                        isSymlink = (info.st_mode & S_IFMT) == S_IFLNK
+                        isDirectory = (info.st_mode & S_IFMT) == S_IFDIR
+                    }
+                    if isSymlink {
+                        isDirectory = fstatat(descriptor, name, &info, 0) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
+                    }
+                    return WorkspaceEntry(name: text, isDirectory: isDirectory, isSymlink: isSymlink)
+                }
             }
-            var isDirectory: ObjCBool = false
-            let resolved = FileManager.default.fileExists(
-                atPath: path, isDirectory: &isDirectory
-            )
-            return WorkspaceEntry(
-                name: name,
-                isDirectory: resolved && isDirectory.boolValue,
-                isSymlink: true
-            )
+            if let value { entries.append(value) }
         }
     }
 

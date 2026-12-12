@@ -197,6 +197,13 @@ struct FileManagerSettingsSections: View {
 
     var body: some View {
         Section {
+            Toggle(String(localized: "Collapse previous project when switching projects", table: "Settings"),
+                   isOn: $settings.filesAutoCollapsePreviousProject)
+                .accessibilityIdentifier("bailey.settings.files.autoCollapsePreviousProject")
+        } footer: {
+            Text(String(localized: "Keeps directory expansion inside each project. Switching spaces preserves their roots.", table: "Settings"))
+        }
+        Section {
             SettingsRulesEditor(
                 label: String(localized: "Excluded file patterns", table: "Settings"),
                 height: 108, saved: settings.filesExclude, draft: $draft,

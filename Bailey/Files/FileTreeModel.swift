@@ -126,6 +126,21 @@ final class FileTreeModel {
     private var visibleDirectorySymlinks: Set<String> = []
     private var presentation = VisibleRows([])
     var items: [Item] { presentation.rows }
+    func displayRows(includingDraft: Bool) -> [Item] {
+        includingDraft ? presentation.rows : presentation.navigableRows
+    }
+
+    func displayRowIndex(of path: String, includingDraft: Bool) -> Int? {
+        if includingDraft {
+            if path == visibleDraftPath { return presentation.draftIndex }
+            return presentation.positions[path]
+        }
+        return presentation.navigationIndex(of: path)
+    }
+
+    func displayRowCount(includingDraft: Bool) -> Int {
+        includingDraft ? presentation.rows.count : navigationCount
+    }
     var visibleDraftPath: String? { presentation.draftIndex.map { presentation.rows[$0].path } }
     @ObservationIgnored private var orderedSelectionCache: [String]?
     private(set) var contentRevision: UInt64 = 0
@@ -278,6 +293,26 @@ final class FileTreeModel {
     }
 
     var selectedItem: Item? { selectedPath.flatMap { visibleItem(at: $0) } }
+
+    // The explorer combines roots with each model's indexed visible rows; no
+    // flattened copy of a large directory is needed for keyboard navigation.
+    var navigationCount: Int { presentation.rows.count - (presentation.draftIndex == nil ? 0 : 1) }
+    func navigationIndex(of path: String) -> Int? { presentation.navigationIndex(of: path) }
+    func navigationItem(at index: Int) -> Item? {
+        guard index >= 0, index < navigationCount else { return nil }
+        let offset = presentation.draftIndex.map { $0 <= index } == true ? 1 : 0
+        return presentation.rows[index + offset]
+    }
+
+    /// The project root is a navigation target, never a removable file row.
+    func focusRoot() {
+        interactionRevision &+= 1
+        selectedPath = nil
+        selectedCompactPath = nil
+        selectionAnchorPath = nil
+        contextMenuTargetPath = nil
+        activeDrag = nil
+    }
 
     private var orderedSelectedPaths: [String] {
         // Read both observable inputs even on a cache hit.
@@ -489,6 +524,18 @@ final class FileTreeModel {
             !$0.isDraft && $0.isDirectory && !$0.compactPrefix.isEmpty
                 && $0.compactComponents.contains { $0.path == path }
         }
+    }
+
+    /// A compact directory row is indexed by its terminal path. Walk only
+    /// the ancestors of the visible item rather than scanning the whole tree.
+    func visibleParent(of item: Item) -> Item? {
+        var path = item.path[...]
+        while let separator = path.lastIndex(of: "/") {
+            path = path[..<separator]
+            guard path.count >= rootPath.count, path != rootPath else { return nil }
+            if let parent = visibleItem(at: String(path)), parent.isDirectory { return parent }
+        }
+        return nil
     }
 
     func nextVisibleChild(of item: Item) -> Item? {

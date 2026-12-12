@@ -2426,7 +2426,7 @@ final class MarkdownPreviewUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 8))
         projects.click()
         fileMenu.click()

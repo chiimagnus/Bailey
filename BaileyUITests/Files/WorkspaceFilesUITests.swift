@@ -38,18 +38,14 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(app.menuItems["Hide Excluded Files"].waitForExistence(timeout: 8))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
-        let header = WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app)
-        XCTAssertTrue(header.waitForExistence(timeout: 8))
-        header.click()
-        XCTAssertTrue(app.menuItems["Hide Excluded Files"].waitForExistence(timeout: 8))
-        // The header popup and File main menu share a title; activate the header menu itself.
-        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
-        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app).exists)
+        app.menuBarItems["File"].click()
+        app.menuItems["Hide Excluded Files"].click()
         let hidden = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"), object: excluded
         )
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 12), .completed,
-                       "The Files header and the system menu must share one visibility state")
+                       "The system menu must restore the original visibility state")
         XCTAssertTrue(WorkspaceUITestSupport.fileRow(visible, in: window).exists)
         app.menuBarItems["File"].click()
         XCTAssertTrue(app.menuItems["Show Excluded Files"].waitForExistence(timeout: 8))
@@ -314,17 +310,11 @@ final class WorkspaceFilesUITests: XCTestCase {
                        "real hidden editor bytes\n")
         checkQuickOpen(hiddenIsSearchable: false)
 
-        let menu = WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app)
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.click()
-        let showExcluded = WorkspaceUITestSupport.menuItem("Show Excluded Files", in: menu)
-        XCTAssertTrue(showExcluded.waitForExistence(timeout: 8))
-        showExcluded.click()
+        app.menuBarItems["File"].click()
+        app.menuItems["Show Excluded Files"].click()
         XCTAssertTrue(siblingRow.waitForExistence(timeout: 10))
-        menu.click()
-        let hideExcluded = WorkspaceUITestSupport.menuItem("Hide Excluded Files", in: menu)
-        XCTAssertTrue(hideExcluded.waitForExistence(timeout: 8))
-        hideExcluded.click()
+        app.menuBarItems["File"].click()
+        app.menuItems["Hide Excluded Files"].click()
         let hiddenAgain = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"), object: folder
         )
@@ -505,7 +495,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
 
         let remoteProject = main.buttons.matching(identifier: "bailey.project.row")
-            .matching(NSPredicate(format: "label CONTAINS %@", "SSH · " + host)).firstMatch
+            .matching(NSPredicate(format: "value BEGINSWITH %@", host + ":")).firstMatch
         XCTAssertTrue(remoteProject.waitForExistence(timeout: 20),
                       "Real isolated SSH project must be added through its window picker")
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
@@ -700,7 +690,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         let remoteWindow = app.windows.firstMatch
 
         let remoteProject = remoteWindow.buttons.matching(identifier: "bailey.project.row")
-            .matching(NSPredicate(format: "label CONTAINS %@", "SSH · " + host)).firstMatch
+            .matching(NSPredicate(format: "value BEGINSWITH %@", host + ":")).firstMatch
         XCTAssertTrue(remoteProject.waitForExistence(timeout: 20))
         remoteProject.click()
         XCTAssertTrue(remoteProject.isSelected, "The Finder rejection must target Windows SSH")
@@ -2195,23 +2185,27 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(last.isHittable)
         XCTAssertFalse(last.isSelected)
         app.typeKey(XCUIKeyboardKey.home, modifierFlags: [])
-        XCTAssertTrue(first.isHittable)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            first.exists && first.isHittable
+        }, object: nil)], timeout: 5), .completed)
         let initialFrame = first.frame
         app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
         let scrolled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            first.frame.minY < initialFrame.minY - 100
+            !first.exists || first.frame.minY < initialFrame.minY - 100
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [scrolled], timeout: 5), .completed,
                        "Repeated Page Down must actually scroll by more than a few rows")
         app.typeKey(XCUIKeyboardKey.pageUp, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.pageUp, modifierFlags: [])
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            first.isHittable
+            first.exists && first.isHittable
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed)
         XCTAssertFalse(first.isSelected)
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 0)
+        // Home and two Page Up keys return to the project root, not the first file.
+        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(" ", modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[0], in: window).waitForExistence(timeout: 15))
         XCTAssertTrue(first.isSelected,

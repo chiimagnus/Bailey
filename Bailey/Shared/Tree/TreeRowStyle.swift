@@ -340,8 +340,15 @@ enum TreeRowStyle {
         max(22, ceil(22 * scale))
     }
 
-    static func folderSymbol(expanded: Bool) -> String {
-        expanded ? "folder" : "folder.fill"
+    enum FolderKind: CaseIterable {
+        case local, remote
+
+        func symbol(expanded: Bool) -> String {
+            switch self {
+            case .local: expanded ? "folder" : "folder.fill"
+            case .remote: "globe"
+            }
+        }
     }
 
 }
@@ -445,6 +452,7 @@ struct TreeRowIcon: View {
     let row: TreeDisplayModel.Row
     var path: String? = nil
     let scale: CGFloat
+    var folderKind: TreeRowStyle.FolderKind = .local
 
     @ViewBuilder
     var body: some View {
@@ -452,7 +460,7 @@ struct TreeRowIcon: View {
         if row.isDirectory {
             let _ = themeChanges.revision
             let color = Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor).opacity(0.8)
-            let folder = Image(systemName: TreeRowStyle.folderSymbol(expanded: row.isExpanded))
+            let folder = Image(systemName: folderKind.symbol(expanded: row.isExpanded))
                 .font(.system(size: 11 * scale))
                 .foregroundStyle(color)
                 .frame(width: TreeRowStyle.iconSize * scale, height: TreeRowStyle.iconSize * scale)
@@ -589,12 +597,13 @@ struct TreeCompactSegment<MenuContent: View>: View {
     }
 }
 
-private struct TreeRowLabel: View {
+struct TreeRowLabel: View {
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
     let row: TreeDisplayModel.Row
     let iconPath: String
     let scale: CGFloat
+    var folderKind: TreeRowStyle.FolderKind = .local
     var directory: String? = nil
     var compactSegment: ((TreeDisplayModel.Row.CompactComponent, Int) -> AnyView)? = nil
 
@@ -603,7 +612,7 @@ private struct TreeRowLabel: View {
         let theme = Theme.terminal(dark: colorScheme == .dark)
         let text = Color(nsColor: theme.foregroundNSColor)
         HStack(spacing: TreeRowStyle.iconSpacing * scale) {
-            TreeRowIcon(row: row, path: iconPath, scale: scale)
+            TreeRowIcon(row: row, path: iconPath, scale: scale, folderKind: folderKind)
             ViewThatFits(in: .horizontal) {
                 labels(theme: theme, text: text)
                     .fixedSize(horizontal: true, vertical: false)

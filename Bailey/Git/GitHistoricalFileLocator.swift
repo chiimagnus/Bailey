@@ -33,11 +33,12 @@ enum HistoricalWorkingFileAction {
         isCurrentTarget: @escaping @MainActor () -> Bool
     ) {
         let context = project.panelContext
+        let connectionRevision = context.connectionRevision
         guard let window = manager.attachedWindow else { return }
         let isCurrent: @MainActor () -> Bool = {
             manager.selectedProject === project && manager.attachedWindow === window
                 && window.isKeyWindow && project.matchesPanelTarget(context.identity)
-                && project.panelContext.connectionRevision == context.connectionRevision
+                && project.panelContext.connectionRevision == connectionRevision
                 && isCurrentTarget()
         }
         guard isCurrent() else { return }

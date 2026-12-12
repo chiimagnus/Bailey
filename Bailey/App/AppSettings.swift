@@ -339,6 +339,8 @@ final class AppSettings {
         shortcutPreferences = candidate
     }
 
+    var filesAutoCollapsePreviousProject: Bool { didSet { save() } }
+
     private(set) var fileExclusions: FilesExcludeGlob
     var filesExclude: [String] { fileExclusions.patterns }
 
@@ -414,6 +416,7 @@ final class AppSettings {
             } ?? LongLineDisplayWidth.standard.rawValue
         ) ?? .standard
         restoreTerminalHistory = toml["terminal.restore-history"]?.bool ?? false
+        filesAutoCollapsePreviousProject = toml["files.auto-collapse-previous-project"]?.bool ?? true
         fileExclusions = toml["files.exclude"]?.strings.flatMap { try? FilesExcludeGlob($0) }
             ?? .defaults
         if controlsApplicationAppearance {
@@ -566,7 +569,9 @@ final class AppSettings {
                 String(LongLineDisplayWidth.standard.rawValue),
                 "Unwrapped width in pt: 8192, 12288, 24576, or -1 (show all).")
 
-        section("File visibility")
+        section("File Manager")
+        setting("files.auto-collapse-previous-project", String(filesAutoCollapsePreviousProject), "true",
+                "Collapse the previous project root and expand the newly selected root within the visible project list.")
         guide.append("# A list replaces defaults; [] disables configured exclusions. Does not modify .gitignore.")
         guide.append("# Root-relative globs: * within a path component, ** across levels, ! for exceptions.")
         guide.append("# Example: \"**/build_*\", \"!**/build_docs\".")

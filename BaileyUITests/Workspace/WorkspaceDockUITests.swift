@@ -10,8 +10,8 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         let left = window.buttons["bailey.dock.sidebar.left"]
         let right = window.buttons["bailey.dock.sidebar.right"]
-        let projects = window.buttons["bailey.dock.projects"]
-        let strip = window.scrollViews.containing(.button, identifier: "bailey.dock.projects").firstMatch
+        let projects = window.buttons["bailey.dock.files"]
+        let strip = window.scrollViews.containing(.button, identifier: "bailey.dock.files").firstMatch
         XCTAssertTrue(left.waitForExistence(timeout: 10))
         XCTAssertTrue(right.exists && projects.exists && strip.exists)
         let windowedInset = left.frame.minX - window.frame.minX
@@ -145,7 +145,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let left = window.buttons["bailey.dock.sidebar.left"]
         let right = window.buttons["bailey.dock.sidebar.right"]
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(left.waitForExistence(timeout: 10))
         XCTAssertTrue(right.waitForExistence(timeout: 10))
         files.click()
@@ -174,7 +174,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(workspace.menuItems["Hide Left Panels"].exists)
         workspace.menuItems["Hide Right Panels"].click()
         expect("Right tools hidden, work expands, left unchanged") {
-            !files.exists && projects.exists && dividers.count == 1
+            !git.exists && files.exists && dividers.count == 1
                 && editor.frame.width > originalEditor.width + 20 && right.label == "Show Right Panels"
         }
         XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[0], accuracy: 2)
@@ -184,7 +184,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertFalse(workspace.menuItems["Hide Right Panels"].exists)
         workspace.menuItems["Hide Left Panels"].click()
         expect("Both sides hidden, one full-width work area") {
-            !projects.exists && !files.exists && dividers.count == 0
+            !git.exists && !files.exists && dividers.count == 0
                 && left.label == "Show Left Panels" && editor.frame.width > originalEditor.width + 50
         }
         XCTAssertEqual(left.frame.midX, leftX, accuracy: 3)
@@ -192,12 +192,12 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, source)
         XCTAssertTrue(tab.exists)
         right.click()
-        expect("Original right side and file row restored") {
-            files.exists && row.exists && dividers.count == 1 && right.label == "Hide Right Panels"
+        expect("Original right side restored") {
+            git.exists && !row.exists && dividers.count == 1 && right.label == "Hide Right Panels"
         }
         XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[1], accuracy: 2)
         left.click()
-        expect("Original left side restored") { projects.exists && dividers.count == 2 && left.label == "Hide Left Panels" }
+        expect("Original left side restored") { files.exists && row.exists && dividers.count == 2 && left.label == "Hide Left Panels" }
         let restored = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
         XCTAssertEqual(restored[0], originalDividers[0], accuracy: 2)
         XCTAssertEqual(restored[1], originalDividers[1], accuracy: 2)
@@ -220,15 +220,15 @@ final class WorkspaceDockUITests: XCTestCase {
             )).click()
         }
         clickVisibleTool("bailey.dock.git")
-        expect("Restored Git tab accepts a click") { !row.exists }
+        expect("Restored Git tab accepts a click") { row.exists && git.isSelected }
         clickVisibleTool("bailey.dock.files")
         expect("Restored Files tab accepts a click") { row.exists }
-        right.click()
-        expect("Active right panel hidden") { !files.exists && right.label == "Show Right Panels" }
+        left.click()
+        expect("Active left panel hidden") { !files.exists && left.label == "Show Left Panels" }
         app.typeKey("a", modifierFlags: .command)
         app.typeText(source + "// retained\n")
         expect("Keyboard focus handed to the work pane") { (editor.value as? String)?.contains("// retained") == true }
-        right.click()
+        left.click()
         expect("Same tools reopen without a duplicate tab") { files.exists && row.exists }
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 1)
     }
@@ -281,8 +281,8 @@ final class WorkspaceDockUITests: XCTestCase {
         expect("Customized left shortcut folds the existing side") { left.label == "Show Left Panels" && dividers.count == 1 }
         app.typeKey("j", modifierFlags: [.control, .command])
         expect("Customized left shortcut restores the existing side") { left.label == "Hide Left Panels" && dividers.count == 2 }
-        dragTool("bailey.dock.projects", to: CGVector(dx: 0.5, dy: 0.5))
-        expect("Merging Projects into work removes only the left toggle") { !left.exists && right.exists && dividers.count == 1 }
+        dragTool("bailey.dock.files", to: CGVector(dx: 0.5, dy: 0.5))
+        expect("Merging Files into work removes only the left toggle") { !left.exists && right.exists && dividers.count == 1 }
         workspace.click()
         XCTAssertFalse(workspace.menuItems["Hide Left Panels"].exists || workspace.menuItems["Show Left Panels"].exists)
         XCTAssertTrue(workspace.menuItems["Hide Right Panels"].exists)
@@ -290,8 +290,6 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("j", modifierFlags: [.control, .command])
         XCTAssertFalse(left.exists)
         XCTAssertEqual(dividers.count, 1)
-        dragTool("bailey.dock.files", to: CGVector(dx: 0.5, dy: 0.5))
-        expect("The independent Git side remains foldable") { right.exists && dividers.count == 1 }
         dragTool("bailey.dock.git", to: CGVector(dx: 0.5, dy: 0.5))
         expect("All tools are now ordinary tabs, no side buttons") {
             !left.exists && !right.exists && dividers.count == 0 && work.exists && files.exists
@@ -557,9 +555,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(files.waitForExistence(timeout: 10))
-        XCTAssertTrue(projects.waitForExistence(timeout: 10))
+        XCTAssertTrue(git.waitForExistence(timeout: 10))
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
             .allElementsBoundByIndex.map(\.frame.midX).sorted()
         XCTAssertEqual(dividers.count, 2)
@@ -602,7 +600,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let middle = try XCTUnwrap(try expectAction(in: 1, visible: true))
         XCTAssertEqual(middle.frame.midY, emptyControlY, accuracy: 0.5)
 
-        files.hover()
+        git.hover()
         let right = try XCTUnwrap(try expectAction(in: 2, visible: true))
         let rightFrame = right.frame
         _ = try expectAction(in: 0, visible: false)
@@ -617,7 +615,7 @@ final class WorkspaceDockUITests: XCTestCase {
         editor.click()
         _ = try expectAction(in: 2, visible: false)
 
-        app.typeKey("e", modifierFlags: [.command, .shift])
+        app.typeKey("g", modifierFlags: [.command, .shift])
         let focused = try XCTUnwrap(try expectAction(in: 2, visible: true))
         XCTAssertEqual(focused.frame, rightFrame, "Keyboard focus reveals the same native control in place")
         _ = try expectAction(in: 0, visible: false)
@@ -725,7 +723,7 @@ final class WorkspaceDockUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 10), .completed,
                            "Double-clicking blank Dock titlebar must invoke native window zoom")
-            XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists,
+            XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).exists,
                           "Zooming must preserve the original panel and its content")
         }
     }
@@ -772,12 +770,12 @@ final class WorkspaceDockUITests: XCTestCase {
         // Hover the pane before reading the stable Add Tab slot.
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
-        files.hover()
+        git.hover()
         let rightBoundary = try XCTUnwrap(try dividers().last).frame.midX
         let rightPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
             in: window, within: rightBoundary..<expanded.maxX
         ))
-        let rightTabEnd = max(files.frame.maxX, git.frame.maxX)
+        let rightTabEnd = git.frame.maxX
         let rightGap = rightPlus.frame.minX - rightTabEnd
         XCTAssertGreaterThan(rightGap, 0, "The right group must retain a hittable blank header")
         doubleClickBlank(at: rightTabEnd + rightGap / 2)
@@ -788,7 +786,7 @@ final class WorkspaceDockUITests: XCTestCase {
         doubleClickBlank(at: (restoredDividers[0].frame.midX + restoredDividers[1].frame.midX) / 2)
         expectResize(from: restored, label: "Middle")
         let expandedAgain = window.frame
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         projects.hover()
         let leftBoundary = try XCTUnwrap(try dividers().first).frame.midX
         let leftPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
@@ -1001,7 +999,7 @@ final class WorkspaceDockUITests: XCTestCase {
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         panel.click()
         XCTAssertTrue(panel.menuItems["File Manager"].waitForExistence(timeout: 5))
-        XCTAssertTrue(panel.menuItems["Projects Tab"].exists)
+        XCTAssertFalse(panel.menuItems["Projects Tab"].exists)
         XCTAssertTrue(panel.menuItems["Git Manager"].exists)
         let toolAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         toolAppearance.name = "Workspace - active File Manager"
@@ -1728,8 +1726,8 @@ final class WorkspaceDockUITests: XCTestCase {
         let file = try fixture.file("unchanged.swift", text: "original bytes\n")
         let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
         let window = app.windows.firstMatch
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let files = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         projects.click()
@@ -1742,13 +1740,13 @@ final class WorkspaceDockUITests: XCTestCase {
         source.click(forDuration: 0.12, thenDragTo: destination)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(projects.waitForNonExistence(timeout: 12),
-                      "The first Cmd-W after a cross-group drag must close its original Projects panel")
-        XCTAssertTrue(files.exists, "Drag release must not activate or close the Files target")
+                      "The first Cmd-W after a cross-group drag must close its original Files panel")
+        XCTAssertTrue(files.exists, "Drag release must not activate or close the Git target")
 
         files.click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(files.waitForNonExistence(timeout: 12),
-                      "A genuine Files click must route Cmd-W to the destination group")
+                      "A genuine Git click must route Cmd-W to the destination group")
         XCTAssertTrue(window.exists, "Closing two tool panes must not destroy the project window")
         XCTAssertEqual(try Data(contentsOf: file), Data("original bytes\n".utf8))
     }
@@ -2103,13 +2101,129 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: secondFile, encoding: .utf8), secondSource)
     }
 
+    func testProjectRootUsesFileTreePointerAndKeyboardNavigation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("Alpha/first.txt", text: "alpha file\n")
+        let other = try fixture.file("Beta/second.txt", text: "beta file\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.auto-collapse-previous-project = false\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+            project: file.deletingLastPathComponent())
+        let window = app.windows.firstMatch
+        let roots = window.buttons.matching(identifier: "bailey.project.row")
+        let alpha = roots.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha")).firstMatch
+        let beta = roots.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta")).firstMatch
+        let first = WorkspaceUITestSupport.fileRow(file, in: window)
+        let second = WorkspaceUITestSupport.fileRow(other, in: window)
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertTrue(window.buttons["bailey.project.disclosure"].exists)
+        alpha.click()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "The project name still toggles the root")
+        app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(.leftArrow, modifierFlags: [])
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "Left from a top-level file returns to its root, then collapses it")
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add second project")
+        NSWorkspace.shared.open([other.deletingLastPathComponent()], withApplicationAt: bundle,
+                                configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            XCTAssertNil(error)
+            added.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        alpha.click()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertTrue(alpha.isSelected, "Moving to the next root does not switch projects")
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(other, in: window).waitForExistence(timeout: 10))
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(other, in: window).exists)
+        beta.hover()
+        XCTAssertFalse(window.buttons["bailey.project.close"].exists)
+        XCTAssertTrue(beta.label.contains("⌥⌘2"), "The shortcut stays visible on hover")
+        beta.rightClick()
+        XCTAssertTrue(app.menuItems["Close Project"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
+    func testEmptyProjectShowsIdentityAfterClosingItsLastTabAndSwitchingProjects() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let alpha = try fixture.file("Alpha/first.txt", text: "alpha")
+        let beta = try fixture.file("Beta/second.txt", text: "beta")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: alpha.deletingLastPathComponent(),
+            clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let title = window.staticTexts["bailey.emptyState.title"]
+        let add = window.buttons["bailey.emptyState.addTab"]
+        func expectEmpty(_ name: String) {
+            XCTAssertTrue(title.waitForExistence(timeout: 10), window.debugDescription)
+            XCTAssertEqual(title.label, name)
+            XCTAssertTrue(add.exists)
+            XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        }
+        func open(_ file: URL) -> XCUIElement {
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.doubleClick()
+            let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+            XCTAssertTrue(tab.waitForExistence(timeout: 10))
+            XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+            return tab
+        }
+        expectEmpty("Alpha")
+        let tab = open(alpha)
+        tab.click()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
+        expectEmpty("Alpha")
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add a second project")
+        NSWorkspace.shared.open([beta.deletingLastPathComponent()], withApplicationAt: bundle,
+            configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                XCTAssertNil(error)
+                added.fulfill()
+            }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        expectEmpty("Beta")
+        let other = open(beta)
+        let alphaRoot = window.buttons.matching(identifier: "bailey.project.row")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha")).firstMatch
+        alphaRoot.click()
+        expectEmpty("Alpha")
+        XCTAssertFalse(other.exists)
+        add.click()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal"))
+            .firstMatch.waitForExistence(timeout: 5), "The empty project must retain the Add Tab action")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "alpha")
+        XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "beta")
+    }
+
     func testProjectSwitchPreservesWindowSplitsAndIndependentFiles() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let a = try fixture.file("alpha/a.swift", text: "let a = 1\n")
         let b = try fixture.file("alpha/b.swift", text: "let b = 2\n")
         let c = try fixture.file("bravo/c.swift", text: "let c = 3\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: a.deletingLastPathComponent())
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.auto-collapse-previous-project = false\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+            project: a.deletingLastPathComponent())
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
@@ -2150,13 +2264,34 @@ final class WorkspaceDockUITests: XCTestCase {
             added.fulfill()
         }
         XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
-        XCTAssertTrue(projectRow("bravo").waitForExistence(timeout: 15))
-        XCTAssertTrue(projectRow("bravo").isSelected)
+        let bravo = projectRow("bravo")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            bravo.exists && bravo.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 15), .completed,
+                       "The asynchronously opened project must become selected")
         XCTAssertEqual(frames(), original)
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(a, in: window).exists,
+                      "The expanded inactive project remains in the unified explorer")
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(c, in: window).waitForExistence(timeout: 15))
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app).exists)
         open(c)
         let third = WorkspaceUITestSupport.fileTab(c, in: window)
+        let disclosure = window.buttons.matching(identifier: "bailey.project.disclosure").element(boundBy: 0)
+        disclosure.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(a, in: window).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(c, in: window).exists)
+        XCTAssertTrue(third.exists, "Collapsing a background root must not switch projects")
+        disclosure.click()
+        let inactiveFile = WorkspaceUITestSupport.fileRow(a, in: window)
+        XCTAssertTrue(inactiveFile.waitForExistence(timeout: 10))
+        inactiveFile.doubleClick()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(first.exists, "Opening a file activates its owning project")
+        XCTAssertFalse(third.exists)
         for _ in 0..<2 {
             projectRow("alpha").click()
             XCTAssertTrue(first.waitForExistence(timeout: 15))
@@ -2203,7 +2338,7 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(workspace.menuItems["标签页"].exists)
             let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
             XCTAssertFalse(commands["显示面板"].exists)
-            XCTAssertTrue(commands["项目标签页"].exists)
+            XCTAssertFalse(commands["项目标签页"].exists)
             XCTAssertTrue(commands["文件管理器"].exists)
             XCTAssertTrue(commands["Git 管理器"].exists)
             let projectMenu = commands["项目"]
@@ -2216,7 +2351,7 @@ final class WorkspaceDockUITests: XCTestCase {
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         }
         app.typeKey("1", modifierFlags: [.command, .option])
-        XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
+        XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).exists)
         workspace.click()
         let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
         commands["文件管理器"].click()
@@ -2246,7 +2381,7 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
         }
         open(alpha)
-        row("Alpha").rightClick()
+        WorkspaceUITestSupport.spaceOptions(in: window).firstMatch.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
@@ -2347,7 +2482,7 @@ final class WorkspaceDockUITests: XCTestCase {
             last.exists && last.isHittable && last.frame.maxY < indicator.frame.minY
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
-                       "The last project must fully clear the floating switcher")
+                       "The last project must fully clear the floating switcher: row=\(last.frame), switcher=\(indicator.frame)")
         app.typeKey(.return, modifierFlags: [])
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             last.exists && last.isSelected
@@ -2469,6 +2604,17 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         XCTAssertTrue(row(0).waitForExistence(timeout: 12))
         XCTAssertTrue(row(1).waitForExistence(timeout: 12))
+        let firstFile = WorkspaceUITestSupport.fileRow(first, in: window)
+        let secondFile = WorkspaceUITestSupport.fileRow(second, in: window)
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
+
+        row(0).click()
+        XCTAssertTrue(firstFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(secondFile.waitForNonExistence(timeout: 5))
+        row(1).click()
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
 
         app.menuBarItems["Workspace"].click()
         app.menuBarItems["Workspace"].menuItems["Project"].hover()
@@ -2485,6 +2631,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstEntry.isHittable)
         firstEntry.click()
         XCTAssertTrue(row(0).isSelected, "Project command must resolve the actual project ID")
+        XCTAssertTrue(firstFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(secondFile.waitForNonExistence(timeout: 5))
         app.menuBarItems["Workspace"].click()
         app.menuBarItems["Workspace"].menuItems["Project"].hover()
         XCTAssertTrue(menu.menuItems[folders[0].lastPathComponent].exists)
@@ -2503,6 +2651,8 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed,
                        "Option-Command-2 must select the second project")
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
         app.typeKey("[", modifierFlags: [.command, .option])
         XCTAssertTrue(row(0).isSelected, "The previous-project shortcut also works from the submenu")
         app.typeKey("]", modifierFlags: [.command, .option])
@@ -2551,7 +2701,7 @@ final class WorkspaceDockUITests: XCTestCase {
         func center(_ element: XCUIElement) -> XCUICoordinate {
             element.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
         }
-        let list = main.descendants(matching: .any).matching(identifier: "bailey.space.panel.list").firstMatch
+        let list = main.descendants(matching: .any).matching(identifier: "bailey.files.projects").firstMatch
         XCTAssertTrue(list.exists)
         let outside = main.coordinate(withNormalizedOffset: .zero).withOffset(
             CGVector(dx: list.frame.maxX - main.frame.minX + 15, dy: alpha.frame.midY - main.frame.minY)
@@ -2593,12 +2743,13 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(window.descendants(matching: .any)
             .matching(identifier: "bailey.project.row").count, 3)
 
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let projectContextMenu = app.menus.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         projects.click()
         row(0).click()
         XCTAssertTrue(row(0).isSelected)
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         XCTAssertTrue(row(0).isSelected, "Arrow keys must not activate the cursor project")
         XCTAssertFalse(row(1).isSelected)
@@ -2615,6 +2766,7 @@ final class WorkspaceDockUITests: XCTestCase {
 
         row(0).click()
         XCTAssertTrue(row(0).isSelected)
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         row(1).rightClick()
         XCTAssertTrue(projectContextMenu.menuItems["Close Project"].waitForExistence(timeout: 10))
@@ -2624,6 +2776,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(2).exists)
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(row(0).isSelected, "Return cannot select the deleted project UUID")
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(row(2).isSelected,
@@ -2633,6 +2786,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(2).isSelected, "Arrow alone cannot activate another project")
         app.typeKey(" ", modifierFlags: [])
         XCTAssertTrue(row(0).isSelected, "Space must activate the keyboard cursor project")
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(row(2).isSelected)
@@ -2662,11 +2816,86 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: thirdFile), Data("charlie bytes\n".utf8))
     }
 
-    func testProjectContextMenuExposesOnlyCloseAndUsesFolderName() throws {
+    func testProjectRootMultiSelectionAndContextCreation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let files = try ["Alpha", "Beta", "Gamma"].map { try fixture.file($0 + "/keep.txt", text: "keep") }
+        let folders = files.map { $0.deletingLastPathComponent() }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: folders[0])
+        let window = app.windows.firstMatch
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add two real projects")
+        NSWorkspace.shared.open(Array(folders.dropFirst()), withApplicationAt: bundle,
+            configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                XCTAssertNil(error)
+                added.fulfill()
+            }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        func row(_ name: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        }
+        let a = row("Alpha"), b = row("Beta"), c = row("Gamma")
+        XCTAssertTrue(c.waitForExistence(timeout: 10))
+        a.click()
+        XCTAssertTrue(a.isSelected && !b.isSelected && !c.isSelected)
+        let original = WorkspaceUITestSupport.fileRow(files[0], in: window)
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        XCUIElement.perform(withKeyModifiers: .command) { c.click() }
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+        XCTAssertTrue(original.exists, "Modifier selection must not activate another project")
+        let disclosure = window.buttons.matching(identifier: "bailey.project.disclosure").element(boundBy: 1)
+        XCTAssertEqual(disclosure.label, "Expand")
+        let background = WorkspaceUITestSupport.fileRow(files[1], in: window)
+        disclosure.click()
+        XCTAssertTrue(background.waitForExistence(timeout: 10))
+        XCTAssertTrue(original.exists)
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected,
+                      "Disclosure must preserve selection and active project")
+        XCTAssertEqual(disclosure.label, "Collapse")
+        disclosure.click()
+        XCTAssertTrue(background.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(original.exists)
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+        XCUIElement.perform(withKeyModifiers: .shift) { b.click() }
+        XCTAssertTrue(a.isSelected && b.isSelected && c.isSelected)
+        let menu = app.menus.matching(identifier: "bailey.project.row").firstMatch
+        b.rightClick()
+        XCTAssertTrue(menu.menuItems["Copy Paths"].waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.menuItems["Close Projects"].exists)
+        XCTAssertFalse(menu.menuItems["New File…"].exists)
+        XCTAssertFalse(menu.menuItems["Delete"].exists)
+        menu.menuItems["Copy Paths"].click()
+        WorkspaceUITestSupport.assertClipboard(folders.map(\.path).joined(separator: "\n"))
+        XCTAssertTrue(a.isSelected && b.isSelected && c.isSelected)
+        XCUIElement.perform(withKeyModifiers: .command) { b.click() }
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+        b.rightClick()
+        XCTAssertTrue(menu.menuItems["New File…"].waitForExistence(timeout: 5))
+        XCTAssertFalse(menu.menuItems["Close Projects"].exists)
+        menu.menuItems["New File…"].click()
+        let field = window.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        field.typeText("from-root.txt\n")
+        let created = folders[1].appendingPathComponent("from-root.txt")
+        let written = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: created.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 15), .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folders[0].appendingPathComponent("from-root.txt").path))
+        b.rightClick()
+        XCTAssertTrue(menu.menuItems["Copy Path"].waitForExistence(timeout: 5))
+        menu.menuItems["Copy Path"].click()
+        WorkspaceUITestSupport.assertClipboard(folders[1].path)
+        for file in files { XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "keep") }
+    }
+
+    func testProjectContextMenuExposesFolderActionsAndUsesFolderName() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("folder-first.txt", text: "project contents\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         projects.click()
 
@@ -2679,9 +2908,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let before = try contextOutlinePixels(of: row)
         row.rightClick()
         XCTAssertTrue(app.menuItems["Close Project"].waitForExistence(timeout: 10))
+        let menu = app.menus.matching(identifier: "bailey.project.row").firstMatch
+        for expected in ["New File…", "New Folder…", "Reveal in Finder", "Copy Path", "Close Project"] {
+            XCTAssertTrue(menu.menuItems[expected].exists, "Missing root action: \(expected)")
+        }
         for removed in ["Rename…", "Use Automatic Title", "Set Project Directory…",
-                        "Use Automatic Directory"] {
-            XCTAssertFalse(app.menuItems[removed].exists,
+                        "Use Automatic Directory", "Cut", "Delete", "Add Projects…", "New Space…"] {
+            XCTAssertFalse(menu.menuItems[removed].exists,
                            "Project menu must not expose removed action \(removed)")
         }
         XCTAssertNotEqual(try contextOutlinePixels(of: row), before,
@@ -2761,22 +2994,22 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(dividers.count, 2)
     }
 
-    func testClosingExplicitlyActivatedProjectsKeepsFilesWithoutDragging() throws {
+    func testClosingExplicitlyActivatedFilesKeepsGitWithoutDragging() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("unchanged.swift", text: "original bytes\n")
         let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let files = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         XCTAssertTrue(projects.isHittable,
-                      "The default narrow Projects group must expose a clickable header tab")
+                      "The default narrow Files group must expose a clickable header tab")
         projects.click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(app.windows.firstMatch.exists,
                       "Closing an active tool must not close the main app window")
         XCTAssertTrue(projects.waitForNonExistence(timeout: 12))
-        XCTAssertTrue(files.exists, "Closing Projects alone must preserve the Files panel")
+        XCTAssertTrue(files.exists, "Closing Files alone must preserve the Git panel")
         XCTAssertTrue(app.windows.firstMatch.exists)
     }
 
@@ -2795,7 +3028,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let csvTab = WorkspaceUITestSupport.fileTab(csv, in: window)
         let sourceTab = WorkspaceUITestSupport.fileTab(source, in: window)
         let files = window.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch
-        let projects = window.descendants(matching: .any).matching(identifier: "bailey.dock.projects").firstMatch
+        let projects = window.descendants(matching: .any).matching(identifier: "bailey.dock.git").firstMatch
         func open(_ url: URL) {
             let row = WorkspaceUITestSupport.fileRow(url, in: window)
             XCTAssertTrue(row.waitForExistence(timeout: 12))
@@ -2831,7 +3064,7 @@ final class WorkspaceDockUITests: XCTestCase {
         files.click()
         expect(files, inactive: [csvTab, projects], "Files is the only active group")
         projects.click()
-        expect(projects, inactive: [files, csvTab], "Projects is the only active group")
+        expect(projects, inactive: [files, csvTab], "Git is the only active group")
         sourceTab.click()
         expect(sourceTab, inactive: [files, projects], "Source uses the shared Dock appearance")
         csvTab.click()

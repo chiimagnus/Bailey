@@ -30,7 +30,7 @@ final class ShortcutSettingsTests: XCTestCase {
         let groups: [(String, [ShortcutCommand])] = [
             ("workspace", [.commandPalette]),
             ("space", [.nextSpace, .previousSpace, .spacePosition1]),
-            ("project", [.showProjects, .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject, .projectPosition1]),
+            ("project", [.addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject, .projectPosition1]),
             ("tabs", [.restoreClosedItem, .nextTab, .previousTab, .tabPosition1]),
             ("layout", [.toggleLeftPanels, .toggleRightPanels]),
             ("files", [.showFiles, .toggleExcludedFiles]),

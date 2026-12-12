@@ -300,7 +300,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         receiver.addLocalFolders([directory])
         owner.addLocalFolders([directory])
         let project = try XCTUnwrap(receiver.selectedProject)
-        let target = try XCTUnwrap(project.dock.group(containing: .projects))
+        let target = try XCTUnwrap(project.dock.group(containing: .files))
         let destination = (projectID: project.id, groupID: target.id)
         let ownerProject = try XCTUnwrap(owner.selectedProject)
         ownerProject.openLocalFile(existing.path)
@@ -321,7 +321,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
             replies.append($0)
         }
         XCTAssertTrue(replies.isEmpty)
-        project.dock.removeTool(.projects)
+        project.dock.removeTool(.files)
         XCTAssertNil(receiver.dockLayout.root.group(id: target.id))
         owner.attach(to: ownerWindow)
         XCTAssertEqual(replies, [false])

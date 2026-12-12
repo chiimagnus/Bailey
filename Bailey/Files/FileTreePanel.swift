@@ -82,122 +82,118 @@ enum FileTreeDrag {
     }
 }
 
-struct FileTreePanel: View {
-    let model: FileTreeModel
-    let git: GitStatusModel
-    let sshHost: String?
-    let currentFilePath: String?
-    let openFile: (String, DocumentOpenIntent) -> Void
-    var isActive = true
-    var canFocusKeyboard: () -> Bool = { true }
-    var onKeyboardAttached: (TreeKeyboardView) -> Void = { _ in }
-    let renameFile: (FileTreeModel.Item, String) async -> String?
-    let onCommand: (FileTreeCommand) -> Void
-    let refreshGitStatus: () -> Void
-    let isCurrentTarget: () -> Bool
-    let canPasteFiles: () -> Bool
-    let canImportFromFinder: Bool
-    let importFromFinder: ([NSItemProvider], String) -> Bool
-    var beginDrag: (FileTreeModel.Item) -> FileTreeDrag.Record? = { _ in nil }
-    var endDrag: (UUID) -> Void = { _ in }
-    var receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool = { _, _, _ in false }
-    @State private var dropTargetDirectory: String?
+struct FileTreeViewportContext {
+    let height: CGFloat
+    let renderedRows: Range<Int>
+    let reveal: (CGFloat, CGFloat, UnitPoint?) -> Void
+}
+
+/// Fixed row extents let the explorer scroll to a coordinate without asking
+/// SwiftUI to resolve the identities of every intervening offscreen row.
+struct FileTreeViewport<Content: View>: View {
+    let minimumContentHeight: CGFloat
+    let rowHeight: CGFloat
+    let topPadding: CGFloat
+    let bottomClearance: CGFloat
+    @ViewBuilder let content: (FileTreeViewportContext) -> Content
+    @State private var position = ScrollPosition()
+    @State private var height: CGFloat = 0
+    @State private var renderedRows = 0..<32
+    @State private var measurement = Measurement()
+
+    private struct Geometry: Equatable {
+        var visibleRect: CGRect = .zero
+        var contentHeight: CGFloat = 0
+        var renderedRows = 0..<32
+    }
+
+    private struct Reveal {
+        let top: CGFloat
+        let height: CGFloat
+        let anchor: UnitPoint?
+        let minimumContentHeight: CGFloat
+    }
+
+    private final class Measurement {
+        var geometry = Geometry()
+        var pending: Reveal?
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                PanelHeader(title: model.rootName, subtitle: model.rootPath)
-                // Finder can only reach the local disk; while remote this
-                // path names a directory on another machine.
-                if sshHost == nil {
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting(
-                            [URL(fileURLWithPath: model.rootPath)]
-                        )
-                    } label: {
-                        Image(systemName: "arrow.up.forward.app")
-                            .panelFont(size: 11)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .tooltip(String(localized: "Reveal in Finder", table: "Sidebar"))
-                }
-                Menu {
-                    Button(model.showExcluded
-                        ? String(localized: "Hide Excluded Files", table: "Sidebar")
-                        : String(localized: "Show Excluded Files", table: "Sidebar")) {
-                        Task {
-                            guard isCurrentTarget() else { return }
-                            await model.setShowExcluded(!model.showExcluded)
-                        }
-                    }
-                    .keyboardShortcut(AppSettings.shared.shortcut(for: .toggleExcludedFiles, allowingScopedOverrides: true))
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .panelFont(size: 11)
-                        .foregroundStyle(.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .accessibilityIdentifier("bailey.files.showExcludedMenu")
+        ScrollView(.vertical) {
+            content(FileTreeViewportContext(height: height, renderedRows: renderedRows, reveal: reveal))
+        }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Geometry.self, of: {
+            let rect = $0.visibleRect
+            let buffer = max(4, Int(ceil(rect.height / rowHeight / 2)))
+            let start = max(0, Int(floor((rect.minY - topPadding) / rowHeight)) - buffer)
+            let end = max(start, Int(ceil((rect.maxY - topPadding) / rowHeight)) + buffer)
+            return Geometry(visibleRect: rect, contentHeight: $0.contentSize.height, renderedRows: start..<end)
+        }) { _, geometry in
+            measurement.geometry = geometry
+            if height != geometry.visibleRect.height { height = geometry.visibleRect.height }
+            if renderedRows != geometry.renderedRows { renderedRows = geometry.renderedRows }
+            if let request = measurement.pending,
+               request.minimumContentHeight == minimumContentHeight,
+               isLaidOut(for: request) {
+                measurement.pending = nil
+                apply(request)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background {
-                if dropTargetDirectory == model.rootPath {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.accentColor.opacity(0.24))
-                }
-            }
+        }
+        .onChange(of: minimumContentHeight) { _, minimum in
+            if measurement.pending?.minimumContentHeight != minimum { measurement.pending = nil }
+        }
+    }
 
-            FileTreeScrollView(
-                model: model, git: git, dropTargetDirectory: $dropTargetDirectory,
-                sshHost: sshHost, currentFilePath: currentFilePath,
-                openFile: openFile, isActive: isActive,
-                canFocusKeyboard: canFocusKeyboard,
-                onKeyboardAttached: onKeyboardAttached, renameFile: renameFile,
-                onCommand: onCommand, refreshGitStatus: refreshGitStatus,
-                isCurrentTarget: isCurrentTarget,
-                canPasteFiles: canPasteFiles,
-                canImportFromFinder: canImportFromFinder,
-                importFromFinder: importFromFinder,
-                beginDrag: beginDrag, endDrag: endDrag,
-                receiveInternalDrop: receiveInternalDrop
-            )
+    private func isLaidOut(for request: Reveal) -> Bool {
+        let geometry = measurement.geometry
+        return geometry.visibleRect.height > 0 &&
+            abs(geometry.contentHeight - max(geometry.visibleRect.height, request.minimumContentHeight)) < 1
+    }
+
+    private func reveal(_ top: CGFloat, _ rowHeight: CGFloat, _ anchor: UnitPoint?) {
+        let request = Reveal(top: top, height: rowHeight, anchor: anchor, minimumContentHeight: minimumContentHeight)
+        // A font or outline change and its reveal may be published together.
+        // Do not clamp the new coordinate against the previous layout.
+        guard isLaidOut(for: request) else {
+            measurement.pending = request
+            return
         }
-        .onChange(of: model.settings.filesExclude) { _, _ in
-            Task { await model.refreshVisibility() }
+        measurement.pending = nil
+        apply(request)
+    }
+
+    private func apply(_ request: Reveal) {
+        let rect = measurement.geometry.visibleRect
+        let visibleHeight = max(min(rect.height, request.height), rect.height - bottomClearance)
+        let destination: CGFloat
+        if let anchor = request.anchor {
+            destination = request.top - (visibleHeight - request.height) * anchor.y
+        } else if request.top < rect.minY {
+            destination = request.top
+        } else if request.top + request.height > rect.minY + visibleHeight {
+            destination = request.top + request.height - visibleHeight
+        } else {
+            return
         }
-        .onChange(of: model.rootPath) { _, _ in dropTargetDirectory = nil }
-        .onChange(of: isCurrentTarget()) { _, current in
-            if !current { dropTargetDirectory = nil }
-        }
-        .background {
-            FileTreeNativeDragSurface(
-                directory: model.rootPath, isCurrent: isCurrentTarget,
-                allowsFinder: canImportFromFinder,
-                receiveInternal: receiveInternalDrop, importFinder: importFromFinder,
-                onDragOperationChanged: { operation in
-                    if operation != [] { dropTargetDirectory = model.rootPath }
-                    else if dropTargetDirectory == model.rootPath { dropTargetDirectory = nil }
-                }
-            )
-        }
+        position.scrollTo(y: max(0, destination))
     }
 }
 
-/// The same SwiftUI rows, 22 pt layout and hierarchy lines as the Git tree.
-/// The tree stays viewport-sized; only long names scroll horizontally.
-private struct FileTreeScrollView: View {
+/// All descendant rows use the explorer's native keyboard owner and viewport.
+struct FileTreeKeyboardFocus {
+    let owner: TreeKeyboardOwner
+    let isFocused: Bool
+    let focus: () -> Void
+}
+
+struct FileTreePanel: View {
     let model: FileTreeModel
-    let git: GitStatusModel
-    @Binding var dropTargetDirectory: String?
+    let git: GitStatusModel?
     let sshHost: String?
-    let currentFilePath: String?
     let openFile: (String, DocumentOpenIntent) -> Void
-    let isActive: Bool
     let canFocusKeyboard: () -> Bool
-    let onKeyboardAttached: (TreeKeyboardView) -> Void
     let renameFile: (FileTreeModel.Item, String) async -> String?
     let onCommand: (FileTreeCommand) -> Void
     let refreshGitStatus: () -> Void
@@ -208,144 +204,122 @@ private struct FileTreeScrollView: View {
     let beginDrag: (FileTreeModel.Item) -> FileTreeDrag.Record?
     let endDrag: (UUID) -> Void
     let receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool
+    let activateTarget: () -> Bool
+    let isAvailableTarget: () -> Bool
+    let keyboardFocus: FileTreeKeyboardFocus
+    let renderedRows: Range<Int>
+    @State private var dropTargetDirectory: String?
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.panelFontScale) private var fontScale
-    @State private var keyboardOwner = TreeKeyboardOwner()
-    @State private var keyboardFocused = false
-    @State private var waitingForFirstRow = false
-    @State private var viewportHeight: CGFloat = 0
+
+    private struct PositionedRow: Identifiable {
+        let index: Int
+        let item: FileTreeModel.Item
+        var id: FileTreeModel.Item.ID { item.id }
+    }
+
+    private func mountedRows(_ rows: [FileTreeModel.Item], current: Bool) -> [PositionedRow] {
+        var indices = Array(renderedRows.clamped(to: rows.indices))
+        // Editing owns its native field even when the user scrolls it out of view.
+        if current, let path = model.renamingPath ?? model.visibleDraftPath,
+           let index = model.displayRowIndex(of: path, includingDraft: true),
+           rows.indices.contains(index), !indices.contains(index) {
+            indices.append(index)
+            indices.sort()
+        }
+        return indices.map { PositionedRow(index: $0, item: rows[$0]) }
+    }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.items) { item in
-                        FileTreeRow(
-                            model: model, git: git, item: item,
-                            dropTargetDirectory: $dropTargetDirectory,
-                            sshHost: sshHost,
-                            openFile: openFile,
-                            listFocused: keyboardFocused && isActive && controlActiveState == .key,
-                            focusKeyboard: {
-                                if canFocusKeyboard() { keyboardOwner.focus() }
-                            },
-                            pointerSelectionModifiers: {
-                                TreePointerSelection.modifiers(event: NSApp.currentEvent, window: keyboardOwner.view?.window)
-                            },
-                            renameFile: renameFile, onCommand: onCommand,
-                            refreshGitStatus: refreshGitStatus, isCurrentTarget: isCurrentTarget,
-                            canPasteFiles: canPasteFiles,
-                            beginDrag: beginDrag, endDrag: endDrag,
-                            canImportFromFinder: canImportFromFinder,
-                            importFromFinder: importFromFinder,
-                            receiveInternalDrop: receiveInternalDrop
-                        )
-                        .id(item.path)
-                    }
-                }
-                .padding(.bottom, 7)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .onScrollGeometryChange(for: CGFloat.self, of: { $0.containerSize.height }) { _, height in
-                viewportHeight = height
-            }
-            .background {
-                TreeKeyboardHost(owner: keyboardOwner, onKeyDown: handleKey,
-                                 onFocusChanged: { keyboardFocused = $0 },
-                                 onAttachedToWindow: focusSelectedRow,
-                                 onEditCommand: performEdit,
-                                 canEditCommand: canPerformEdit)
-                    .focusedValue(\.baileyPathActions, focusedPathActions)
-                    .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && isActive ? keyboardOwner : nil)
-            }
-            .onAppear { if isActive { focusSelectedRow() } }
-            .onChange(of: isActive) { _, active in
-                if active { focusSelectedRow() }
-                else { waitingForFirstRow = false }
-            }
-            .onChange(of: isCurrentTarget()) { _, current in
-                if current { focusSelectedRow() }
-            }
-            .onChange(of: canFocusKeyboard()) { _, available in
-                if available { focusSelectedRow() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
-                notification in
-                if (notification.object as? NSWindow) === keyboardOwner.view?.window, isActive {
-                    focusSelectedRow()
-                }
-            }
-            .onChange(of: model.items.first(where: { !$0.isDraft })?.path) { _, _ in
-                if waitingForFirstRow { focusSelectedRow() }
-            }
-            .onChange(of: model.rootPath) { _, _ in keyboardFocused = false }
-            .onChange(of: model.renamingPath == nil && model.draft == nil) { _, ready in
-                if ready { DispatchQueue.main.async { focusSelectedRow() } }
-            }
-            .onChange(of: keyboardFocused) { _, focused in
-                if focused, let path = model.selectedPath { proxy.scrollTo(path) }
-            }
-            .onChange(of: model.selectedPath) { _, path in
-                if let path { proxy.scrollTo(path) }
-            }
-            .onChange(of: model.visibleDraftPath) { _, path in
-                if let path { proxy.scrollTo(path, anchor: .top) }
+        let current = isCurrentTarget()
+        let rows = model.displayRows(includingDraft: current)
+        let rowHeight = TreeRowStyle.rowHeight(fontScale)
+        // Explicit coordinates prevent lazy-stack anchor corrections from
+        // shifting another project's viewport after a long jump.
+        ZStack(alignment: .topLeading) {
+            ForEach(mountedRows(rows, current: current)) { row in
+                let item = row.item
+                FileTreeRow(
+                    model: model, git: git, item: item,
+                    dropTargetDirectory: $dropTargetDirectory,
+                    sshHost: sshHost, openFile: openFile,
+                    listFocused: keyboardFocus.isFocused && controlActiveState == .key,
+                    focusKeyboard: keyboardFocus.focus,
+                    pointerSelectionModifiers: {
+                        TreePointerSelection.modifiers(event: NSApp.currentEvent,
+                            window: keyboardFocus.owner.view?.window)
+                    },
+                    renameFile: renameFile, onCommand: onCommand,
+                    refreshGitStatus: refreshGitStatus, isCurrentTarget: isCurrentTarget,
+                    canPasteFiles: canPasteFiles,
+                    beginDrag: beginDrag, endDrag: endDrag,
+                    canImportFromFinder: canImportFromFinder,
+                    importFromFinder: importFromFinder,
+                    receiveInternalDrop: receiveInternalDrop,
+                    activateTarget: activateTarget, isAvailableTarget: isAvailableTarget
+                )
+                .frame(height: rowHeight, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .offset(y: CGFloat(row.index) * rowHeight)
             }
         }
+        .frame(height: CGFloat(rows.count) * rowHeight, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .id(model.rootPath)
-    }
-
-    private func focusSelectedRow() {
-        if let tree = keyboardOwner.view { onKeyboardAttached(tree) }
-        guard isActive, canFocusKeyboard(), isCurrentTarget(),
-              model.renamingPath == nil, model.draft == nil else { return }
-        if model.selectedItem == nil {
-            let current = currentFilePath.flatMap { model.visibleItem(at: $0) }
-            let item = current ?? model.items.first { !$0.isDraft }
-            if let item {
-                if current != nil { model.select(item) }
-                else { model.focus(item) }
-            }
-            waitingForFirstRow = item == nil
-        } else {
-            waitingForFirstRow = false
+        .onChange(of: model.settings.filesExclude) { _, _ in
+            Task { await model.refreshVisibility() }
         }
-        guard let window = keyboardOwner.view?.window,
-              window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil else { return }
-        // A visible command palette or another native text field owns its input.
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
-        keyboardOwner.focus()
-    }
+        .onChange(of: model.rootPath) { _, _ in dropTargetDirectory = nil }
+        .onChange(of: isCurrentTarget()) { _, current in
+            if !current { dropTargetDirectory = nil }
+        }
+        .onChange(of: model.renamingPath == nil && model.draft == nil && model.visibleDraftPath == nil) { _, ready in
+            if ready { DispatchQueue.main.async {
+                if canFocusKeyboard(), isCurrentTarget() { keyboardFocus.focus() }
+            } }
+        }
 
-    private var focusedPathActions: FocusedPathActions {
+    }
+}
+
+/// Shared navigation and native edit semantics for a real file row. Project
+/// roots are handled separately from filesystem operations by the explorer.
+struct FileTreeKeyboardActions {
+    let model: FileTreeModel
+    let sshHost: String?
+    let isAvailable: () -> Bool
+    let isCurrent: () -> Bool
+    let activateTarget: () -> Bool
+    let openFile: (String, DocumentOpenIntent) -> Void
+    let canPasteFiles: () -> Bool
+    let onCommand: (FileTreeCommand) -> Void
+
+    var canNavigate: Bool { isAvailable() && model.renamingPath == nil && model.draft == nil }
+    private var canEdit: Bool { isCurrent() && model.renamingPath == nil && model.draft == nil }
+
+    func pathActions(when focused: @escaping () -> Bool) -> FocusedPathActions {
         FocusedPathActions(paths: { absolute in
-            guard keyboardFocused, isActive, canFocusKeyboard(), isCurrentTarget(),
-                  model.renamingPath == nil, model.draft == nil else { return [] }
+            guard focused(), canEdit else { return [] }
             let paths = model.selectedOperationPaths
-            guard !absolute else { return paths }
-            let root = model.rootPath == "/" ? "/" : model.rootPath + "/"
-            return paths.filter { $0.hasPrefix(root) }.map { String($0.dropFirst(root.count)) }
+            return absolute ? paths : FocusedPathActions.relativePaths(paths, in: model.rootPath)
         }, revealablePaths: {
-            guard sshHost == nil, keyboardFocused, isActive, canFocusKeyboard(),
-                  isCurrentTarget(), model.renamingPath == nil, model.draft == nil
-            else { return [] }
+            guard sshHost == nil, focused(), canEdit else { return [] }
             return model.selectedOperationPaths
         })
     }
 
-    private func canPerformEdit(_ action: TreeEditAction) -> Bool {
-        guard isActive, canFocusKeyboard(), isCurrentTarget(),
-              model.renamingPath == nil, model.draft == nil else { return false }
+    func canPerformEdit(_ action: TreeEditAction) -> Bool {
+        guard canEdit else { return false }
         switch action {
         case .cut, .copy, .delete: return !model.selectedOperationPaths.isEmpty
         case .paste: return canPasteFiles()
         case .moveTo: return sshHost == nil && canPasteFiles()
-        case .selectAll: return model.items.contains { !$0.isDraft }
+        case .selectAll: return model.navigationCount > 0
         case .deselectAll: return !model.selectedPaths.isEmpty
         }
     }
 
-    private func performEdit(_ action: TreeEditAction) {
+    func performEdit(_ action: TreeEditAction) {
         guard canPerformEdit(action) else { return }
         switch action {
         case .cut: onCommand(.copy(model.selectedOperationPaths, cut: true))
@@ -358,50 +332,30 @@ private struct FileTreeScrollView: View {
         }
     }
 
-    private func handleKey(_ event: NSEvent) -> Bool {
-        guard keyboardOwner.view?.window?.firstResponder === keyboardOwner.view,
-              isActive, canFocusKeyboard(), isCurrentTarget(),
-              model.renamingPath == nil, model.draft == nil
-        else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers.isEmpty, event.keyCode == 117 {
-            performEdit(.delete)
-            return true
-        }
-        guard modifiers.isEmpty || modifiers == [.shift] else { return false }
-        let page = max(1, Int(viewportHeight / TreeRowStyle.rowHeight(fontScale)))
+    func handleKey(_ event: NSEvent, focusParentRoot: () -> Void) -> Bool {
+        guard canNavigate,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
         switch event.keyCode {
-        case 125: model.moveSelection(by: 1, extending: modifiers.contains(.shift)) // Down
-        case 126: model.moveSelection(by: -1, extending: modifiers.contains(.shift)) // Up
-        case 115 where modifiers.isEmpty: model.moveSelection(by: -model.items.count)
-        case 119 where modifiers.isEmpty: model.moveSelection(by: model.items.count)
-        case 116 where modifiers.isEmpty: model.moveSelection(by: -page)
-        case 121 where modifiers.isEmpty: model.moveSelection(by: page)
-        case 124 where modifiers.isEmpty: // Right
+        case 117: performEdit(.delete)
+        case 124:
             guard let row = model.selectedItem, row.isDirectory else { return false }
             if !model.isExpanded(row) { Task { await model.toggle(row) } }
             else if let child = model.nextVisibleChild(of: row) { model.focus(child) }
-        case 123 where modifiers.isEmpty: // Left
+        case 123:
             guard let row = model.selectedItem else { return false }
             if row.isDirectory, model.isExpanded(row) {
                 Task { await model.toggle(row) }
-            } else if let parent = model.items
-                .filter({ $0.isDirectory && row.path.hasPrefix($0.path + "/") })
-                .max(by: { $0.path.count < $1.path.count }) {
+            } else if let parent = model.visibleParent(of: row) {
                 model.focus(parent)
-            }
-        case 36 where modifiers.isEmpty, 76 where modifiers.isEmpty: // Return and keypad Enter
+            } else { focusParentRoot() }
+        case 36, 76, 49:
             guard let row = model.selectedItem else { return false }
             if row.isDirectory { Task { await model.toggle(row) } }
-            else { openFile(row.path, .keep) }
-        case 49 where modifiers.isEmpty: // Space explicitly browses the focused file
-            guard let row = model.selectedItem else { return false }
-            if row.isDirectory { Task { await model.toggle(row) } }
-            else {
-                model.select(row)
-                openFile(row.path, .browse)
+            else if activateTarget() {
+                if event.keyCode == 49 { model.select(row) }
+                openFile(row.path, event.keyCode == 49 ? .browse : .keep)
             }
-        case 53 where modifiers.isEmpty: model.clearExplicitSelection() // Escape
+        case 53: model.clearExplicitSelection()
         default: return false
         }
         return true
@@ -411,7 +365,7 @@ private struct FileTreeScrollView: View {
 private struct FileTreeRow: View {
     private let themeChanges = Theme.changes
     let model: FileTreeModel
-    let git: GitStatusModel
+    let git: GitStatusModel?
     let item: FileTreeModel.Item
     @Binding var dropTargetDirectory: String?
     let sshHost: String?
@@ -429,6 +383,9 @@ private struct FileTreeRow: View {
     let canImportFromFinder: Bool
     let importFromFinder: ([NSItemProvider], String) -> Bool
     let receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool
+
+    let activateTarget: () -> Bool
+    let isAvailableTarget: () -> Bool
 
     @State private var editingName = ""
     @FocusState private var fieldFocused: Bool
@@ -461,11 +418,12 @@ private struct FileTreeRow: View {
     }
 
     private var gitDecoration: GitStatusModel.FileDecoration? {
-        git.fileDecoration(for: item.path, isDirectory: item.isDirectory)
+        git?.fileDecoration(for: item.path, isDirectory: item.isDirectory)
     }
 
     private var displayRow: TreeDisplayModel.Row {
         var row = item
+        row.depth += 1
         row.status = gitDecoration
         return row
     }
@@ -477,15 +435,15 @@ private struct FileTreeRow: View {
         let _ = themeChanges.revision
         if item.isDraft {
             // Draft editing keeps its existing subtle fill independently of keyboard focus.
-            TreeRowSurface(depth: item.depth, scale: fontScale, hoverEnabled: false) { _, layout in
+            TreeRowSurface(depth: item.depth + 1, scale: fontScale, hoverEnabled: false) { _, layout in
                 draftRow
                     .modifier(layout)
                     .background(RoundedRectangle(cornerRadius: 4)
                         .fill(Color.primary.opacity(0.05)))
             }
-        } else if isRenaming {
+        } else if isRenaming && isCurrentTarget() {
             TreeRowSurface(
-                depth: item.depth, scale: fontScale,
+                depth: item.depth + 1, scale: fontScale,
                 isSelected: isSelected, listActive: listFocused,
                 contextRing: hasContextRing
             ) { _, layout in
@@ -513,7 +471,7 @@ private struct FileTreeRow: View {
                     ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                            onMenuClosed: { model.dismissContextMenu(target: item.path) },
                                            onMiddleClick: item.isDirectory ? nil : {
-                                               guard isCurrentTarget() else { return }
+                                               guard activateTarget() else { return }
                                                model.select(item)
                                                openFile(item.path, .keep)
                                            },
@@ -525,7 +483,7 @@ private struct FileTreeRow: View {
                 .overlay {
                     nativeDragSurface(for: item, into: item.isDirectory
                         ? item.path : (item.path as NSString).deletingLastPathComponent) { event in
-                        guard isCurrentTarget() else { return }
+                        guard activateTarget() else { return }
                         if item.isDirectory {
                             if selectForClick() { return }
                             Task { await model.toggle(item) }
@@ -543,7 +501,7 @@ private struct FileTreeRow: View {
     ) -> some View {
         FileTreeNativeDragSurface(
             onClick: onClick,
-            beginDrag: { isCurrentTarget() ? beginDrag(target) : nil },
+            beginDrag: { activateTarget() ? beginDrag(target) : nil },
             endDrag: endDrag, directory: directory,
             isCurrent: isCurrentTarget, allowsFinder: canImportFromFinder,
             receiveInternal: receiveInternalDrop, importFinder: importFromFinder,
@@ -558,7 +516,7 @@ private struct FileTreeRow: View {
     }
 
     private func selectForContextMenu(_ target: FileTreeModel.Item) {
-        guard isCurrentTarget() else { return }
+        guard isAvailableTarget() else { return }
         model.selectForContextMenu(item, componentPath: target.path == item.path ? nil : target.path)
     }
 
@@ -572,12 +530,13 @@ private struct FileTreeRow: View {
         let directory = model.operationDirectory(for: target)
         if !isRemote && single {
             Button(String(localized: "Open in Default App", table: "Sidebar")) {
+                guard isAvailableTarget() else { return }
                 NSWorkspace.shared.open(URL(fileURLWithPath: target.path))
             }
         }
         if single && !target.isDirectory {
             Button(String(localized: "Show File History", table: "Git")) {
-                guard isCurrentTarget() else { return }
+                guard activateTarget() else { return }
                 onCommand(.history(target.path))
             }
         }
@@ -585,7 +544,7 @@ private struct FileTreeRow: View {
             let newFileTitle = String(localized: "New File…", table: "Sidebar")
             Button(newFileTitle) {
                 Task {
-                    guard isCurrentTarget() else { return }
+                    guard activateTarget() else { return }
                     await model.beginNewFile(in: directory)
                 }
             }
@@ -594,7 +553,7 @@ private struct FileTreeRow: View {
             let newFolderTitle = String(localized: "New Folder…", table: "Sidebar")
             Button(newFolderTitle) {
                 Task {
-                    guard isCurrentTarget() else { return }
+                    guard activateTarget() else { return }
                     await model.beginNewFolder(in: directory)
                 }
             }
@@ -602,6 +561,7 @@ private struct FileTreeRow: View {
         }
         if !isRemote {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
+                guard isAvailableTarget() else { return }
                 NSWorkspace.shared.activateFileViewerSelecting(
                     selection.map { URL(fileURLWithPath: $0) }
                 )
@@ -613,20 +573,20 @@ private struct FileTreeRow: View {
         }
         let cutTitle = String(localized: "Cut", table: "Sidebar")
         Button(cutTitle) {
-            if isCurrentTarget() { onCommand(.copy(selection, cut: true)) }
+            if activateTarget() { onCommand(.copy(selection, cut: true)) }
         }
         .keyboardShortcut("x", modifiers: .command)
 
         let relativePaths = FocusedPathActions.relativePaths(selection, in: model.rootPath)
         let copyPath: (Bool) -> Void = { absolute in
-            guard isCurrentTarget() else { return }
+            guard isAvailableTarget() else { return }
             let paths = absolute ? selection : relativePaths
             guard !paths.isEmpty else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
         }
         Button(String(localized: "Copy", table: "Sidebar")) {
-            if isCurrentTarget() { onCommand(.copy(selection, cut: false)) }
+            if activateTarget() { onCommand(.copy(selection, cut: false)) }
         }
         .keyboardShortcut("c", modifiers: .command)
         .modifierKeyAlternate(.option) {
@@ -664,14 +624,14 @@ private struct FileTreeRow: View {
         Divider()
         if !multiple {
             Button(String(localized: "Rename", table: "Sidebar")) {
-                guard isCurrentTarget() else { return }
+                guard activateTarget() else { return }
                 model.beginRename(target)
             }
         }
         let deleteTitle = isRemote ? String(localized: "Delete…", table: "Sidebar")
             : String(localized: "Move to Trash", table: "Sidebar")
         Button(deleteTitle, role: .destructive) {
-            if isCurrentTarget() { onCommand(.delete(selection)) }
+            if activateTarget() { onCommand(.delete(selection)) }
         }
         .keyboardShortcut(.delete, modifiers: [])
     }
@@ -711,7 +671,7 @@ private struct FileTreeRow: View {
                 isContextTarget: contextMenuPath == component.path,
                 isDropTarget: isDropTarget(component.path), nativeClickOwner: true,
                 onClick: {
-                    guard isCurrentTarget() else { return }
+                    guard activateTarget() else { return }
                     if selectForClick(componentPath: component.path) { return }
                     Task {
                         guard isCurrentTarget() else { return }
@@ -723,7 +683,7 @@ private struct FileTreeRow: View {
                 menuContent: { rowMenu(for: target) })
                 .overlay {
                     nativeDragSurface(for: target, into: component.path) { _ in
-                        guard isCurrentTarget() else { return }
+                        guard activateTarget() else { return }
                         if selectForClick(componentPath: component.path) { return }
                         Task { await model.toggle(item) }
                     }
@@ -741,7 +701,7 @@ private struct FileTreeRow: View {
                           isSelected: isSelected,
                           listActive: listFocused,
                           compactSegment: { component, index in compactSegmentView(component, index: index) }) {
-                guard isCurrentTarget() else { return }
+                guard activateTarget() else { return }
                 if selectForClick() { return }
                 Task {
                     guard isCurrentTarget() else { return }
@@ -756,12 +716,12 @@ private struct FileTreeRow: View {
                 focusRing: hasKeyboardCursor, contextRing: hasContextRing,
                 isDropTarget: isDropTarget(item.path),
                 open: {
-                    guard isCurrentTarget() else { return }
+                    guard activateTarget() else { return }
                     if !selectForClick() { openFile(item.path, .browse) }
                 },
                 activate: {
                     let modifiers = pointerSelectionModifiers()
-                    guard isCurrentTarget(), !modifiers.contains(.command),
+                    guard activateTarget(), !modifiers.contains(.command),
                           !modifiers.contains(.shift) else { return }
                     openFile(item.path, .keep)
                 }
@@ -836,6 +796,6 @@ private struct FileTreeRow: View {
     /// dismissing when the input row appears, and a synchronous focus can be
     /// stolen back as it tears down.
     private func focusField() {
-        DispatchQueue.main.async { fieldFocused = true }
+        DispatchQueue.main.async { if isCurrentTarget() { fieldFocused = true } }
     }
 }

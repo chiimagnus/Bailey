@@ -511,26 +511,6 @@
         }
       }
     },
-    "Projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "项目"
-          }
-        }
-      }
-    },
-    "Projects Tab" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "项目标签页"
-          }
-        }
-      }
-    },
     "Reload Page" : {
       "localizations" : {
         "zh-Hans" : {
