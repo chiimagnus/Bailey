@@ -49,11 +49,12 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer {
-            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            manager.dialogs.cancelAll()
             window.close()
             manager.windowClosed()
         }
         manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window)
         manager.addLocalFolders([removedRoot, currentRoot])
         window.orderFront(nil)
 
@@ -65,14 +66,19 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         XCTAssertNil(removed.fileTree.onError, "The retired project must lose its window presentation callback")
 
         delayed("Obsolete error", "A request finished after project removal")
+        XCTAssertNil(manager.dialogs.notice, "An obsolete callback must not enqueue an alert")
         XCTAssertNil(window.attachedSheet, "An obsolete callback must not present a sheet")
-        if let sheet = window.attachedSheet { window.endSheet(sheet) }
 
-        await current.fileTree.sync(root: currentRoot.path, backend: LocalWorkspaceBackend.shared)
+        let synced = await current.syncFiles(isCurrent: { manager.projects.contains { $0 === current } })
+        XCTAssertEqual(try XCTUnwrap(synced), current.panelContext.identity)
         await current.fileTree.beginNewFile(in: currentRoot.path)
+        XCTAssertNotNil(current.fileTree.draft)
         let rejected = await current.fileTree.commitDraft(name: "invalid/name")
         XCTAssertNil(rejected)
-        XCTAssertNotNil(window.attachedSheet, "A real error in the live project must still present its sheet")
+        let notice = try XCTUnwrap(manager.dialogs.notice, "A real error must reach the owning window's presenter")
+        XCTAssertEqual(notice.title, String(localized: "Couldn’t create “\("invalid/name")”.", table: "Workspace"))
+        XCTAssertEqual(notice.message, String(localized: "A name can’t contain “/” or be “.” or “..”.", table: "Workspace"))
+        try await chooseWorkspaceDialog(.confirm, in: window)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: currentRoot.path), [])
     }
 
