@@ -43,6 +43,38 @@ import XCTest
         XCTAssertNil(owner.error)
     }
 
+    func testHoverDestinationUsesActualPDFLinkAnnotationsAndNavigationPolicy() throws {
+        let document = try XCTUnwrap(PDFDocument(url: fixture("PDF/link-controls.pdf")))
+        let first = try XCTUnwrap(document.page(at: 0))
+        let view = ReadOnlyPDFView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        view.document = document
+        view.displayMode = .singlePageContinuous
+        view.autoScales = true
+        view.layoutSubtreeIfNeeded()
+        let links = first.annotations.filter { $0.type == "Link" }
+        XCTAssertEqual(links.count, 2)
+        for annotation in links {
+            let center = CGPoint(x: annotation.bounds.midX, y: annotation.bounds.midY)
+            let point = view.convert(center, from: first)
+            let expected: String
+            if let action = annotation.action as? PDFActionURL {
+                expected = try XCTUnwrap(action.url).absoluteString
+                XCTAssertEqual(view.hoverDestination(at: point), expected)
+                view.allowsExternalLinks = false
+                XCTAssertNil(view.hoverDestination(at: point))
+                view.allowsExternalLinks = true
+            } else {
+                expected = String(localized: "Page \(2)", table: "Editor")
+                XCTAssertEqual(view.hoverDestination(at: point), expected)
+                view.allowsExternalLinks = false
+                XCTAssertEqual(view.hoverDestination(at: point), expected)
+                view.allowsExternalLinks = true
+            }
+        }
+        XCTAssertNil(view.hoverDestination(at: CGPoint(x: -100, y: -100)))
+        XCTAssertEqual(view.currentPage, first, "Hover must not follow a page destination")
+    }
+
     func testRealPDFUsesItsOwnReadOnlyDocumentContent() async throws {
         let url = fixture("document.pdf")
         let original = try Data(contentsOf: url)

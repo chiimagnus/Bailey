@@ -254,7 +254,7 @@ final class MarkdownPreviewUITests: XCTestCase {
 
             Regular text has a text-selection cursor.
 
-            [Read guide](guide.md) and [More info](guide.md) after.
+            [Read guide](guide.md) and [More info](https://example.invalid/docs?q=one#part) after.
             """)
         let destination = try fixture.file("guide.md", text: "# Guide")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
@@ -270,6 +270,9 @@ final class MarkdownPreviewUITests: XCTestCase {
             .matching(identifier: "bailey.markdown.heading.plain-heading").firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 15))
         heading.hover()
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        XCTAssertFalse(status.exists, "A normal reader has no permanent status bar")
+        let viewportBefore = preview.frame
         guard let normal = NSCursor.currentSystem else { return XCTFail("System cursor unavailable") }
         let hand = NSCursor.pointingHand
         XCTAssertFalse(normal.image.tiffRepresentation == hand.image.tiffRepresentation
@@ -284,16 +287,26 @@ final class MarkdownPreviewUITests: XCTestCase {
                        "A link must expose the pointing-hand system cursor")
         XCTAssertEqual(cursor.image.tiffRepresentation, hand.image.tiffRepresentation,
                        "Moving onto a Markdown text link must change the actual cursor shape")
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.value as? String ?? status.label, "guide.md")
+        XCTAssertEqual(preview.frame, viewportBefore, "Hover must not resize the document viewport")
+        XCTAssertLessThanOrEqual(abs(preview.frame.maxY - status.frame.maxY), 22)
         let second = preview.links["More info"]
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         second.hover()
         XCTAssertEqual(NSCursor.currentSystem?.hotSpot, hand.hotSpot,
                        "Another link in the same paragraph must also use the hand pointer")
+        let next = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists && (status.value as? String ?? status.label) == "https://example.invalid/docs?q=one#part"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [next], timeout: 5), .completed)
+        XCTAssertEqual(preview.frame, viewportBefore)
         let plain = preview.staticTexts.containing(NSPredicate(
             format: "value CONTAINS %@", "Regular text has a text-selection cursor"
         )).firstMatch
         XCTAssertTrue(plain.waitForExistence(timeout: 10))
         plain.hover()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
         XCTAssertNotEqual(NSCursor.currentSystem?.hotSpot, hand.hotSpot,
                           "Leaving a link must restore the normal text cursor")
         guard let textPointer = NSCursor.currentSystem else {
@@ -723,9 +736,33 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, source)
 
+        let reader = window.descendants(matching: .any).matching(identifier: "bailey.markdown.preview").firstMatch
+        let sourceViewport = window.scrollViews.containing(.textView, identifier: nil).firstMatch
+        XCTAssertTrue(sourceViewport.exists)
+        // The native text scroll view excludes the editor's line-number gutter.
+        let leading = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.map { $0.frame.midX }
+            .filter { $0 < sourceViewport.frame.minX }.max())
+        let sourcePane = CGRect(x: leading, y: sourceViewport.frame.minY,
+                                width: reader.frame.minX - leading, height: sourceViewport.frame.height)
+        let statuses = window.staticTexts.matching(identifier: "bailey.linkHoverStatus")
+        link.hover()
+        XCTAssertTrue(statuses.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(statuses.count, 1)
+        XCTAssertEqual(statuses.firstMatch.value as? String ?? statuses.firstMatch.label, "Guide.md")
+        XCTAssertTrue(reader.frame.insetBy(dx: -2, dy: -2).contains(statuses.firstMatch.frame))
         let point = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
             .withOffset(CGVector(dx: 20, dy: 7))
-        XCUIElement.perform(withKeyModifiers: .command) { point.click() }
+        XCUIElement.perform(withKeyModifiers: .command) {
+            point.hover()
+            let sourceStatus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                statuses.count == 1 && sourcePane.insetBy(dx: -2, dy: -2).contains(statuses.firstMatch.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [sourceStatus], timeout: 5), .completed, window.debugDescription)
+            XCTAssertEqual(statuses.firstMatch.value as? String ?? statuses.firstMatch.label, "Guide.md")
+            point.click()
+        }
+        XCTAssertTrue(statuses.firstMatch.waitForNonExistence(timeout: 5))
         let guideTab = WorkspaceUITestSupport.fileTab(destination, in: window)
         XCTAssertTrue(guideTab.waitForExistence(timeout: 10))
         let inSource = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

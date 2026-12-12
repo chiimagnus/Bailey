@@ -82,7 +82,8 @@ final class MarkdownScrollPrecisionUITests: XCTestCase {
         let source = "[Open guide](Guide.md)     Missing.txt     Guide.md\n"
         let index = try fixture.file("Hover.md", text: source)
         let destination = try fixture.file("Guide.md", text: "# Guide\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "editor.font-size = 13\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                     project: fixture.root, clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         let row = WorkspaceUITestSupport.fileRow(index, in: window)
@@ -94,8 +95,8 @@ final class MarkdownScrollPrecisionUITests: XCTestCase {
         app.typeKey(.upArrow, modifierFlags: .command)
         let origin = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
         let link = origin.withOffset(CGVector(dx: 20, dy: 7))
-        let missing = origin.withOffset(CGVector(dx: 220, dy: 7))
-        let existing = origin.withOffset(CGVector(dx: 345, dy: 7))
+        let missing = origin.withOffset(CGVector(dx: 260, dy: 7))
+        let existing = origin.withOffset(CGVector(dx: 370, dy: 7))
         let hand = NSCursor.pointingHand
         func waitForHand(_ expected: Bool) {
             let condition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -106,20 +107,28 @@ final class MarkdownScrollPrecisionUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 5), .completed)
         }
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
         link.hover()
         waitForHand(false)
+        XCTAssertFalse(status.exists)
         XCUIElement.perform(withKeyModifiers: .command) {
             link.hover()
             waitForHand(true)
+            XCTAssertTrue(status.waitForExistence(timeout: 5))
+            XCTAssertEqual(status.value as? String ?? status.label, "Guide.md")
             missing.hover()
             waitForHand(false)
+            XCTAssertTrue(status.waitForNonExistence(timeout: 5))
             missing.click()
             XCTAssertFalse(WorkspaceUITestSupport.fileTab(destination, in: window).exists)
             XCTAssertEqual(editor.value as? String, source)
             existing.hover()
             waitForHand(true)
+            XCTAssertTrue(status.waitForExistence(timeout: 5))
+            XCTAssertEqual(status.value as? String ?? status.label, "Guide.md")
         }
         waitForHand(false)
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
         XCTAssertEqual(try Data(contentsOf: index), Data(source.utf8))
     }
 

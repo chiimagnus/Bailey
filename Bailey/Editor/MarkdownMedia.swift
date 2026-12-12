@@ -139,6 +139,7 @@ struct MarkdownMediaView: View {
             if let url = playback?.source.url ?? candidates.first {
                 Button("Open File") { openURL(url) }
                     .buttonStyle(.link)
+                    .markdownHoverTarget(url)
             }
         }
         .task(id: loading) {

@@ -25,6 +25,7 @@ final class BaileyTerminalView: AppTerminalView {
     /// Ghostty reports the recognized link under the pointer as hover state.
     /// The Command-right-click menu uses it to seed a new browser.
     var hoveredLink: String?
+    weak var linkHoverStatus: LinkHoverStatus?
 
     private let progressBar = BaileyTerminalProgressBarView(frame: .zero)
     private var isCapturingHistoryExport = false
@@ -46,6 +47,7 @@ final class BaileyTerminalView: AppTerminalView {
 
     override func setSurfaceVisible(_ visible: Bool) {
         isSurfaceVisible = visible
+        if !visible { linkHoverStatus?.clear(from: self) }
         super.setSurfaceVisible(visible)
     }
 
@@ -199,6 +201,7 @@ final class BaileyTerminalView: AppTerminalView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { linkHoverStatus?.clear(from: self) }
         // This view is long-lived and reparented as tabs move. Resign while
         // the old window still owns us so Ghostty receives FocusOut and draws
         // an inactive cursor instead of retaining stale focus state.

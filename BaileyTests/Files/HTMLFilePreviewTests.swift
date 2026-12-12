@@ -587,6 +587,22 @@ final class HTMLFilePreviewTests: XCTestCase {
         var links: [MarkdownNavigation] = []
         preview.openLink = { links.append($0); return true }
         let original = try XCTUnwrap(web.url)
+        let localHover = try XCTUnwrap(URL(string: "/next%20page.html?v=1#part", relativeTo: original)?.absoluteURL)
+        let externalHover = try XCTUnwrap(URL(string: "https://example.invalid/target"))
+        let anchorHover = try XCTUnwrap(URL(string: "#anchor", relativeTo: original)?.absoluteURL)
+        XCTAssertEqual(preview.hoverDestination(localHover), root.appendingPathComponent("next page.html").path + "#part")
+        XCTAssertEqual(preview.hoverDestination(externalHover), externalHover.absoluteString)
+        XCTAssertEqual(preview.hoverDestination(anchorHover), "#anchor")
+        preview.hoverWorkspace = "ssh:fixture"
+        XCTAssertEqual(preview.hoverDestination(localHover), "ssh:fixture: " + root.appendingPathComponent("next page.html").path + "#part")
+        preview.hoverWorkspace = nil
+        preview.allowsCrossDocumentLinks = false
+        XCTAssertNil(preview.hoverDestination(localHover))
+        XCTAssertNil(preview.hoverDestination(externalHover))
+        XCTAssertEqual(preview.hoverDestination(anchorHover), "#anchor")
+        preview.allowsCrossDocumentLinks = true
+        XCTAssertTrue(links.isEmpty)
+        XCTAssertEqual(web.url, original)
         let frame = try XCTUnwrap(NSScreen.main).visibleFrame
         window.setFrameOrigin(CGPoint(x: frame.minX + 40, y: frame.minY + 40))
         NSApp.activate()

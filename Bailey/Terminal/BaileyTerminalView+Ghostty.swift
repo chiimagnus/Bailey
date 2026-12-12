@@ -211,6 +211,16 @@ extension BaileyTerminalView: TerminalSurfaceOpenURLDelegate {
 extension BaileyTerminalView: TerminalSurfaceHoverLinkDelegate {
     func terminalDidUpdateHoverLink(_ url: String?) {
         hoveredLink = url
+        guard let linkHoverStatus else { return }
+        // Ghostty already identifies the actual link; use the existing session
+        // classifier rather than scanning terminal text or assuming a local path.
+        let target = url.flatMap { ownerSession?.terminalLinkTarget(for: $0) }
+        let destination: String? = switch target {
+        case .file(let url): url.path
+        case .url(let url): url.absoluteString
+        case nil: nil
+        }
+        linkHoverStatus.report(destination, from: self)
     }
 }
 
@@ -221,6 +231,7 @@ extension BaileyTerminalView: TerminalSurfaceScrollbarDelegate {
             viewportRows: scrollbar.len,
             topRow: scrollbar.offset
         )
+        if lastScroll != position { linkHoverStatus?.clear(from: self) }
         lastScroll = position
         ownerSession?.terminalDidScroll(position)
     }

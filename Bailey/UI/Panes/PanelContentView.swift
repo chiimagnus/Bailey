@@ -33,6 +33,7 @@ struct PanelContentView: View {
                     onNewBrowserTab: onNewBrowserTab,
                     onNewFileTab: onNewFileTab
                 )
+                .linkHoverStatus()
                 .overlay(alignment: .topTrailing) {
                     if session.find.isPresented {
                         TerminalFindBar(find: session.find)

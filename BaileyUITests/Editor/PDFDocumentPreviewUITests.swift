@@ -195,12 +195,24 @@ import XCTest
         XCTAssertTrue(window.links.firstMatch.waitForExistence(timeout: 10))
         let links = window.links.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
         XCTAssertEqual(links.count, 2, "The fixture has a web link above an unlabeled local destination")
-        clickCenter(of: try XCTUnwrap(links.last), in: window)
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        XCTAssertFalse(status.exists)
+        let localLink = try XCTUnwrap(links.last)
+        localLink.hover()
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.value as? String ?? status.label, "Page 2")
+        XCTAssertEqual(page.value as? String ?? page.label, "1 / 3")
+        XCTAssertFalse(address.exists)
+        clickCenter(of: localLink, in: window)
         waitValue("2 / 3", in: page)
         window.buttons["bailey.pdf.previousPage"].click()
         waitValue("1 / 3", in: page)
-        let web = window.links.allElementsBoundByIndex.min { $0.frame.minY < $1.frame.minY }
-        clickCenter(of: try XCTUnwrap(web), in: window)
+        let web = try XCTUnwrap(window.links.allElementsBoundByIndex.min { $0.frame.minY < $1.frame.minY })
+        web.hover()
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue((status.value as? String ?? status.label).hasPrefix("http://"))
+        XCTAssertFalse(address.exists)
+        clickCenter(of: web, in: window)
         XCTAssertTrue(address.waitForExistence(timeout: 12))
         XCTAssertTrue(window.buttons["Try Again"].waitForExistence(timeout: 12),
                       "The loopback navigation must reach Bailey's embedded browser")
