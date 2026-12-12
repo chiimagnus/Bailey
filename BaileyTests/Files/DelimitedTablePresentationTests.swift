@@ -1550,8 +1550,13 @@ final class DelimitedTablePresentationTests: XCTestCase {
                     let visibleRows = table.rows(in: table.visibleRect)
                     let measured = memory()
                     print("CSV_VIEWPORT|\(rows)|\(count)|\(row)|\(column)|\(visibleColumns.count)|\(realizedRows)|\(realizedCells)|\(measured.footprint-baseline.footprint)|\(measured.resident-baseline.resident)|\(started.duration(to: .now))")
-                    XCTAssertLessThanOrEqual(realizedCells, realizedRows * (visibleColumns.count + 2),
-                                             "Horizontal virtualization must bound native cells by the viewport")
+                    let viewport = table.visibleRect
+                    let preparationLimit = viewport.insetBy(dx: -viewport.width, dy: 0).intersection(table.bounds)
+                    let maximumColumns = table.documentColumns(in: preparationLimit).count + 2
+                    XCTAssertLessThanOrEqual(table.tableColumns.count, maximumColumns + 2,
+                                             "Only adjacent preparation columns and two spacers may be attached")
+                    XCTAssertLessThanOrEqual(realizedCells, realizedRows * maximumColumns,
+                                             "Horizontal virtualization must bound native cells by the viewport and its adjacent preparation area")
                     XCTAssertGreaterThanOrEqual(table.bounds.maxY, table.rect(ofRow: table.numberOfRows - 1).maxY,
                                                 "Resizing the viewport must not shorten the document")
                     let targetRect = table.documentCellFrame(atColumn: column, row: row)

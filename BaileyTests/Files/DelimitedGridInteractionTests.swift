@@ -250,24 +250,38 @@ final class DelimitedGridInteractionTests: XCTestCase {
         NSAnimationContext.current.duration = 1
         NSAnimationContext.current.allowsImplicitAnimation = true
         defer { NSAnimationContext.endGrouping() }
-        for x in [viewport.width * 4, viewport.width * 0.8, 0] {
+        let scale = window.backingScaleFactor
+        let totalWidth = table.documentColumnRect(columns - 1).maxX
+        for x in [viewport.width * 4, viewport.width * 0.8,
+                  viewport.width * 17 + 0.23, totalWidth - viewport.width,
+                  viewport.width * 0.8 + 0.13, 0] {
             let clip = grid.scrollView.contentView
             clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
             grid.scrollView.reflectScrolledClipView(clip)
             grid.layoutSubtreeIfNeeded()
             let current = table.visibleRect
+            XCTAssertEqual(clip.bounds.minX * scale, (clip.bounds.minX * scale).rounded(), accuracy: 0.0001)
+            XCTAssertEqual(clip.bounds.minX, x, accuracy: 0.5 / scale + 0.0001,
+                           "Native scrolling may only align to the nearest backing pixel")
             table.prepareContent(in: current.union(current.offsetBy(dx: current.width * 0.8, dy: 0)))
+            XCTAssertEqual(table.bounds.width, totalWidth, accuracy: 0.0001,
+                           "Virtual column remapping must preserve the entire document width")
             for column in table.documentColumns(in: table.preparedContentRect) {
                 let field = try XCTUnwrap(table.documentView(atColumn: column, row: 0, makeIfNecessary: false) as? NSTextField)
                 XCTAssertEqual(field.stringValue, "value\(column)", "Reused columns must not display stale-but-populated values")
-                XCTAssertEqual(field.superview?.convert(field.frame, to: table).minX ?? -1,
-                               table.documentCellFrame(atColumn: column, row: 0).minX, accuracy: 1)
+                let cell = table.documentCellFrame(atColumn: column, row: 0)
+                let frame = try XCTUnwrap(field.superview).convert(field.frame, to: table)
+                XCTAssertEqual(frame.minX, cell.minX, accuracy: 0.0001)
+                XCTAssertEqual(frame.width, cell.width, accuracy: 0.0001)
                 let native = try XCTUnwrap(table.nativeColumn(for: column))
+                let slot = try XCTUnwrap(table.tableColumns.firstIndex { $0 === native })
+                let header = try XCTUnwrap(table.headerView).headerRect(ofColumn: slot)
+                XCTAssertEqual(header.minX, cell.minX, accuracy: 0.0001)
+                XCTAssertEqual(header.width, cell.width, accuracy: 0.0001)
                 XCTAssertEqual(native.title, "C\(column)")
                 CATransaction.flush()
-                let layer = try XCTUnwrap(field.layer)
-                XCTAssertNil(layer.animation(forKey: "position"), "A remapped identity must not fly in from its previous slot")
-                XCTAssertNil(layer.animation(forKey: "bounds"))
+                XCTAssertNil(field.layer?.animation(forKey: "position"), "A remapped identity must not fly in from its previous slot")
+                XCTAssertNil(field.layer?.animation(forKey: "bounds"))
             }
         }
     }
@@ -630,7 +644,11 @@ final class DelimitedGridInteractionTests: XCTestCase {
                 realizedRows += 1
                 cells += row.subviews.filter { $0 is NSTextField }.count
             }
-            XCTAssertLessThanOrEqual(cells, realizedRows * (table.documentColumns(in: table.visibleRect).count + 2))
+            let viewport = table.visibleRect
+            let preparationLimit = viewport.insetBy(dx: -viewport.width, dy: 0).intersection(table.bounds)
+            let maximumColumns = table.documentColumns(in: preparationLimit).count + 2
+            XCTAssertLessThanOrEqual(table.tableColumns.count, maximumColumns + 2, "Only adjacent preparation columns and two spacers may be attached")
+            XCTAssertLessThanOrEqual(cells, realizedRows * maximumColumns)
         }
         let target = DelimitedTablePresentation.Cell(row: rows - 1, column: columns - 1)
         let beforeEnd = DelimitedTablePresentation.Cell(row: target.row, column: target.column - 1)
@@ -697,7 +715,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual((table.documentView(atColumn: target.column, row: target.row, makeIfNecessary: false) as? NSTextField)?
                        .font?.pointSize, CGFloat(newSize))
         XCTAssertEqual(table.documentColumns[target.column].width,
-                       manualWidth * CGFloat(newSize / FontSizeRole.table.defaultSize), accuracy: 1)
+                       manualWidth * DelimitedCellLayout.scale(for: CGFloat(newSize)), accuracy: 1)
         window.setContentSize(NSSize(width: 900, height: 600))
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -1170,7 +1188,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let grid = try await self.grid(in: host, showing: "Zulu")
         let gutter = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "bailey.csv.records" })
         let headerView = try XCTUnwrap(grid.table.headerView)
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         for width: CGFloat in [920, 480, 360, 260, 220, 150, 260] {
             window.setContentSize(NSSize(width: width, height: 160))
             host.layoutSubtreeIfNeeded()
@@ -1303,7 +1321,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertTrue(inserted)
         XCTAssertEqual(file.delimitedTable.configuration.filters, [2: "keep"])
         XCTAssertEqual(try XCTUnwrap(file.delimitedTable.columnWidths[2]),
-                       190 / CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize), accuracy: 0.01)
+                       190 / DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize)), accuracy: 0.01)
         await file.save()
         XCTAssertEqual(try Data(contentsOf: url), bytes(expected))
         file.documentUndoManager.undo()
@@ -1820,7 +1838,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let table = grid.table
         let header = try XCTUnwrap(table.headerView)
         let controls = file.delimitedTable
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         let base = table.documentColumns[0].width
         let tailWidth = table.documentColumns[2].width
         try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
@@ -1904,7 +1922,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let table = grid.table
         let header = try XCTUnwrap(table.headerView)
         let narrow = table.documentColumns[0].width
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         XCTAssertLessThan(narrow, 60 * scale)
         try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
         func begin() throws -> NSTextView {
@@ -2499,7 +2517,16 @@ final class DelimitedGridInteractionTests: XCTestCase {
                field.stringValue == value { return grid }
             try await Task.sleep(for: .milliseconds(10))
         } while ContinuousClock.now < deadline
-        XCTFail("Native CSV grid did not show \(value)")
-        return try XCTUnwrap(find(host))
+        let grid = find(host)
+        let parsed = grid?.file?.delimitedTable.parsed
+        let actual = grid?.table.documentView(atColumn: 0, row: 0, makeIfNecessary: false) as? NSTextField
+        let detail = "grid=\(grid != nil), parsed=\(parsed?.index.records.count.description ?? "nil"), "
+            + "rows=\(grid?.table.numberOfRows ?? -1), columns=\(grid?.table.documentColumnCount ?? -1), "
+            + "current=\(grid?.table.acceptsGridActions() ?? false), cell=\(actual?.stringValue ?? "nil"), "
+            + "viewport=\(String(describing: grid?.scrollView.contentView.bounds)), "
+            + "hidden=\(String(describing: grid?.scrollView.isHidden))"
+        throw NSError(domain: "BaileyTests.DelimitedGridInteraction", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Native CSV grid did not show \(value): \(detail)"
+        ])
     }
 }

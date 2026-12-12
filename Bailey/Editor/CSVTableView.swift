@@ -609,6 +609,24 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
     }
 }
 
+/// Keep the native table's horizontal document coordinates on the backing grid.
+/// Fractional-pixel origins otherwise make AppKit truncate each attached column
+/// independently, so the logical prefix sums and native cell frames diverge.
+private final class DelimitedClipView: NSClipView {
+    private func alignedOrigin(_ origin: NSPoint) -> NSPoint {
+        let scale = window?.backingScaleFactor ?? 1
+        return NSPoint(x: (origin.x * scale).rounded() / scale, y: origin.y)
+    }
+
+    override func scroll(to newOrigin: NSPoint) {
+        super.scroll(to: alignedOrigin(newOrigin))
+    }
+
+    override func setBoundsOrigin(_ newOrigin: NSPoint) {
+        super.setBoundsOrigin(alignedOrigin(newOrigin))
+    }
+}
+
 final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate {
     let table = DelimitedNativeTable()
     let scrollView = NSScrollView()
@@ -680,6 +698,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     init() {
         super.init(frame: .zero)
+        scrollView.contentView = DelimitedClipView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
