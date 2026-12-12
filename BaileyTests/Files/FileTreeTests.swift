@@ -2645,6 +2645,39 @@ final class FileTreeTests: XCTestCase {
         XCTAssertNil(tree.selectedPath, "A new root must never inherit the old selection")
     }
 
+    func testIndexedRowsAndSelectionExcludeOnlyTheDraft() async throws {
+        let root = fixture.appendingPathComponent("draft-projection")
+        let folder = root.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for url in [folder.appendingPathComponent("inside.txt"), root.appendingPathComponent("outside.txt")] {
+            try Data().write(to: url)
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        await tree.beginNewFile(in: folder.path)
+        let all = tree.items
+        let draftIndex = try XCTUnwrap(all.firstIndex { $0.isDraft })
+        XCTAssertGreaterThan(draftIndex, 0)
+        XCTAssertLessThan(draftIndex, all.count - 1)
+        let actual = all.filter { !$0.isDraft }
+        for includingDraft in [false, true] {
+            let expected = includingDraft ? all : actual
+            XCTAssertEqual(tree.displayRowCount(includingDraft: includingDraft), expected.count)
+            for (index, row) in expected.enumerated() {
+                XCTAssertEqual(tree.displayRow(at: index, includingDraft: includingDraft).id, row.id)
+                XCTAssertEqual(tree.displayRowIndex(of: row.path, includingDraft: includingDraft), index)
+            }
+        }
+        XCTAssertNil(tree.displayRowIndex(of: all[draftIndex].path, includingDraft: false))
+        tree.select(actual[0])
+        XCTAssertEqual(tree.moveSelection(by: 1)?.id, actual[1].id)
+        tree.select(actual[0])
+        tree.select(try XCTUnwrap(actual.last), extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set(actual.map(\.path)))
+        tree.selectAllVisible()
+        XCTAssertEqual(tree.selectedOperationPaths, actual.map(\.path))
+    }
+
     func testFileTreeMultiSelectionRespectsVisibleOrderAndKeepsSingleCursor() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -447,7 +447,7 @@ struct ProjectFilesPanel: View {
         guard modifiers.isEmpty || modifiers == [.shift] else { return false }
         let position = cursorOnRoot ? ProjectFilesCursor.root(project) : .file(project)
         let projects = manager.displayedProjects
-        let count = projects.reduce(0) { $0 + 1 + ($1.filesRootExpanded == true ? $1.fileTree.navigationCount : 0) }
+        var count: Int { projects.reduce(0) { $0 + 1 + ($1.filesRootExpanded == true ? $1.fileTree.navigationCount : 0) } }
         let delta: Int? = switch event.keyCode {
         case 125: 1
         case 126: -1

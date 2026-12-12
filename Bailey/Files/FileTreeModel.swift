@@ -126,8 +126,9 @@ final class FileTreeModel {
     private var visibleDirectorySymlinks: Set<String> = []
     private var presentation = VisibleRows([])
     var items: [Item] { presentation.rows }
-    func displayRows(includingDraft: Bool) -> [Item] {
-        includingDraft ? presentation.rows : presentation.navigableRows
+    /// The caller indexes within displayRowCount, including when a draft is hidden.
+    func displayRow(at index: Int, includingDraft: Bool) -> Item {
+        includingDraft ? presentation.rows[index] : presentation.navigationRow(at: index)
     }
 
     func displayRowIndex(of path: String, includingDraft: Bool) -> Int? {
@@ -296,12 +297,11 @@ final class FileTreeModel {
 
     // The explorer combines roots with each model's indexed visible rows; no
     // flattened copy of a large directory is needed for keyboard navigation.
-    var navigationCount: Int { presentation.rows.count - (presentation.draftIndex == nil ? 0 : 1) }
+    var navigationCount: Int { presentation.navigationCount }
     func navigationIndex(of path: String) -> Int? { presentation.navigationIndex(of: path) }
     func navigationItem(at index: Int) -> Item? {
         guard index >= 0, index < navigationCount else { return nil }
-        let offset = presentation.draftIndex.map { $0 <= index } == true ? 1 : 0
-        return presentation.rows[index + offset]
+        return presentation.navigationRow(at: index)
     }
 
     /// The project root is a navigation target, never a removable file row.
@@ -413,43 +413,44 @@ final class FileTreeModel {
     @discardableResult
     func moveSelection(by delta: Int, extending: Bool = false) -> Item? {
         let projection = presentation
-        let visible = projection.navigableRows
-        guard !visible.isEmpty else { clearSelection(); return nil }
+        let count = projection.navigationCount
+        guard count > 0 else { clearSelection(); return nil }
         let current = selectedPath.flatMap { projection.navigationIndex(of: $0) }
-        let start = current ?? (delta >= 0 ? -1 : visible.count)
-        let next = max(0, min(visible.count - 1, start + delta))
+        let start = current ?? (delta >= 0 ? -1 : count)
+        let next = max(0, min(count - 1, start + delta))
+        let row = projection.navigationRow(at: next)
         interactionRevision &+= 1
         if extending {
             if current != next {
-                if selectedPaths.contains(visible[next].path) {
-                    if let current { selectedPaths.remove(visible[current].path) }
+                if selectedPaths.contains(row.path) {
+                    if let current { selectedPaths.remove(projection.navigationRow(at: current).path) }
                 } else {
-                    selectedPaths.insert(visible[next].path)
+                    selectedPaths.insert(row.path)
                 }
             }
         } else {
-            selectionAnchorPath = visible[next].path
+            selectionAnchorPath = row.path
         }
-        selectedPath = visible[next].path
+        selectedPath = row.path
         selectedCompactPath = nil
         contextMenuTargetPath = nil
         activeDrag = nil
-        return visible[next]
+        return row
     }
 
     private func selectRange(to path: String) {
         let projection = presentation
-        let visible = projection.navigableRows
         guard let end = projection.navigationIndex(of: path) else { return }
         let anchor = selectionAnchorPath ?? selectedPath ?? path
         let start = projection.navigationIndex(of: anchor) ?? end
+        func rowPath(at index: Int) -> String { projection.navigationRow(at: index).path }
         var lower = start
         var upper = start
-        while lower > 0 && selectedPaths.contains(visible[lower - 1].path) { lower -= 1 }
-        while upper + 1 < visible.count && selectedPaths.contains(visible[upper + 1].path) { upper += 1 }
-        selectedPaths.subtract(visible[lower...upper].lazy.map(\.path))
-        selectedPaths.formUnion(visible[min(start, end)...max(start, end)].lazy.map(\.path))
-        selectionAnchorPath = visible[start].path
+        while lower > 0 && selectedPaths.contains(rowPath(at: lower - 1)) { lower -= 1 }
+        while upper + 1 < projection.navigationCount && selectedPaths.contains(rowPath(at: upper + 1)) { upper += 1 }
+        selectedPaths.subtract((lower...upper).lazy.map { rowPath(at: $0) })
+        selectedPaths.formUnion((min(start, end)...max(start, end)).lazy.map { rowPath(at: $0) })
+        selectionAnchorPath = rowPath(at: start)
     }
 
     func clearExplicitSelection() {
@@ -461,7 +462,7 @@ final class FileTreeModel {
     }
 
     func selectAllVisible() {
-        let visible = presentation.navigableRows.map(\.path)
+        let visible = presentation.rows.compactMap { $0.isDraft ? nil : $0.path }
         interactionRevision &+= 1
         selectedPaths = Set(visible)
         orderedSelectionCache = visible
@@ -1761,11 +1762,10 @@ final class FileTreeModel {
             self.draftIndex = draftIndex
         }
 
-        var navigableRows: [Item] {
-            guard let draftIndex else { return rows }
-            var result = rows
-            result.remove(at: draftIndex)
-            return result
+        var navigationCount: Int { rows.count - (draftIndex == nil ? 0 : 1) }
+
+        func navigationRow(at index: Int) -> Item {
+            rows[index + (draftIndex.map { $0 <= index } == true ? 1 : 0)]
         }
 
         func navigationIndex(of path: String) -> Int? {

@@ -218,26 +218,28 @@ struct FileTreePanel: View {
         var id: FileTreeModel.Item.ID { item.id }
     }
 
-    private func mountedRows(_ rows: [FileTreeModel.Item], current: Bool) -> [PositionedRow] {
-        var indices = Array(renderedRows.clamped(to: rows.indices))
+    private func mountedRows(count: Int, current: Bool) -> [PositionedRow] {
+        var indices = Array(renderedRows.clamped(to: 0..<count))
         // Editing owns its native field even when the user scrolls it out of view.
         if current, let path = model.renamingPath ?? model.visibleDraftPath,
            let index = model.displayRowIndex(of: path, includingDraft: true),
-           rows.indices.contains(index), !indices.contains(index) {
+           !indices.contains(index) {
             indices.append(index)
             indices.sort()
         }
-        return indices.map { PositionedRow(index: $0, item: rows[$0]) }
+        return indices.map { index in
+            PositionedRow(index: index, item: model.displayRow(at: index, includingDraft: current))
+        }
     }
 
     var body: some View {
         let current = isCurrentTarget()
-        let rows = model.displayRows(includingDraft: current)
+        let count = model.displayRowCount(includingDraft: current)
         let rowHeight = TreeRowStyle.rowHeight(fontScale)
         // Explicit coordinates prevent lazy-stack anchor corrections from
         // shifting another project's viewport after a long jump.
         ZStack(alignment: .topLeading) {
-            ForEach(mountedRows(rows, current: current)) { row in
+            ForEach(mountedRows(count: count, current: current)) { row in
                 let item = row.item
                 FileTreeRow(
                     model: model, git: git, item: item,
@@ -263,7 +265,7 @@ struct FileTreePanel: View {
                 .offset(y: CGFloat(row.index) * rowHeight)
             }
         }
-        .frame(height: CGFloat(rows.count) * rowHeight, alignment: .topLeading)
+        .frame(height: CGFloat(count) * rowHeight, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .id(model.rootPath)
         .onChange(of: model.settings.filesExclude) { _, _ in
