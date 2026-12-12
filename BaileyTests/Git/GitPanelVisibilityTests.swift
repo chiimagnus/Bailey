@@ -11,11 +11,11 @@ final class GitPanelVisibilityTests: XCTestCase {
         [root] + root.subviews.flatMap { nativeViews(in: $0) }
     }
 
-    // Graph's native keyboard host lives inside its document; the Changes
-    // keyboard host lives outside its ScrollView. Do not identify Graph by
-    // the first tall scrollbar now that the two viewports are independent.
+    // Graph's keyboard host is inside its document; Changes is outside its
+    // ScrollView. In the full-Dock fixtures Git is on the right of Files.
     private func graphViewport(in root: NSView) -> NSScrollView? {
-        nativeViews(in: root).compactMap { ($0 as? TreeKeyboardView)?.enclosingScrollView }.first
+        nativeViews(in: root).compactMap { ($0 as? TreeKeyboardView)?.enclosingScrollView }
+            .max { $0.convert($0.bounds, to: root).minX < $1.convert($1.bounds, to: root).minX }
     }
 
     private func changesViewport(in root: NSView, above graph: NSScrollView) -> NSScrollView? {
@@ -488,16 +488,12 @@ final class GitPanelVisibilityTests: XCTestCase {
         let manager = WorkspaceWindowModel(application: application)
         application.register(manager)
         manager.dockLayout.root = .split(DockSplit(
-            axis: .horizontal, fraction: 0.16,
-            first: .group(DockGroup(items: [.projects])),
+            axis: .horizontal, fraction: 0.37,
+            first: .group(DockGroup(items: [.files])),
             second: .split(DockSplit(
-                axis: .horizontal, fraction: 0.40 / 0.84,
+                axis: .horizontal, fraction: 0.40 / 0.63,
                 first: .group(DockGroup(items: [])),
-                second: .split(DockSplit(
-                    axis: .horizontal, fraction: 0.21 / 0.44,
-                    first: .group(DockGroup(items: [.files])),
-                    second: .group(DockGroup(items: [.git]))
-                ))
+                second: .group(DockGroup(items: [.git]))
             ))
         ))
         defer { manager.windowClosed() }

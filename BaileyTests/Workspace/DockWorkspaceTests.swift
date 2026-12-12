@@ -1646,7 +1646,7 @@ final class DockWorkspaceTests: XCTestCase {
     }
 
     func testDockLayoutPartitionsEveryNestedGroupAndKeepsIdentitiesOnResize() throws {
-        let a = DockGroup(items: [.projects])
+        let a = DockGroup(items: [])
         let b = DockGroup(items: [.files])
         let c = DockGroup(items: [.git])
         let vertical = DockSplit(axis: .vertical, fraction: 0.25, first: .group(b), second: .group(c))
@@ -1689,7 +1689,6 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testSideRegionsFollowAllTabsAndContinuousEdges() {
         let files = DockGroup(items: [.files])
-        let projects = DockGroup(items: [.projects])
         let git = DockGroup(items: [.git])
         let work = DockGroup(items: [.tab(UUID())])
         let mixed = DockGroup(items: [.files, .tab(UUID())], selected: .files)
@@ -1710,10 +1709,10 @@ final class DockWorkspaceTests: XCTestCase {
         check(split(.group(work), .group(files), .vertical))
         check(split(.group(work), .group(mixed)))
         check(split(.group(mixed), .group(git)), right: [git])
-        check(split(.group(work), split(.group(files), split(.group(projects), .group(git)))), right: [files, projects, git])
-        check(split(split(split(.group(files), .group(projects)), .group(git)), .group(work)), left: [files, projects, git])
-        check(split(.group(work), split(split(.group(files), .group(projects), .vertical), .group(git))), right: [files, projects, git])
-        check(split(.group(projects), split(.group(work), split(.group(files), .group(git)))), left: [projects], right: [files, git])
+        check(split(.group(work), split(.group(files), .group(git))), right: [files, git])
+        check(split(split(.group(files), .group(git)), .group(work)), left: [files, git])
+        check(split(.group(work), split(.group(files), .group(git), .vertical)), right: [files, git])
+        check(split(.group(files), split(.group(work), .group(git))), left: [files], right: [git])
         check(split(.group(work), split(.group(files), .group(mixed))))
         check(split(split(.group(work), .group(files)), split(.group(empty), .group(git)), .vertical), right: [files, git])
         check(split(split(.group(work), .group(files)), .group(empty), .vertical))

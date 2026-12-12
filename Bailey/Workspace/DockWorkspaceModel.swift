@@ -239,14 +239,14 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 /// Saved tab references are indices into the *persistable* project tab list:
 /// restored PaneTab UUIDs are intentionally different from the original IDs.
 nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
+    // Legacy snapshots can decode this marker; new groups never persist it.
     case projects, files, git, tab(Int)
 
     init?(_ item: DockItem, tabIDs: [UUID]) {
         switch item {
-        case .projects: self = .projects
         case .files: self = .files
         case .git: self = .git
-        case .filePreview: return nil
+        case .projects, .filePreview: return nil
         case .tab(let id):
             guard let index = tabIDs.firstIndex(of: id) else { return nil }
             self = .tab(index)
@@ -255,7 +255,7 @@ nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
 
     func resolve(tabIDs: [UUID]) -> DockItem? {
         switch self {
-        case .projects: return .projects
+        case .projects: return nil
         case .files: return .files
         case .git: return .git
         case .tab(let index):

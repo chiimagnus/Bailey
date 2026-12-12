@@ -1321,7 +1321,8 @@ final class WorkspaceWindowModel {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
               let project = selectedProject, let item = project.dock.activeGroup?.selected else { return nil }
         switch item {
-        case .projects, .files, .git: return .panel
+        case .projects: return nil
+        case .files, .git: return .panel
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal

@@ -558,7 +558,7 @@ final class AppIdentityTests: XCTestCase {
         let workspace = try XCTUnwrap(main.items.first { $0.title == WorkspaceMenuTitles.workspace }?.submenu)
         let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
         let tabs = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.tabs }?.submenu)
-        let projectTool = String(localized: "Projects Tab", table: "Interface")
+        let retiredProjectTools = ["Projects Tab", "项目标签页"]
         let filesTool = String(localized: "File Manager", table: "Sidebar")
         let gitTool = String(localized: "Git Manager", table: "Sidebar")
         for (menu, title, key, modifiers): (NSMenu, String, String, NSEvent.ModifierFlags) in [
@@ -586,7 +586,7 @@ final class AppIdentityTests: XCTestCase {
         }
         let tools = Array(workspace.items.suffix(2))
         XCTAssertEqual(tools.map(\.title), [filesTool, gitTool])
-        XCTAssertFalse(workspace.items.contains { $0.title == projectTool })
+        XCTAssertFalse(workspace.items.contains { retiredProjectTools.contains($0.title) })
         XCTAssertTrue(tools.allSatisfy { !$0.hasSubmenu })
         for (title, key) in [(filesTool, "e"), (gitTool, "g")] {
             let item = try XCTUnwrap(tools.first { $0.title == title })
@@ -598,7 +598,7 @@ final class AppIdentityTests: XCTestCase {
         }
         XCTAssertFalse(workspace.items.contains { ["Show Panels", "显示面板"].contains($0.title) })
         let nonTopLevelTitles = ["Panel", "面板", "View", "显示", WorkspaceMenuTitles.space,
-                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, projectTool, filesTool, gitTool]
+                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, filesTool, gitTool] + retiredProjectTools
         XCTAssertFalse(main.items.contains { nonTopLevelTitles.contains($0.title) })
         let unchangedTopLevelTitles = [
             String(localized: "File", table: "Interface"),
