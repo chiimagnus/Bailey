@@ -426,15 +426,29 @@ final class Project: nonisolated Identifiable {
     func openMarkdownLink(_ action: MarkdownNavigation, from file: FileTab, origin: DockItem, in sourceGroup: UUID,
                           isCurrent: @escaping () -> Bool, settings: AppSettings = .shared,
                           openInSystemBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }) async -> Bool {
-        guard file.canPreviewFile, file.previewKind == .markdown || file.previewKind == .html,
-              let tabID = origin.contentTabID,
-              let sourceTab = tabs.first(where: { $0.id == tabID }),
-              case .file(let ownedFile) = sourceTab.content, ownedFile === file else { return false }
+        guard let tabID = origin.contentTabID,
+              let sourceTab = tabs.first(where: { $0.id == tabID }) else { return false }
+        let validPresentation: () -> Bool
+        switch sourceTab.content {
+        case .file(let ownedFile):
+            guard ownedFile === file, file.canPreviewFile,
+                  file.previewKind == .markdown || file.previewKind == .html else { return false }
+            let mode = filePreviewMode(for: sourceTab)
+            if file.previewKind == .html, mode == .source { return false }
+            validPresentation = { [weak self] in self?.filePreviewMode(for: sourceTab) == mode }
+        case .diff(let diff):
+            guard diff.ownsVersionFile(file), diff.showsVersionPreview || action.fromSource else { return false }
+            let preview = diff.showsVersionPreview
+            let generation = diff.versionPreviewRevision
+            validPresentation = { [weak diff, weak file] in
+                guard let diff, let file else { return false }
+                return diff.versionPreviewRevision == generation && diff.showsVersionPreview == preview && diff.ownsVersionFile(file)
+            }
+        default: return false
+        }
         let directory = customDirectory
         let sourceWorkspace = file.workspaceIdentity
         let request = file.textPreviewRequestID
-        let mode = filePreviewMode(for: sourceTab)
-        if file.previewKind == .html, mode == .source { return false }
         let connection = sourceWorkspace == nil ? 0 : panelContext.connectionRevision
 
         let sourceIsCurrent = { [weak self, weak file] in
@@ -447,8 +461,25 @@ final class Project: nonisolated Identifiable {
         func originIsCurrent() -> Bool {
             !Task.isCancelled && sourceIsCurrent()
                 && dock.activeGroupID == sourceGroup && dock.root.group(id: sourceGroup)?.selected == origin
-                && filePreviewMode(for: sourceTab) == mode
+                && validPresentation()
         }
+        // A Finder file in an SSH project stays on the Mac, even for paths
+        // spelled identically on both machines.
+        let resource = file.previewResource(in: sourceWorkspace == workspaceIdentity ? directory : nil)
+        return await navigateMarkdown(action, resource: resource, workspace: sourceWorkspace,
+                                      in: sourceGroup, sourceIsCurrent: sourceIsCurrent,
+                                      originIsCurrent: originIsCurrent,
+                                      locateInSource: { offset in file.locateMarkdownSource(offset) },
+                                      sourceNavigation: { await file.sourceNavigation() },
+                                      settings: settings, openInSystemBrowser: openInSystemBrowser)
+    }
+
+    private func navigateMarkdown(
+        _ action: MarkdownNavigation, resource: PreviewResource, workspace sourceWorkspace: String?,
+        in sourceGroup: UUID, sourceIsCurrent: @escaping () -> Bool, originIsCurrent: () -> Bool,
+        locateInSource: (Int) -> Bool, sourceNavigation: () async -> MarkdownNavigationIndex?,
+        settings: AppSettings, openInSystemBrowser: (URL) -> Bool
+    ) async -> Bool {
         guard originIsCurrent() else { return false }
         let url = action.url
         if let url, let scheme = url.scheme?.lowercased() {
@@ -465,30 +496,18 @@ final class Project: nonisolated Identifiable {
         // A same-document source fragment has no filesystem dependency.
         if action.fromSource, url?.scheme == nil, components?.path.isEmpty == true,
            let fragment {
-            let index = await file.sourceNavigation()
+            let index = await sourceNavigation()
             guard originIsCurrent(), let offset = index?.anchorTarget(fragment)?.sourceOffset else { return false }
-            return file.locateMarkdownSource(offset)
+            return locateInSource(offset)
         }
-        // A Finder file in an SSH project stays on the Mac, even for paths
-        // spelled identically on both machines.
-        let resource = file.previewResource(in: sourceWorkspace == workspaceIdentity ? directory : nil)
+        if resource.isPinnedVersion {
+            return await openLinkedGitVersion(action, resource: resource, workspace: sourceWorkspace,
+                                              fragment: fragment, in: sourceGroup, isCurrent: originIsCurrent)
+        }
         do {
             let resolved = try await resource.resolvedNavigation(action)
             guard originIsCurrent() else { return false }
-            let isMarkdown = MarkdownDocument.supports(resolved.path)
-            let surface: FileOpenSurface
-            if resolved.location != nil {
-                surface = .source
-            } else if case .htmlPath(_, let fragment) = action,
-                      FilePreviewKind(path: resolved.path) == .html {
-                surface = .htmlPreview(fragment: fragment)
-            } else if isMarkdown, !action.fromSource {
-                surface = .markdownPreview(fragment: fragment)
-            } else if isMarkdown, fragment != nil {
-                surface = .source
-            } else {
-                surface = .current
-            }
+            let surface = linkSurface(action, path: resolved.path, location: resolved.location, fragment: fragment)
             let tab = openFile(resolved.path, backend: resource.backend, workspace: sourceWorkspace,
                                inGroup: sourceGroup, openingReadDirectory: resource.directory, surface: surface)
             guard case .file(let destination) = tab.content else { return false }
@@ -508,6 +527,90 @@ final class Project: nonisolated Identifiable {
         } catch {
             return false
         }
+    }
+
+    private func linkSurface(_ action: MarkdownNavigation, path: String, location: MarkdownFileLocation?,
+                             fragment: String?) -> FileOpenSurface {
+        if location != nil { return .source }
+        if case .htmlPath(_, let fragment) = action, FilePreviewKind(path: path) == .html {
+            return .htmlPreview(fragment: fragment)
+        }
+        if MarkdownDocument.supports(path) {
+            if !action.fromSource { return .markdownPreview(fragment: fragment) }
+            if fragment != nil { return .source }
+        }
+        return .current
+    }
+
+    private func openLinkedGitVersion(
+        _ action: MarkdownNavigation, resource: PreviewResource, workspace: String?, fragment: String?,
+        in group: UUID, isCurrent: () -> Bool
+    ) async -> Bool {
+        do {
+            let target = try await resource.linkedVersion(action, limit: FileTab.versionPreviewLimit(for:))
+            guard isCurrent(), let root = target.resource.directory, let versionID = target.resource.versionID,
+                  let label = target.resource.versionLabel else { return false }
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            let path = String(target.resource.path.dropFirst(prefix.count))
+            let source = DiffTab.Source.snapshot(id: versionID, label: label)
+            let existing = findDiffTab(repoRoot: root, path: path, source: source, workspace: workspace)
+            let file: FileTab
+            if let existing, case .diff(let diff) = existing.content,
+               case .file(let accepted)? = diff.presentedVersionPreview(before: false) {
+                file = accepted
+            } else {
+                let resource = target.resource
+                file = try await FileTab.versionPreview(resource: resource, workspaceIdentity: workspace,
+                    encoding: nil, data: target.data, version: target.version,
+                    read: { limit in try await resource.read(path: resource.path, maxBytes: limit) })
+            }
+            guard isCurrent() else {
+                if existing == nil { file.retireContent() }
+                return false
+            }
+            let surface = linkSurface(action, path: path, location: target.location, fragment: fragment)
+            var sourceOffset: Int?
+            if case .source = surface {
+                if let location = target.location {
+                    sourceOffset = await location.offset(in: file.text)
+                } else if let fragment {
+                    sourceOffset = await file.sourceNavigation()?.anchorTarget(fragment)?.sourceOffset
+                }
+                guard sourceOffset != nil, isCurrent() else {
+                    if existing == nil { file.retireContent() }
+                    return false
+                }
+            }
+            let tab: PaneTab
+            let diff: DiffTab
+            if let existing, case .diff(let accepted) = existing.content {
+                tab = existing
+                diff = accepted
+            } else {
+                diff = DiffTab(repoRoot: root, path: path, source: source, untracked: false, origPath: nil,
+                               backend: resource.backend, workspaceIdentity: workspace, linkedVersion: file)
+                tab = makeTab(content: .diff(diff))
+                // Normal HTML/source links keep the ordinary default for text.
+                if file.canPreviewFile, file.previewKind == .html || file.previewKind == .markdown {
+                    diff.showsVersionPreview = false
+                }
+            }
+            switch surface {
+            case .current: break
+            case .source:
+                diff.showsVersionPreview = false
+                diff.pendingLinkedSourceOffset = sourceOffset
+            case .markdownPreview(let fragment):
+                diff.showsVersionPreview = true
+                file.pendingMarkdownFragment = fragment.map(FileTab.MarkdownFragment.link)
+            case .htmlPreview(let fragment):
+                diff.showsVersionPreview = true
+                if let fragment { file.revealHTMLFragment(fragment) }
+            }
+            presentDocument(tab, existing: existing != nil, inGroup: group, intent: .keep, activating: true)
+            diff.nativeSurface?.needsLayout = true
+            return true
+        } catch { return false }
     }
 
     private enum FileOpenSurface {
@@ -1075,6 +1178,9 @@ final class Project: nonisolated Identifiable {
             content = .browser(url: browser.snapshotURL)
             localFile = false
         case .diff(let diff):
+            // A linked Index/Tree scope holds an accepted in-memory snapshot;
+            // never restore it as a moving revision or a writable file.
+            if case .snapshot = diff.source { return nil }
             guard diff.workspaceIdentity == workspaceIdentity else { return nil }
             content = .diff(repoRoot: diff.repoRoot, path: diff.path, source: diff.source,
                             untracked: diff.untracked, origPath: diff.origPath)

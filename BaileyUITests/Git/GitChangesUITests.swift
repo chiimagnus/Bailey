@@ -2229,13 +2229,70 @@ final class GitChangesUITests: XCTestCase {
             "Mark Resolved must not silently commit or cancel the ongoing merge")
     }
 
+    func testStagedMarkdownSourceCommandLinkUsesTheSelectedDiffColumn() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let note = try fixture.file("note.md", text: "[Old source](guide.md#part)\n")
+        let guide = try fixture.file("guide.md", text: "# Part\n\nBASE_GUIDE_SOURCE\n")
+        try fixture.initializeGit()
+        try "[New source](guide.md#part)\n".write(to: note, atomically: true, encoding: .utf8)
+        try "# Part\n\nINDEX_GUIDE_SOURCE\n".write(to: guide, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "note.md", "guide.md"])
+        try "# Part\n\nWORKTREE_GUIDE_SOURCE\n".write(to: guide, atomically: true, encoding: .utf8)
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        let row = window.descendants(matching: .any).matching(identifier: "bailey.tree.file")
+            .matching(NSPredicate(format: "label ENDSWITH %@", ", note.md")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let tab = window.buttons.matching(identifier: "bailey.tab.diff").matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "note.md", "Staged")).firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        for (identifier, marker) in [("bailey.diff.baseline", "BASE_GUIDE_SOURCE"),
+                                     ("bailey.diff.readonly-new", "INDEX_GUIDE_SOURCE")] {
+            let editor = window.textViews.matching(identifier: identifier).firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 10))
+            editor.click()
+            app.typeKey(.upArrow, modifierFlags: .command)
+            let point = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: 20, dy: 7))
+            XCUIElement.perform(withKeyModifiers: .command) {
+                point.hover()
+                XCTAssertTrue(status.waitForExistence(timeout: 8), window.debugDescription)
+                XCTAssertEqual(status.value as? String ?? status.label, "guide.md#part")
+                point.click()
+            }
+            let target = window.textViews.matching(identifier: "bailey.diff.worktree")
+                .matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 10), window.debugDescription)
+            XCTAssertFalse((target.value as? String ?? "").contains("WORKTREE_GUIDE_SOURCE"))
+            // Return to the original comparison to exercise its other column.
+            // After opening the second target, the previous tab is the first target.
+            if identifier == "bailey.diff.baseline" {
+                app.typeKey("[", modifierFlags: .command)
+                XCTAssertTrue(editor.waitForExistence(timeout: 10))
+            }
+        }
+        XCTAssertEqual(try String(contentsOf: guide, encoding: .utf8), "# Part\n\nWORKTREE_GUIDE_SOURCE\n")
+    }
+
     func testGitPreviewRendersBothStagedMarkdownVersionsAndReturnsToSource() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let note = try fixture.file("note.md", text: "# Committed preview\n\nBASE_VERSION_BODY\n\n[Committed jump](#committed-preview)\n\n[Blocked committed](https://example.invalid/history)\n")
+        let note = try fixture.file("note.md", text: "# Committed preview\n\nBASE_VERSION_BODY\n\n[Committed jump](#committed-preview)\n\n[Committed web](https://example.invalid/history)\n\n[Committed destination](guide.md#part)\n")
+        let guide = try fixture.file("guide.md", text: "# Part\n\nCOMMITTED_GUIDE_BODY\n")
         try fixture.initializeGit()
-        try "# Indexed preview\n\nINDEX_VERSION_BODY\n\n[Indexed jump](#indexed-preview)\n\n[Blocked indexed](https://example.invalid/index)\n".write(to: note, atomically: true, encoding: .utf8)
-        try fixture.git(["add", "--", "note.md"])
+        try "# Indexed preview\n\nINDEX_VERSION_BODY\n\n[Indexed jump](#indexed-preview)\n\n[Indexed web](https://example.invalid/index)\n\n[Indexed destination](guide.md#part)\n".write(to: note, atomically: true, encoding: .utf8)
+        try "# Part\n\nINDEX_GUIDE_BODY\n".write(to: guide, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "note.md", "guide.md"])
+        try "# Part\n\nWORKTREE_GUIDE_BODY\n".write(to: guide, atomically: true, encoding: .utf8)
         try "# Saved worktree\n\nUNSTAGED_VERSION_BODY\n".write(to: note, atomically: true, encoding: .utf8)
         let expectedIndex = try fixture.git(["show", ":note.md"])
 
@@ -2303,11 +2360,26 @@ final class GitChangesUITests: XCTestCase {
             XCTAssertTrue(owner.frame.insetBy(dx: -2, dy: -2).contains(statuses.firstMatch.frame),
                           "Historical targets belong to the matching rendered column")
         }
-        let blocked = window.links["Blocked indexed"]
-        XCTAssertTrue(blocked.waitForExistence(timeout: 5))
-        blocked.hover()
-        XCTAssertTrue(statuses.firstMatch.waitForNonExistence(timeout: 5))
+        let web = window.links["Indexed web"]
+        XCTAssertTrue(web.waitForExistence(timeout: 5))
+        web.hover()
+        let webHover = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            statuses.count == 1 && (statuses.firstMatch.value as? String ?? statuses.firstMatch.label) == "https://example.invalid/index"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [webHover], timeout: 5), .completed)
         XCTAssertFalse(window.textFields["Search or enter website name"].exists)
+        let destination = window.links["Indexed destination"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
+        destination.hover()
+        let targetHover = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            statuses.count == 1 && (statuses.firstMatch.value as? String ?? statuses.firstMatch.label) == "guide.md#part"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [targetHover], timeout: 5), .completed)
+        destination.click()
+        XCTAssertTrue(renderedText("INDEX_GUIDE_BODY").waitForExistence(timeout: 10), window.debugDescription)
+        XCTAssertFalse(renderedText("WORKTREE_GUIDE_BODY").exists)
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertTrue(indexed.waitForExistence(timeout: 10))
         indexed.click()
         let fileMenu = app.menuBars.menuBarItems["File"]
         fileMenu.click()

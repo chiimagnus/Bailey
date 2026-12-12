@@ -84,24 +84,28 @@ final class DiffTab: nonisolated Identifiable {
         case commit(hash: String, parent: String?, status: String)
         case revision(hash: String)
         case revisionWorktree(hash: String)
+        /// Linked immutable Tree/Index document, retained only in this session.
+        case snapshot(id: UUID, label: String)
 
         var isLive: Bool {
             switch self {
             case .worktree, .staged, .revisionWorktree: true
-            case .commit, .revision: false
+            case .commit, .revision, .snapshot: false
             }
         }
 
         var hasWorktreeAfter: Bool {
             switch self {
             case .worktree, .revisionWorktree: true
-            case .staged, .commit, .revision: false
+            case .staged, .commit, .revision, .snapshot: false
             }
         }
 
         var isPlainRevision: Bool {
-            if case .revision = self { return true }
-            return false
+            switch self {
+            case .revision, .snapshot: true
+            default: false
+            }
         }
     }
 
@@ -341,7 +345,8 @@ final class DiffTab: nonisolated Identifiable {
         origPath: String?,
         backend: WorkspaceBackend,
         workspaceIdentity: String?,
-        preferences: DiffViewPreferences = .shared
+        preferences: DiffViewPreferences = .shared,
+        linkedVersion: FileTab? = nil
     ) {
         self.backend = backend
         self.workspaceIdentity = workspaceIdentity
@@ -354,7 +359,21 @@ final class DiffTab: nonisolated Identifiable {
         if FileTab.supportsVersionPreview(path), FilePreviewKind(path: path) == nil {
             showsVersionPreview = true
         }
-        reload()
+        if let linkedVersion {
+            versionPresentations[false] = .init(generation: versionPreviewRevision, result: .file(linkedVersion))
+            hasLoadedContent = true
+            isLoading = false
+            newContent = linkedVersion.text
+            savedNewContent = newContent
+            fileEncoding = linkedVersion.fileEncoding
+            if case .text = linkedVersion.content {
+                showsVersionPreview = linkedVersion.canPreviewFile && linkedVersion.showsFilePreview
+            } else {
+                showsVersionPreview = true
+            }
+        } else {
+            reload()
+        }
     }
 
     deinit {
@@ -413,6 +432,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func rebindWorkspace(to live: WorkspaceBackend?) {
+        if case .snapshot = source { return }
         guard !isRetired, !originalFileMovedOrDeleted, let workspaceIdentity else { return }
         guard let live else {
             setReadOnly(true, destination: workspaceIdentity)
@@ -480,6 +500,8 @@ final class DiffTab: nonisolated Identifiable {
             return "\(name) (\(hash.prefix(7)))"
         case .revisionWorktree(let hash):
             return "\(name) (\(hash.prefix(7))) ↔ Worktree"
+        case .snapshot(_, let label):
+            return "\(name) (\(label))"
         case .staged:
             return String(localized: "\(name) (Staged)", table: "Git", comment: "Tab title for the staged diff of a file.")
         case .worktree:
@@ -510,7 +532,7 @@ final class DiffTab: nonisolated Identifiable {
         case .commit(let hash, _, let status): status == "D" ? nil : hash
         case .revision(let hash): hash
         case .revisionWorktree(let hash): hasLoadedContent && resolvedWorktreePath == nil ? nil : hash
-        case .worktree, .staged: nil
+        case .worktree, .staged, .snapshot: nil
         }
     }
 
@@ -540,6 +562,7 @@ final class DiffTab: nonisolated Identifiable {
     func reload(snapshotAttempt: Int = 0) {
         // While the machine is unreachable both sides can only fail to load,
         // and an error would replace the diff the user was reading.
+        if case .snapshot = source { return }
         guard !isRetired, readOnlyReason == nil, !isDirty, !hasQueuedNativeEdit,
               pendingTextPublication == nil, saveFailure.conflict == nil,
               nativeSurface?.hasMarkedText != true else { return }
@@ -608,6 +631,8 @@ final class DiffTab: nonisolated Identifiable {
                         newFromGit = take((next.text, next.error))
                         newFromGitEncoding = next.encoding
                     }
+                case .snapshot:
+                    failure = String(localized: "Unable to read Git content", table: "Git")
                 case .revision:
                     let revision = await Self.requiredGitContent(
                         endpoints.after, in: root,
@@ -1619,6 +1644,7 @@ final class DiffTab: nonisolated Identifiable {
             case .revision(let hash):
                 after = [.tree(revision: hash, path: path)]
                 requireAfter = true
+            case .snapshot: break
             case .revisionWorktree(let hash):
                 before = [.tree(revision: hash, path: path)]
                 requireBefore = true
@@ -1637,7 +1663,11 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     var supportsVersionPreview: Bool {
-        FileTab.supportsVersionPreview(path) || origPath.map(FileTab.supportsVersionPreview) == true
+        if case .snapshot = source, case .file(let file)? = presentedVersionPreview(before: false) {
+            if case .text = file.content { return file.canPreviewFile }
+            return true
+        }
+        return FileTab.supportsVersionPreview(path) || origPath.map(FileTab.supportsVersionPreview) == true
     }
 
     private struct VersionIdentity: Equatable {
@@ -1664,6 +1694,27 @@ final class DiffTab: nonisolated Identifiable {
     func presentedVersionPreview(before: Bool) -> VersionPreview? {
         versionPresentations[before]?.result
     }
+
+    /// The original renderer must still own the visible link when its async
+    /// target read finishes. A different column or reload cannot redirect it.
+    func ownsVersionFile(_ file: FileTab) -> Bool {
+        !isRetired && presentedVersionFiles.contains { $0 === file }
+    }
+
+    /// A projected row may only use the version of its own source. Reject
+    /// a moving Index/HEAD if its bytes no longer match the accepted row input.
+    func navigationVersionFile(before: Bool, input: DiffSyntaxInput) async -> FileTab? {
+        let generation = versionPreviewRevision
+        await prepareVersionPreview(before: before)
+        guard !Task.isCancelled, !isRetired, versionPreviewRevision == generation,
+              case .file(let file)? = presentedVersionPreview(before: before),
+              file.path == (repoRoot as NSString).appendingPathComponent(input.path) else { return nil }
+        let resource = file.previewResource(in: repoRoot)
+        guard !resource.isPinnedVersion || DiffEngine.haveSameUTF8(file.text, input.text) else { return nil }
+        return file
+    }
+
+    var pendingLinkedSourceOffset: Int?
 
     var focusedVersionFile: FileTab? {
         let side = focusedVersionSide ?? false
@@ -1867,7 +1918,15 @@ final class DiffTab: nonisolated Identifiable {
             } else {
                 assets = nil
             }
-            let resource = PreviewResource(path: path, directory: root, backend: backend) { relative, limit in
+            let versionLabel: String
+            switch location {
+            case .tree(let revision, _):
+                if revision == "HEAD", case .tree(let tree)? = assets { versionLabel = String(tree.prefix(7)) }
+                else { versionLabel = String(revision.prefix(7)) }
+            case .index: versionLabel = String(localized: "Staged", table: "Git")
+            }
+            let resource = PreviewResource(path: path, directory: root, backend: backend,
+                                           versionLabel: versionLabel) { relative, limit in
                 guard let assets else { throw CocoaError(.fileReadNoPermission) }
                 let blob: String?
                 switch assets {
@@ -2432,11 +2491,13 @@ struct DiffViewerView: View {
     let onFocused: () -> Void
     let onHunk: ((GitDiffHunk.Request) -> Void)?
     let presentationWindow: () -> NSWindow?
+    let onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool
 
     init(diff: DiffTab, isSelected: Bool = true, isFocused: Bool = false,
          canFocus: @escaping () -> Bool = { true }, onFocused: @escaping () -> Void = {},
          onHunk: ((GitDiffHunk.Request) -> Void)? = nil,
-         presentationWindow: @escaping () -> NSWindow? = { nil }) {
+         presentationWindow: @escaping () -> NSWindow? = { nil },
+         onMarkdownLink: @escaping (FileTab, MarkdownNavigation) async -> Bool = { _, _ in false }) {
         self.diff = diff
         preferences = diff.preferences
         self.isSelected = isSelected
@@ -2445,6 +2506,7 @@ struct DiffViewerView: View {
         self.onFocused = onFocused
         self.onHunk = onHunk
         self.presentationWindow = presentationWindow
+        self.onMarkdownLink = onMarkdownLink
     }
 
     var body: some View {
@@ -2470,7 +2532,8 @@ struct DiffViewerView: View {
             Group {
                 if diff.showsVersionPreview && diff.supportsVersionPreview {
                     DiffVersionPreviewView(diff: diff, isFocused: isFocused, canFocus: canFocus,
-                                           onFocused: onFocused, presentationWindow: presentationWindow)
+                                           onFocused: onFocused, presentationWindow: presentationWindow,
+                                           onMarkdownLink: onMarkdownLink)
                 } else if let error = diff.error, !diff.hasLoadedContent {
                     placeholder(icon: "exclamationmark.triangle", text: error)
                 } else if !diff.hasChanges && !diff.source.isPlainRevision && !diff.isEditing {
@@ -2501,7 +2564,9 @@ struct DiffViewerView: View {
                             // Each tab retains its own TextKit document; never reuse another tab's NSView.
                             DiffNativeRoot(diff: diff, isFocused: isFocused,
                                            canFocus: canFocus, onFocused: onFocused,
-                                           onHunk: diff.canOperateOnHunks && !diff.textFind.isPresented ? onHunk : nil)
+                                           onHunk: diff.canOperateOnHunks && !diff.textFind.isPresented ? onHunk : nil,
+                                           onMarkdownLink: onMarkdownLink)
+                                .linkHoverStatus()
                                 .id(diff.id)
                                 .overlay(alignment: .topTrailing) {
                                     TextFindWidget(find: diff.textFind, canReplace: diff.isEditing && diff.isEditableNow,

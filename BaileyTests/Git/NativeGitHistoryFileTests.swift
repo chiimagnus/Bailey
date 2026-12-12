@@ -382,6 +382,74 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertTrue(unchangedPinned === newPinned)
     }
 
+    func testGitPreviewLinksFollowTheRenderedVersionRatherThanTheWorkingFile() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appendingPathComponent("docs")
+        let sub = docs.appendingPathComponent("features")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let originPath = "docs/features/browser.md"
+        let guidePath = "docs/ui.md"
+        let link = "[悬停目标提示](../ui.md#正文空间)"
+        func write(_ marker: String) throws {
+            try Data(("# " + marker + "\n\n" + link + "\n").utf8).write(to: root.appendingPathComponent(originPath))
+            try Data(("# " + marker + "\n\n## 正文空间\n\n" + marker + " destination\n").utf8)
+                .write(to: root.appendingPathComponent(guidePath))
+        }
+        try write("committed")
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("alias.md").path,
+                                                   withDestinationPath: guidePath)
+        _ = try git(["add", "-A"], in: root)
+        _ = try git(["commit", "-qm", "initial"], in: root)
+        try write("indexed")
+        _ = try git(["add", "-A"], in: root)
+        try write("working")
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openDiff(repoRoot: root.path, path: originPath, staged: true, untracked: false, origPath: nil)
+        let source = try XCTUnwrap(project.focusedTab)
+        guard case .diff(let diff) = source.content else { return XCTFail("Expected diff") }
+        diff.showsVersionPreview = true
+        try await wait { !diff.isLoading }
+        let before = try await requireVersionFile(diff, before: true)
+        let after = try await requireVersionFile(diff)
+        let group = try XCTUnwrap(project.dock.activeGroupID)
+        // Preserve the accepted index even if another process changes it while reading.
+        try write("later")
+        _ = try git(["add", "-A"], in: root)
+        try write("new working")
+        let url = try XCTUnwrap(MarkdownNavigation.documentURL("../ui.md#正文空间"))
+        for (file, marker) in [(before, "committed"), (after, "indexed")] {
+            project.selectTab(source.id)
+            let opened = await project.openMarkdownLink(.reader(url), from: file, origin: .tab(source.id),
+                                                        in: group, isCurrent: { true })
+            XCTAssertTrue(opened, marker)
+            guard case .diff(let destination)? = project.focusedContent, destination !== diff else {
+                return XCTFail("The link must open a distinct, read-only Git document")
+            }
+            let target = try await requireVersionFile(destination)
+            XCTAssertEqual(destination.path, guidePath)
+            XCTAssertTrue(target.text.contains(marker + " destination"))
+            XCTAssertEqual(target.pendingMarkdownFragment, .link("正文空间"))
+            XCTAssertFalse(target.canSaveWithEncoding)
+            XCTAssertFalse(destination.isEditableNow)
+        }
+        project.selectTab(source.id)
+        for raw in ["../../alias.md", "../../../outside.md", "../../missing.md"] {
+            let url = try XCTUnwrap(MarkdownNavigation.documentURL(raw))
+            let opened = await project.openMarkdownLink(.reader(url), from: after, origin: .tab(source.id),
+                                                        in: group, isCurrent: { true })
+            XCTAssertFalse(opened, raw)
+            XCTAssertTrue(project.focusedTab === source)
+        }
+        let beforeStatus = try git(["status", "--porcelain"], in: root)
+        project.openFile(root.appendingPathComponent(guidePath).path)
+        guard case .file(let live)? = project.focusedContent else { return XCTFail("Expected working document") }
+        try await live.waitForText()
+        XCTAssertTrue(live.text.contains("new working destination"))
+        XCTAssertEqual(try git(["status", "--porcelain"], in: root), beforeStatus)
+    }
+
     func testVersionPreviewPinsMarkdownAssetsToHistoryAndIndex() async throws {
         let root = try repository(objectFormat: "sha256")
         defer { try? FileManager.default.removeItem(at: root) }

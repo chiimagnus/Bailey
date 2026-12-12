@@ -248,7 +248,7 @@ struct MarkdownPreview: View {
             }
         }
         .background(Color(nsColor: palette.backgroundNSColor))
-        .environment(\.markdownHoverContext, .init(workspace: workspaceIdentity, crossDocument: allowsCrossDocumentLinks && !resource.isPinnedVersion, current: isCurrent?() != false))
+        .environment(\.markdownHoverContext, .init(workspace: workspaceIdentity, crossDocument: allowsCrossDocumentLinks, current: isCurrent?() != false))
         .linkHoverStatus()
         .onAppear {
             find.coordinates = sourceCoordinates

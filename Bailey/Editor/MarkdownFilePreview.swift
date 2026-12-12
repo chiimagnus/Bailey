@@ -31,7 +31,6 @@ struct MarkdownFilePreview: View {
                     resource: file.previewResource(in: directory),
                     detailsState: file.markdownDetailsState,
                     workspaceIdentity: file.workspaceIdentity,
-                    allowsCrossDocumentLinks: !file.isGitVersionPreview,
                     isCurrent: { file.currentMarkdownSnapshot === parsed },
                     collapsedHeadings: file.markdownCollapsedHeadings,
                     onToggleHeading: { heading in

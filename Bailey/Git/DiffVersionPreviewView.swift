@@ -7,16 +7,17 @@ struct DiffVersionPreviewView: View {
     let canFocus: () -> Bool
     let onFocused: () -> Void
     var presentationWindow: () -> NSWindow? = { nil }
+    var onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool = { _, _ in false }
 
     var body: some View {
         HStack(spacing: 0) {
             if !diff.source.isPlainRevision {
                 VersionSide(diff: diff, before: true, isFocused: isFocused, canFocus: canFocus,
-                            onFocused: onFocused, presentationWindow: presentationWindow)
+                            onFocused: onFocused, presentationWindow: presentationWindow, onMarkdownLink: onMarkdownLink)
                 Divider()
             }
             VersionSide(diff: diff, before: false, isFocused: isFocused, canFocus: canFocus,
-                        onFocused: onFocused, presentationWindow: presentationWindow)
+                        onFocused: onFocused, presentationWindow: presentationWindow, onMarkdownLink: onMarkdownLink)
         }
     }
 
@@ -27,6 +28,7 @@ struct DiffVersionPreviewView: View {
         let canFocus: () -> Bool
         let onFocused: () -> Void
         let presentationWindow: () -> NSWindow?
+        let onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool
         @State private var pdfPaneHost = PDFPaneHost()
 
         private var title: String {
@@ -49,6 +51,8 @@ struct DiffVersionPreviewView: View {
                                        if diff.focusVersionFile(file, before: before) { onFocused() }
                                    }, presentationWindow: presentationWindow,
                                    rendersOnlyPreview: file.canPreviewFile || !isText(file), pdfPaneHost: pdfPaneHost,
+                                   onMarkdownLink: { await onMarkdownLink(file, $0) },
+                                   onPDFLink: { url in Task { _ = await onMarkdownLink(file, .reader(url)) } },
                                    onRevealFileSource: { diff.showsVersionPreview = false })
                         .id(file.id)
                 case .missing:

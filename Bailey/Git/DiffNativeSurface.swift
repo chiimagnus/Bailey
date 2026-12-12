@@ -4,7 +4,7 @@ import SwiftUI
 /// One retained TextKit surface for a diff tab. Layout and gestures never
 /// create a second editor document when SwiftUI moves the enclosing pane.
 @MainActor
-final class DiffNativeSurface: NSView, NSTextViewDelegate {
+final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigationDelegate {
     private(set) weak var diff: DiffTab?
     var canFocus: () -> Bool = { false }
     private var pendingFocus = false
@@ -22,6 +22,174 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     }
     var onFocused: (() -> Void)?
     var onHunk: ((GitDiffHunk.Request) -> Void)?
+
+    var onMarkdownLink: ((FileTab, MarkdownNavigation) async -> Bool)?
+    weak var linkHoverStatus: LinkHoverStatus?
+    private var rawNavigationInput: DiffSyntaxInput?
+    private var navigationIndexes: [UUID: Task<MarkdownNavigationIndex?, Never>] = [:]
+    private var navigationHoverTask: Task<Void, Never>?
+    private var navigationAction: Task<Void, Never>?
+    private weak var hoveredEditor: MarkdownNavigatingTextView?
+    private var hoveredOffset: Int?
+
+    private struct NavigationContext {
+        let input: DiffSyntaxInput
+        let before: Bool
+        let offset: Int
+        let sourceRange: NSRange
+        let targetStart: Int
+    }
+
+    private func navigationContext(at offset: Int, in editor: MarkdownNavigatingTextView) -> NavigationContext? {
+        guard let diff, !diff.isRetired, !diff.showsVersionPreview, diff.error == nil,
+              let pane = visibleFindPanes.first(where: { $0.textView === editor }),
+              offset >= 0, offset < (editor.textStorage?.length ?? 0) else { return nil }
+        if pane === editPane {
+            let path = diff.resolvedWorktreePath ?? diff.path
+            guard MarkdownDocument.supports(path) else { return nil }
+            if rawNavigationInput?.path != path || rawNavigationInput == nil {
+                rawNavigationInput = DiffSyntaxInput(path: path, text: editor.string)
+            }
+            guard let input = rawNavigationInput else { return nil }
+            return .init(input: input, before: false, offset: offset,
+                         sourceRange: NSRange(location: 0, length: editor.textStorage?.length ?? 0), targetStart: 0)
+        }
+        let display = diff.display
+        let review = display?.review
+        let baseline = diff.editableBaseline
+        let document: DiffSideDocument?
+        let identity: UUID?
+        if pane === unifiedPane {
+            document = review?.unified
+            identity = display?.id
+        } else if pane === leftPane {
+            document = diff.isEditing ? baseline?.document : review?.splitLeft
+            identity = diff.isEditing ? baseline?.id : display?.id
+        } else {
+            document = review?.splitRight
+            identity = display?.id
+        }
+        guard let document, let identity, pane.renderedDisplayID == identity,
+              let row = DiffSyntaxSlice.rowIndex(in: document.lineStartOffsets, at: offset) else { return nil }
+        let start = document.lineStartOffsets[row]
+        let length = document.rows[row].sourceRange.length
+        guard offset >= start, offset - start < length, length > 0,
+              let slice = DiffSyntaxSlice.review(document, visible: IndexSet(integersIn: start..<(start + length))).first
+        else { return nil }
+        let side: DiffSyntaxSide = slice.side == .old && pane === leftPane && diff.isEditing ? .editOld : slice.side
+        guard let input = diff.syntaxInput(side), MarkdownDocument.supports(input.path) else { return nil }
+        return .init(input: input, before: side != .new, offset: slice.source.location + offset - start,
+                     sourceRange: slice.source, targetStart: start)
+    }
+
+    private func navigationIndex(for input: DiffSyntaxInput) async -> MarkdownNavigationIndex? {
+        if let existing = navigationIndexes[input.id] { return await existing.value }
+        let task = Task(priority: .userInitiated) {
+            try? await MarkdownDocument.parse(input.text).navigationIndex
+        }
+        navigationIndexes[input.id] = task
+        return await task.value
+    }
+
+    private func currentNavigation(_ context: NavigationContext, at offset: Int,
+                                   in editor: MarkdownNavigatingTextView) -> Bool {
+        guard !Task.isCancelled, editor.window?.isKeyWindow == true,
+              !editor.isHiddenOrHasHiddenAncestor, let current = navigationContext(at: offset, in: editor)
+        else { return false }
+        return current.input.id == context.input.id && current.offset == context.offset
+            && current.before == context.before
+    }
+
+    private func navigationLink(_ index: MarkdownNavigationIndex, context: NavigationContext) -> MarkdownSourceLink? {
+        if let link = index.link(at: context.offset) { return link }
+        // Explicit Markdown links and bare external URLs need no speculative
+        // file reads. Ambiguous bare filesystem tokens in a diff are not links.
+        guard let link = index.candidate(at: context.offset, in: context.input.text as NSString),
+              let url = link.action?.url, !url.isFileURL else { return nil }
+        return link
+    }
+
+    func updateNavigationHover(at offset: Int, in editor: MarkdownNavigatingTextView) {
+        guard onMarkdownLink != nil, let context = navigationContext(at: offset, in: editor) else {
+            clearNavigationHover(in: editor)
+            return
+        }
+        if hoveredEditor === editor, hoveredOffset == offset { return }
+        if let former = hoveredEditor, former !== editor { clearNavigationHover(in: former) }
+        hoveredEditor = editor
+        hoveredOffset = offset
+        editor.navigationHover = nil
+        navigationHoverTask?.cancel()
+        navigationHoverTask = Task { [weak self, weak editor] in
+            guard let self, let editor, let index = await self.navigationIndex(for: context.input),
+                  self.currentNavigation(context, at: offset, in: editor),
+                  self.hoveredEditor === editor, self.hoveredOffset == offset,
+                  let hit = self.navigationLink(index, context: context), let action = hit.action else { return }
+            if action.url?.isFileURL == true && (context.before || self.diff?.source.hasWorktreeAfter != true) { return }
+            let range = NSIntersectionRange(hit.range, context.sourceRange)
+            guard range.length > 0 else { return }
+            editor.navigationHover = .init(range: NSRange(location: context.targetStart + range.location - context.sourceRange.location,
+                                                          length: range.length), action: action)
+        }
+    }
+
+    func activateNavigation(at offset: Int, in editor: MarkdownNavigatingTextView) {
+        guard let diff, let onMarkdownLink, canFocus(), let context = navigationContext(at: offset, in: editor)
+        else { return }
+        clearNavigationHover(in: editor)
+        navigationAction?.cancel()
+        navigationAction = Task { [weak self, weak diff, weak editor] in
+            guard let self, let diff, let editor,
+                  let index = await self.navigationIndex(for: context.input),
+                  self.currentNavigation(context, at: offset, in: editor), self.canFocus(),
+                  let link = self.navigationLink(index, context: context), var action = link.action else { return }
+            if let url = action.url, url.scheme == nil,
+               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               parts.path.isEmpty, let fragment = parts.fragment, !fragment.isEmpty {
+                if editor === self.editPane?.textView {
+                    guard let target = index.anchorTarget(fragment)?.sourceOffset else { return }
+                    editor.setSelectedRange(NSRange(location: target, length: 0))
+                    editor.scrollRangeToVisible(NSRange(location: target, length: 0))
+                    return
+                }
+                // The target heading may be hidden by the diff projection.
+                // Open the corresponding full source, not a fabricated row.
+                var same = URLComponents()
+                same.path = "./" + (context.input.path as NSString).lastPathComponent
+                same.fragment = fragment
+                guard let url = same.url else { return }
+                action = .sourceURL(url)
+            }
+            guard let file = await diff.navigationVersionFile(before: context.before, input: context.input),
+                  self.currentNavigation(context, at: offset, in: editor), self.canFocus() else { return }
+            _ = await onMarkdownLink(file, action)
+        }
+    }
+
+    func clearNavigationHover(in editor: MarkdownNavigatingTextView) {
+        if hoveredEditor === editor {
+            navigationHoverTask?.cancel()
+            navigationHoverTask = nil
+            hoveredEditor = nil
+            hoveredOffset = nil
+        }
+        editor.navigationHover = nil
+    }
+
+    func invalidateSourceNavigation(in editor: MarkdownNavigatingTextView) {
+        clearNavigationHover(in: editor)
+        navigationAction?.cancel()
+        navigationAction = nil
+    }
+
+    private func invalidateNavigationIndexes() {
+        for task in navigationIndexes.values { task.cancel() }
+        navigationIndexes.removeAll()
+        rawNavigationInput = nil
+        if let editor = hoveredEditor { clearNavigationHover(in: editor) }
+        navigationAction?.cancel()
+        navigationAction = nil
+    }
 
     private var unifiedPane: DiffCodePaneView?
     private var leftPane: DiffCodePaneView?
@@ -66,6 +234,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         visibleSyntax.onChange = nil
         onFocused = nil
         onHunk = nil
+        onMarkdownLink = nil
+        invalidateNavigationIndexes()
         clearHunkActions()
         canFocus = { false }
         pendingFocus = false
@@ -135,6 +305,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     }
 
     func suspendVisibleSyntax() {
+        invalidateNavigationIndexes()
         syntaxViewportTask?.cancel()
         syntaxViewportTask = nil
         visibleSyntax.update([:])
@@ -257,6 +428,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         if bounds.width > 0, bounds.height > 0 {
             alignVisibleRows()
             restorePendingViewports()
+            if let diff, let offset = diff.pendingLinkedSourceOffset, diff.source.isPlainRevision,
+               let pane = editPane, !pane.isHidden {
+                diff.pendingLinkedSourceOffset = nil
+                let range = NSRange(location: offset, length: 0)
+                pane.textView.setSelectedRange(range)
+                pane.textView.scrollRangeToVisible(range)
+            }
             if let row = pendingFirstChangeRow, let pane = editPane, !pane.isHidden {
                 pane.layoutSubtreeIfNeeded()
                 pane.scrollToRow(row)
@@ -429,6 +607,16 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         rightPane?.isHidden = editing || !split || plain
         divider?.isHidden = editing ? !(canonical || editableSplit) : !split || plain
         editPane?.isHidden = !(editing || plain)
+        let activeIDs = Set([diff.syntaxInput(.old)?.id, diff.syntaxInput(.new)?.id,
+                             diff.syntaxInput(.editOld)?.id, rawNavigationInput?.id].compactMap { $0 })
+        for id in Array(navigationIndexes.keys) where !activeIDs.contains(id) {
+            navigationIndexes.removeValue(forKey: id)?.cancel()
+        }
+        for pane in visibleFindPanes {
+            pane.textView.navigationCoordinator = onMarkdownLink != nil && [diff.path, diff.origPath ?? diff.path].contains(where: MarkdownDocument.supports) ? self : nil
+            pane.textView.linkHoverStatus = linkHoverStatus
+            pane.textView.hoverWorkspace = diff.workspaceIdentity
+        }
         updateHunkActions(editing: editing, split: split)
         if let divider {
             effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -489,6 +677,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private func loadSourceText(_ text: String, revision: UInt, path: String,
                                 into pane: DiffCodePaneView) {
         if renderedEditRevision != revision {
+            invalidateNavigationIndexes()
             renderedEditRevision = revision
             let onEdit = pane.textView.onCharacterEdit
             pane.textView.onCharacterEdit = nil
@@ -609,6 +798,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         to pane: DiffCodePaneView, font: NSFont, style: NSParagraphStyle,
         palette: EditorPalette, longLineDisplayWidth: LongLineDisplayWidth, wrapLines: Bool = false
     ) {
+        if pane.renderedDisplayID != id { invalidateSourceNavigation(in: pane.textView) }
         pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
                              longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
         pane.presentReview(document, id: id, font: font, color: palette.text)
@@ -629,6 +819,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private func editTextDidChange(previousRange: NSRange, replacement: String,
                                    precise: NativeCodeTextView.CharacterReplacement?) {
         guard let diff, diff.isEditing else { return }
+        invalidateNavigationIndexes()
         let removed = precise?.removed ?? (previousRange.length == 0 ? "" : nil)
         editPane?.applyLiveNativeEdit(previousRange: previousRange, replacement: replacement)
         diff.nativeTextDidChange(previousRange: previousRange, removed: removed, replacement: replacement,
@@ -644,6 +835,8 @@ struct DiffNativeRoot: NSViewRepresentable {
     var canFocus: () -> Bool = { true }
     var onFocused: () -> Void = {}
     var onHunk: ((GitDiffHunk.Request) -> Void)?
+    var onMarkdownLink: ((FileTab, MarkdownNavigation) async -> Bool)?
+    @Environment(\.linkHoverStatus) private var linkHoverStatus
 
     final class Coordinator {
         var wasFocused = false
@@ -659,6 +852,8 @@ struct DiffNativeRoot: NSViewRepresentable {
         view.canFocus = canFocus
         view.onFocused = onFocused
         view.onHunk = onHunk
+        view.onMarkdownLink = onMarkdownLink
+        view.linkHoverStatus = linkHoverStatus
         view.render()
         if isFocused != context.coordinator.wasFocused { view.requestFocus(isFocused && !diff.textFind.isPresented) }
         context.coordinator.wasFocused = isFocused
@@ -667,6 +862,8 @@ struct DiffNativeRoot: NSViewRepresentable {
     static func dismantleNSView(_ view: DiffNativeSurface, coordinator: Coordinator) {
         view.onFocused = nil
         view.onHunk = nil
+        view.onMarkdownLink = nil
+        view.linkHoverStatus = nil
         view.clearHunkActions()
         view.canFocus = { false }
         view.requestFocus(false)

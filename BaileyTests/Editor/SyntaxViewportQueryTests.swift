@@ -82,7 +82,7 @@ final class SyntaxViewportQueryTests: XCTestCase {
             return editor.window === window && editor.navigationCoordinator != nil
         }
         let original = try XCTUnwrap(editor())
-        let coordinator = try XCTUnwrap(original.navigationCoordinator)
+        let coordinator = try XCTUnwrap(original.navigationCoordinator as? SourceTextEditor.Coordinator)
         // NSTextView has its own tracker with overlapping flags. Isolate the
         // editor's actual registrations by exercising our navigation binding.
         func rebindAndIdentifyArea() throws -> NSTrackingArea {

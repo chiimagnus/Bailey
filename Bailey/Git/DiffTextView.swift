@@ -436,7 +436,7 @@ nonisolated private final class FoldedDiffContentStorage: SourceContentStorage {
 
 /// The pane's text view expands collapsed-run separators on click instead
 /// of placing a caret in the separator row.
-final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
+final class DiffTextView: MarkdownNavigatingTextView, NSTextLayoutManagerDelegate {
     init() {
         super.init(contentStorage: FoldedDiffContentStorage())
     }
