@@ -15,12 +15,11 @@ final class GitGraphPresentationTests: XCTestCase {
 
     private func key(
         _ commits: [Commit], scope: String = "local", repository: String = "/repo",
-        expanded: Set<String> = [], messages: Set<String> = [], collapsed: Set<String> = [],
+        expanded: Set<String> = [], collapsed: Set<String> = [],
         historicalFiles: [String: GitStatusModel.HistoryFilesState] = [:]
     ) -> Key {
         .init(scope: scope, repository: repository, commits: commits,
-              historicalFiles: historicalFiles, stashFiles: [:], expanded: expanded, collapsed: collapsed, mode: .tree,
-              commitsWithMessage: messages)
+              historicalFiles: historicalFiles, stashFiles: [:], expanded: expanded, collapsed: collapsed, mode: .tree)
     }
 
     private func prepare(_ key: Key, previous: Cache = Cache()) async throws -> Cache {
@@ -116,17 +115,17 @@ final class GitGraphPresentationTests: XCTestCase {
         let before = key(commits)
         let first = try await prepare(before)
         let collapsed = try XCTUnwrap(first.presentation(for: before)?.display)
-        let after = key(commits, expanded: ["head"], messages: ["head"])
+        let after = key(commits, expanded: ["head"])
         let next = try await prepare(after, previous: first)
         let expanded = try XCTUnwrap(next.presentation(for: after)?.display)
         let id = after.prefix + "base"
         XCTAssertEqual(expanded.runs.flatMap { $0.rows.map(\.height) }, [.commit, .details, .commit])
-        let loading = key(commits, expanded: ["head"], messages: ["head"], historicalFiles: ["head": .loading])
+        let loading = key(commits, expanded: ["head"], historicalFiles: ["head": .loading])
         let loadingCache = try await prepare(loading, previous: next)
         let pending = try XCTUnwrap(loadingCache.presentation(for: loading)?.display)
         XCTAssertEqual(pending.runs.flatMap { $0.rows.map(\.height) }, [.commit, .details, .commit])
         let file = Commit.FileChange(status: "M", path: "README.md", originalPath: nil)
-        let resolved = key(commits, expanded: ["head"], messages: ["head"], historicalFiles: ["head": .loaded([file])])
+        let resolved = key(commits, expanded: ["head"], historicalFiles: ["head": .loaded([file])])
         let resolvedCache = try await prepare(resolved, previous: loadingCache)
         let fileRow = try XCTUnwrap(resolvedCache.presentation(for: resolved)?.display.navigation.first {
             if case .historicalFile = $0.content { return true }
@@ -136,8 +135,9 @@ final class GitGraphPresentationTests: XCTestCase {
         XCTAssertEqual(expanded.navigationIDs, collapsed.navigationIDs)
         let withoutMessage = key(commits, expanded: ["head"])
         let noBody = try await prepare(withoutMessage, previous: first)
-        XCTAssertFalse(try XCTUnwrap(noBody.presentation(for: withoutMessage)).display.runs.contains { $0.height == .details })
-        let paged = key(commits + [commit("older")], expanded: ["head"], messages: ["head"])
+        XCTAssertTrue(try XCTUnwrap(noBody.presentation(for: withoutMessage)).display.runs.contains { $0.height == .details },
+                      "A subject-only commit still displays its timestamp and change totals")
+        let paged = key(commits + [commit("older")], expanded: ["head"])
         let pagedCache = try await prepare(paged, previous: next)
         let pagedDisplay = try XCTUnwrap(pagedCache.presentation(for: paged)?.display)
         XCTAssertEqual(pagedDisplay.runs.first { $0.height == .details }?.id,

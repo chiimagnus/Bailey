@@ -2126,6 +2126,7 @@ struct GitPanel: View {
                                                 hostProviders: settings.gitHostProviders)
                         },
                         historicalFilesByOID: model.historicalFilesByOID,
+                        historicalChangeDetails: model.historicalChangeDetails,
                         stashFilesByOID: model.stashFilesByOID,
                         repoRoot: model.repoRoot,
                         selectionScope: model.currentScope,
