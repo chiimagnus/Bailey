@@ -193,12 +193,15 @@ struct ProjectFilesTarget {
         return group.selected == .files && !dock.hiddenGroupIDs.contains(group.id)
     }
 
-    var isAvailable: Bool {
-        isPresented && project.fileTree.syncedTarget(for: project.panelContext) == context.identity
-            && project.panelContext.connectionRevision == context.connectionRevision
+    private var hasCurrentTree: Bool {
+        project.fileTree.syncedTarget(for: project.panelContext) == context.identity
     }
 
+    var isAvailable: Bool { isPresented && hasCurrentTree }
     var isCurrent: Bool { manager.selectedProject === project && isAvailable }
+    var isCurrentRoot: Bool {
+        !manager.isClosed && manager.selectedProject === project && hasCurrentTree
+    }
 
     func activate() -> Bool {
         guard isAvailable else { return false }
@@ -339,7 +342,6 @@ struct ProjectFilesRows: View {
         func isCurrent(_ owner: WorkspaceWindowModel) -> Bool {
             !owner.isClosed && owner.selectedProject === project && !context.isRemote
                 && project.fileTree.syncedTarget(for: project.panelContext) == context.identity
-                && project.panelContext.connectionRevision == context.connectionRevision
         }
         guard isCurrent(manager) else { return false }
         return FinderWindowDrop.receive(providers, preferred: manager) { urls, owner in
@@ -370,13 +372,15 @@ struct ProjectFilesRows: View {
     }
 
     private func sync() {
-        guard isPresented else { return }
-        let context = project.panelContext
-        syncQueue.run(for: context.identity, connectionRevision: context.connectionRevision) {
+        let target = target
+        guard target.isPresented else { return }
+        let context = target.context
+        let revision = context.connectionRevision
+        syncQueue.run(for: context.identity, connectionRevision: revision) {
             let wasSynced = project.fileTree.syncedTarget(for: context) != nil
             let synced = await project.syncFiles(isCurrent: {
-                isPresented && project.matchesPanelTarget(context.identity)
-                    && project.panelContext.connectionRevision == context.connectionRevision
+                target.isPresented && project.matchesPanelTarget(context.identity)
+                    && context.connectionRevision == revision
             })
             if !wasSynced, synced != nil, manager.selectedProject === project {
                 manager.autoRevealActiveFile(in: project)

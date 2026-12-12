@@ -686,14 +686,11 @@ private struct SidebarProjectRow<MenuContent: View>: View {
         }
         .modifier(drag)
         .background {
-            let context = project.panelContext
+            let target = ProjectFilesTarget(manager: manager, project: project, git: git)
+            let context = target.context
             FileTreeNativeDragSurface(
                 directory: context.cwd,
-                isCurrent: {
-                    !manager.isClosed && manager.selectedProject === project
-                        && project.fileTree.syncedTarget(for: project.panelContext) == context.identity
-                        && project.panelContext.connectionRevision == context.connectionRevision
-                },
+                isCurrent: { target.isCurrentRoot },
                 allowsFinder: !context.isRemote,
                 receiveInternal: { record, directory, copy in
                     manager.receiveFileTreeDrop(record, into: directory, copy: copy,

@@ -91,6 +91,29 @@ final class PanelContextTests: XCTestCase {
         }
     }
 
+    func testExplorerRootAndRowsShareSyncedTarget() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-explorer-target-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([folder])
+        let project = try XCTUnwrap(manager.selectedProject)
+        manager.showPanel(.files)
+        project.filesRootExpanded = true
+        _ = await project.syncFiles(isCurrent: { true })
+        let target = ProjectFilesTarget(manager: manager, project: project, git: manager.git)
+        XCTAssertTrue(target.isCurrentRoot)
+        XCTAssertTrue(target.isCurrent)
+        project.filesRootExpanded = false
+        XCTAssertTrue(target.isCurrentRoot, "A collapsed root still accepts its own drop")
+        XCTAssertFalse(target.isCurrent)
+        manager.close(project)
+        XCTAssertFalse(target.isCurrentRoot)
+        XCTAssertFalse(target.isCurrent)
+    }
+
     func testNewFileKeepsCurrentFileTreeIdentityAfterSync() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-files-target-" + UUID().uuidString)
