@@ -142,7 +142,7 @@ struct ProjectFilesPanel: View {
         let _ = themeChanges.revision
         let displayedProjects = manager.displayedProjects
         let ids = displayedProjects.map(\.id)
-        let preview = reorder.preview(displayedProjects)
+        let previewOffsets = reorder.previewOffsets(displayedProjects)
         let listActive = isListActive
         let destinations = settings.spacesEnabled
             ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : []
@@ -162,6 +162,7 @@ struct ProjectFilesPanel: View {
                     // Keep exact section extents; only the prepared viewport rows are mounted.
                     VStack(spacing: 0) {
                         ForEach(Array(displayedProjects.enumerated()), id: \.element.id) { index, project in
+                            let previewOffset = previewOffsets[project.id, default: 0]
                             VStack(spacing: 0) {
                                 SidebarProjectRow(
                                     project: project, manager: manager, git: git,
@@ -188,8 +189,7 @@ struct ProjectFilesPanel: View {
                                     fontSize: settings.panelFontSize
                                 )
                                 if project.filesRootExpanded == true {
-                                    let slot = preview.firstIndex { $0.id == project.id } ?? index
-                                    let shift = Int((reorder.offset(project.id, to: slot) / rowHeight).rounded())
+                                    let shift = Int((previewOffset / rowHeight).rounded())
                                     let start = sectionOffsets[index] + 1 + shift
                                     let end = sectionOffsets[index + 1] + shift
                                     let range = viewport.renderedRows.clamped(to: start..<end)
@@ -200,7 +200,7 @@ struct ProjectFilesPanel: View {
                                             focus: { focusFile(project) }))
                                 }
                             }
-                            .projectRowLayout(project.id, slot: index, preview: preview, reorder: $reorder)
+                            .projectRowLayout(project.id, slot: index, previewOffset: previewOffset, reorder: $reorder)
                         }
                     }
                     .padding(.horizontal, 4)
