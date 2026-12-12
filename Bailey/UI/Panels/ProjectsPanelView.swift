@@ -629,7 +629,6 @@ private struct SidebarProjectRow<MenuContent: View>: View {
     let fontSize: Double
 
     @State private var isRootDropTarget = false
-    @State private var remoteConnected: Bool?
 
     var body: some View {
         TreeRowSurface(depth: 0, scale: panelFontScale,
@@ -652,8 +651,7 @@ private struct SidebarProjectRow<MenuContent: View>: View {
                     TreeRowLabel(row: TreeDisplayModel.Row(name: project.name, path: project.customDirectory,
                         isDirectory: true, isExpanded: project.filesRootExpanded == true),
                         iconPath: project.customDirectory, scale: panelFontScale,
-                        folderKind: project.sshHost == nil ? .local
-                            : (remoteConnected == false ? .disconnected : .remote))
+                        folderKind: project.sshHost == nil ? .local : .remote)
                     if let shortcutHint {
                         Text(verbatim: shortcutHint)
                             .font(.system(size: 10 * panelFontScale))
@@ -676,10 +674,6 @@ private struct SidebarProjectRow<MenuContent: View>: View {
             .modifier(layout)
         }
         .modifier(drag)
-        .onAppear { updateConnectionState() }
-        .onReceive(NotificationCenter.default.publisher(for: SSHHostWorkspaces.connectionChanged)) { notification in
-            if let host = project.sshHost, notification.object as? String == host { updateConnectionState() }
-        }
         .background {
             let context = project.panelContext
             FileTreeNativeDragSurface(
@@ -706,10 +700,6 @@ private struct SidebarProjectRow<MenuContent: View>: View {
                 onMenuClosed: onMenuClosed, accessibilityID: "bailey.project.row",
                 menuContent: menuContent)
         }
-    }
-
-    private func updateConnectionState() {
-        remoteConnected = project.sshHost.flatMap { SSHHostWorkspaces.connectionState(for: $0) }
     }
 
     private var panelFontScale: Double {

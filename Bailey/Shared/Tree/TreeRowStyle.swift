@@ -341,13 +341,12 @@ enum TreeRowStyle {
     }
 
     enum FolderKind: CaseIterable {
-        case local, remote, disconnected
+        case local, remote
 
         func symbol(expanded: Bool) -> String {
             switch self {
             case .local: expanded ? "folder" : "folder.fill"
-            case .remote: "network"
-            case .disconnected: "network.slash"
+            case .remote: "globe"
             }
         }
     }
@@ -460,8 +459,7 @@ struct TreeRowIcon: View {
         let linked = row.isSymlink || row.compactPrefix.contains(where: \.isSymlink)
         if row.isDirectory {
             let _ = themeChanges.revision
-            let color = folderKind == .disconnected ? Color.orange
-                : Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor).opacity(0.8)
+            let color = Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor).opacity(0.8)
             let folder = Image(systemName: folderKind.symbol(expanded: row.isExpanded))
                 .font(.system(size: 11 * scale))
                 .foregroundStyle(color)

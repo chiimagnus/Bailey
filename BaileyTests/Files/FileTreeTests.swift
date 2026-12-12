@@ -4852,12 +4852,11 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(try pigment("/fixture/no-file-extension"), 0x90a4ae)
     }
 
-    func testProjectFolderIconsDistinguishLocalAndSSHConnectionStates() {
+    func testProjectFolderIconsDistinguishLocalAndSSHProjects() {
         let kinds = TreeRowStyle.FolderKind.allCases
         for expanded in [false, true] {
             XCTAssertEqual(TreeRowStyle.FolderKind.local.symbol(expanded: expanded), expanded ? "folder" : "folder.fill")
-            XCTAssertEqual(TreeRowStyle.FolderKind.remote.symbol(expanded: expanded), "network")
-            XCTAssertEqual(TreeRowStyle.FolderKind.disconnected.symbol(expanded: expanded), "network.slash")
+            XCTAssertEqual(TreeRowStyle.FolderKind.remote.symbol(expanded: expanded), "globe")
             let row = TreeDisplayModel.Row(name: "fixture", path: "/fixture",
                 isDirectory: true, isExpanded: expanded)
             for kind in kinds {
