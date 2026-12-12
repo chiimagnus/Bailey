@@ -103,6 +103,15 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(Set(pages).count, pages.count)
     }
 
+    func testSettingsSidebarSymbolsExistForEveryCategory() {
+        let pages = SettingsPage.applicationPages + SettingsPage.corePages + SettingsPage.builtInExtensionPages
+        for page in pages {
+            XCTAssertNotNil(NSImage(systemSymbolName: page.icon, accessibilityDescription: nil))
+        }
+        let detail = SettingsPage.space(.init(window: UUID(), space: UUID()))
+        XCTAssertEqual(detail.icon, SettingsPage.spaces.icon)
+    }
+
     func testSpaceOverviewDropAcceptsExactlyOneDifferentItemFromTheSameWindow() throws {
         let window = UUID()
         let target = SpaceReorderItem(window: window, id: UUID())
