@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// The cursor identifies a project and whether its root or a real file row owns
 /// the keyboard. The file model retains the actual path and its selection.
-struct ProjectFilesCursor: Equatable {
+struct ProjectFilesCursor: Hashable {
     let projectID: UUID
     let isRoot: Bool
 
@@ -167,7 +167,7 @@ struct ProjectFilesPanel: View {
                                     ),
                                     fontSize: settings.panelFontSize
                                 )
-                                .id(project.id)
+                                .id(ProjectFilesCursor.root(project))
                                 if project.filesRootExpanded == true {
                                     ProjectFilesRows(manager: manager, project: project, git: git, viewport: viewport,
                                         keyboardFocus: FileTreeKeyboardFocus(owner: keyboardOwner,
@@ -268,7 +268,7 @@ struct ProjectFilesPanel: View {
             let lowerEdge = geometry.frame(in: .global).maxY - SpaceSwitcher.clearance
             let needsClearance = settings.spacesEnabled
                 && (reorder.frames[project.id].map { $0.top + TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize))) } ?? .infinity) > lowerEdge
-            viewport.proxy.scrollTo(project.id, anchor: needsClearance ? .center : nil)
+            viewport.proxy.scrollTo(ProjectFilesCursor.root(project), anchor: needsClearance ? .center : nil)
         }
     }
 
@@ -411,7 +411,7 @@ struct ProjectFilesPanel: View {
         }
         if !position.isRoot {
             if modifiers.isEmpty, [36, 49, 76, 53].contains(event.keyCode) { rootSelection.clear() }
-            return keyboardActions(for: project).handleKey(event, page: page, focusParentRoot: { focusRoot(project) })
+            return keyboardActions(for: project).handleKey(event, focusParentRoot: { focusRoot(project) })
         }
         guard modifiers.isEmpty else { return false }
         switch event.keyCode {

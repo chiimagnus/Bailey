@@ -247,11 +247,6 @@ struct ProjectFilesRows: View {
     @State private var watcherID = UUID()
     private var target: ProjectFilesTarget { .init(manager: manager, project: project, git: git) }
     private var isPresented: Bool { target.isPresented }
-    private var openFilePath: String? {
-        guard target.isAvailable, case .file(let file)? = project.selectedTab?.content,
-              file.workspaceIdentity == target.context.identity.workspace else { return nil }
-        return file.path
-    }
 
     var body: some View {
         let target = target
@@ -259,9 +254,7 @@ struct ProjectFilesRows: View {
             model: project.fileTree,
             git: manager.selectedProject === project && git.matchesPanelTarget(project.panelContext.identity) ? git : nil,
             sshHost: project.sshHost,
-            currentFilePath: openFilePath,
             openFile: target.openFile,
-            isActive: manager.selectedProject === project && project.dock.activeGroup?.selected == .files,
             canFocusKeyboard: {
                 guard manager.selectedProject === project, !manager.isCommandPaletteVisible,
                       let files = project.dock.group(containing: .files) else { return false }
@@ -290,7 +283,7 @@ struct ProjectFilesRows: View {
                 return manager.receiveFileTreeDrop(record, into: directory, copy: copy,
                     in: project, target: target.context.identity, onChange: { git.refresh() })
             },
-            viewport: viewport, rootDepth: 1,
+            viewport: viewport,
             activateTarget: target.activate,
             isAvailableTarget: { target.isAvailable },
             keyboardFocus: keyboardFocus

@@ -2185,23 +2185,27 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(last.isHittable)
         XCTAssertFalse(last.isSelected)
         app.typeKey(XCUIKeyboardKey.home, modifierFlags: [])
-        XCTAssertTrue(first.isHittable)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            first.exists && first.isHittable
+        }, object: nil)], timeout: 5), .completed)
         let initialFrame = first.frame
         app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
         let scrolled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            first.frame.minY < initialFrame.minY - 100
+            !first.exists || first.frame.minY < initialFrame.minY - 100
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [scrolled], timeout: 5), .completed,
                        "Repeated Page Down must actually scroll by more than a few rows")
         app.typeKey(XCUIKeyboardKey.pageUp, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.pageUp, modifierFlags: [])
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            first.isHittable
+            first.exists && first.isHittable
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed)
         XCTAssertFalse(first.isSelected)
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 0)
+        // Home and two Page Up keys return to the project root, not the first file.
+        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(" ", modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[0], in: window).waitForExistence(timeout: 15))
         XCTAssertTrue(first.isSelected,

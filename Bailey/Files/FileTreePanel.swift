@@ -109,8 +109,7 @@ struct FileTreeRowID: Hashable {
     let path: String
 }
 
-/// The production explorer supplies its single native keyboard owner. A standalone
-/// file tree uses the same actions with its own viewport and native responder.
+/// All descendant rows use the explorer's native keyboard owner and viewport.
 struct FileTreeKeyboardFocus {
     let owner: TreeKeyboardOwner
     let isFocused: Bool
@@ -121,79 +120,8 @@ struct FileTreePanel: View {
     let model: FileTreeModel
     let git: GitStatusModel?
     let sshHost: String?
-    let currentFilePath: String?
     let openFile: (String, DocumentOpenIntent) -> Void
-    var isActive = true
-    var canFocusKeyboard: () -> Bool = { true }
-    var onKeyboardAttached: (TreeKeyboardView) -> Void = { _ in }
-    let renameFile: (FileTreeModel.Item, String) async -> String?
-    let onCommand: (FileTreeCommand) -> Void
-    let refreshGitStatus: () -> Void
-    let isCurrentTarget: () -> Bool
-    let canPasteFiles: () -> Bool
-    let canImportFromFinder: Bool
-    let importFromFinder: ([NSItemProvider], String) -> Bool
-    var beginDrag: (FileTreeModel.Item) -> FileTreeDrag.Record? = { _ in nil }
-    var endDrag: (UUID) -> Void = { _ in }
-    var receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool = { _, _, _ in false }
-    var viewport: FileTreeViewportContext? = nil
-    var rootDepth = 0
-    var activateTarget: (() -> Bool)? = nil
-    var isAvailableTarget: (() -> Bool)? = nil
-    var keyboardFocus: FileTreeKeyboardFocus? = nil
-    @State private var dropTargetDirectory: String?
-
-    var body: some View {
-        Group {
-            if let viewport {
-                rows(in: viewport)
-            } else {
-                FileTreeViewport { rows(in: $0) }
-            }
-        }
-        .onChange(of: model.settings.filesExclude) { _, _ in
-            Task { await model.refreshVisibility() }
-        }
-        .onChange(of: model.rootPath) { _, _ in dropTargetDirectory = nil }
-        .onChange(of: isCurrentTarget()) { _, current in
-            if !current { dropTargetDirectory = nil }
-        }
-    }
-
-    private func rows(in viewport: FileTreeViewportContext) -> some View {
-        FileTreeScrollView(
-            model: model, git: git, dropTargetDirectory: $dropTargetDirectory,
-            sshHost: sshHost, currentFilePath: currentFilePath,
-            openFile: openFile, isActive: isActive,
-            canFocusKeyboard: canFocusKeyboard,
-            onKeyboardAttached: onKeyboardAttached, renameFile: renameFile,
-            onCommand: onCommand, refreshGitStatus: refreshGitStatus,
-            isCurrentTarget: isCurrentTarget,
-            canPasteFiles: canPasteFiles,
-            canImportFromFinder: canImportFromFinder,
-            importFromFinder: importFromFinder,
-            beginDrag: beginDrag, endDrag: endDrag,
-            receiveInternalDrop: receiveInternalDrop,
-            viewport: viewport, rootDepth: rootDepth,
-            activateTarget: activateTarget ?? isCurrentTarget,
-            isAvailableTarget: isAvailableTarget ?? isCurrentTarget,
-            keyboardFocus: keyboardFocus
-        )
-    }
-}
-
-/// The same SwiftUI rows, 22 pt layout and hierarchy lines as the Git tree.
-/// The tree stays viewport-sized; only long names scroll horizontally.
-private struct FileTreeScrollView: View {
-    let model: FileTreeModel
-    let git: GitStatusModel?
-    @Binding var dropTargetDirectory: String?
-    let sshHost: String?
-    let currentFilePath: String?
-    let openFile: (String, DocumentOpenIntent) -> Void
-    let isActive: Bool
     let canFocusKeyboard: () -> Bool
-    let onKeyboardAttached: (TreeKeyboardView) -> Void
     let renameFile: (FileTreeModel.Item, String) async -> String?
     let onCommand: (FileTreeCommand) -> Void
     let refreshGitStatus: () -> Void
@@ -205,15 +133,11 @@ private struct FileTreeScrollView: View {
     let endDrag: (UUID) -> Void
     let receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool
     let viewport: FileTreeViewportContext
-    let rootDepth: Int
     let activateTarget: () -> Bool
     let isAvailableTarget: () -> Bool
-    let keyboardFocus: FileTreeKeyboardFocus?
+    let keyboardFocus: FileTreeKeyboardFocus
+    @State private var dropTargetDirectory: String?
     @Environment(\.controlActiveState) private var controlActiveState
-    @Environment(\.panelFontScale) private var fontScale
-    @State private var keyboardOwner = TreeKeyboardOwner()
-    @State private var keyboardFocused = false
-    @State private var waitingForFirstRow = false
 
     var body: some View {
         let proxy = viewport.proxy
@@ -222,16 +146,12 @@ private struct FileTreeScrollView: View {
                 FileTreeRow(
                     model: model, git: git, item: item,
                     dropTargetDirectory: $dropTargetDirectory,
-                    sshHost: sshHost,
-                    openFile: openFile,
-                    listFocused: (keyboardFocus?.isFocused ?? (keyboardFocused && isActive)) && controlActiveState == .key,
-                    focusKeyboard: {
-                        if let keyboardFocus { keyboardFocus.focus() }
-                        else if canFocusKeyboard() { keyboardOwner.focus() }
-                    },
+                    sshHost: sshHost, openFile: openFile,
+                    listFocused: keyboardFocus.isFocused && controlActiveState == .key,
+                    focusKeyboard: keyboardFocus.focus,
                     pointerSelectionModifiers: {
                         TreePointerSelection.modifiers(event: NSApp.currentEvent,
-                            window: (keyboardFocus?.owner ?? keyboardOwner).view?.window)
+                            window: keyboardFocus.owner.view?.window)
                     },
                     renameFile: renameFile, onCommand: onCommand,
                     refreshGitStatus: refreshGitStatus, isCurrentTarget: isCurrentTarget,
@@ -240,107 +160,35 @@ private struct FileTreeScrollView: View {
                     canImportFromFinder: canImportFromFinder,
                     importFromFinder: importFromFinder,
                     receiveInternalDrop: receiveInternalDrop,
-                    rootDepth: rootDepth, activateTarget: activateTarget, isAvailableTarget: isAvailableTarget
+                    activateTarget: activateTarget, isAvailableTarget: isAvailableTarget
                 )
                 .id(FileTreeRowID(model: ObjectIdentifier(model), path: item.path))
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background {
-            if keyboardFocus == nil {
-                TreeKeyboardHost(owner: keyboardOwner, onKeyDown: handleKey,
-                                 onFocusChanged: { keyboardFocused = $0 },
-                                 onAttachedToWindow: focusSelectedRow,
-                                 onEditCommand: performEdit,
-                                 canEditCommand: canPerformEdit)
-                    .focusedValue(\.baileyPathActions, focusedPathActions)
-                    .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && isActive ? keyboardOwner : nil)
-            }
+        .id(model.rootPath)
+        .onChange(of: model.settings.filesExclude) { _, _ in
+            Task { await model.refreshVisibility() }
         }
-        .onAppear { if isActive { focusSelectedRow() } }
-        .onChange(of: isActive) { _, active in
-            if active { focusSelectedRow() }
-            else { waitingForFirstRow = false }
-        }
+        .onChange(of: model.rootPath) { _, _ in dropTargetDirectory = nil }
         .onChange(of: isCurrentTarget()) { _, current in
-            if current { focusSelectedRow() }
+            if !current { dropTargetDirectory = nil }
         }
-        .onChange(of: canFocusKeyboard()) { _, available in
-            if available { focusSelectedRow() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
-            notification in
-            if (notification.object as? NSWindow) === keyboardOwner.view?.window, isActive {
-                focusSelectedRow()
-            }
-        }
-        .onChange(of: model.items.first(where: { !$0.isDraft })?.path) { _, _ in
-            if waitingForFirstRow { focusSelectedRow() }
-        }
-        .onChange(of: model.rootPath) { _, _ in keyboardFocused = false }
-        .onChange(of: model.renamingPath == nil && model.draft == nil) { _, ready in
+        .onChange(of: model.renamingPath == nil && model.draft == nil && model.visibleDraftPath == nil) { _, ready in
             if ready { DispatchQueue.main.async {
-                if let keyboardFocus {
-                    if canFocusKeyboard(), isCurrentTarget() { keyboardFocus.focus() }
-                } else { focusSelectedRow() }
+                if canFocusKeyboard(), isCurrentTarget() { keyboardFocus.focus() }
             } }
         }
-        .onChange(of: keyboardFocused) { _, focused in
-            if focused, let path = model.selectedPath { proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path)) }
-        }
         .onChange(of: model.selectedPath) { _, path in
-            if isCurrentTarget(), keyboardFocus?.isFocused != true, let path { proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path)) }
+            if isCurrentTarget(), !keyboardFocus.isFocused, let path {
+                proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path))
+            }
         }
         .onChange(of: model.visibleDraftPath) { _, path in
-            if isCurrentTarget(), let path { proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path), anchor: .top) }
-        }
-        .id(model.rootPath)
-    }
-
-    private func focusSelectedRow() {
-        guard keyboardFocus == nil else { return }
-        if let tree = keyboardOwner.view { onKeyboardAttached(tree) }
-        guard isActive, canFocusKeyboard(), isCurrentTarget(),
-              model.renamingPath == nil, model.draft == nil else { return }
-        if model.selectedItem == nil {
-            let current = currentFilePath.flatMap { model.visibleItem(at: $0) }
-            let item = current ?? model.items.first { !$0.isDraft }
-            if let item {
-                if current != nil { model.select(item) }
-                else { model.focus(item) }
+            if isCurrentTarget(), let path {
+                proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path), anchor: .top)
             }
-            waitingForFirstRow = item == nil
-        } else {
-            waitingForFirstRow = false
         }
-        guard let window = keyboardOwner.view?.window,
-              window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil else { return }
-        // A visible command palette or another native text field owns its input.
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
-        keyboardOwner.focus()
-    }
-
-    private var keyboardActions: FileTreeKeyboardActions {
-        FileTreeKeyboardActions(model: model, sshHost: sshHost,
-            isAvailable: { isActive && canFocusKeyboard() && isCurrentTarget() },
-            isCurrent: { isActive && canFocusKeyboard() && isCurrentTarget() },
-            activateTarget: isCurrentTarget, openFile: openFile,
-            canPasteFiles: canPasteFiles, onCommand: onCommand)
-    }
-
-    private var focusedPathActions: FocusedPathActions {
-        keyboardActions.pathActions(when: { keyboardFocused })
-    }
-
-    private func canPerformEdit(_ action: TreeEditAction) -> Bool {
-        keyboardActions.canPerformEdit(action)
-    }
-
-    private func performEdit(_ action: TreeEditAction) { keyboardActions.performEdit(action) }
-
-    private func handleKey(_ event: NSEvent) -> Bool {
-        guard keyboardOwner.view?.window?.firstResponder === keyboardOwner.view else { return false }
-        return keyboardActions.handleKey(event, page: max(1, Int(viewport.height / TreeRowStyle.rowHeight(fontScale))))
     }
 }
 
@@ -394,26 +242,16 @@ struct FileTreeKeyboardActions {
         }
     }
 
-    func handleKey(_ event: NSEvent, page: Int, focusParentRoot: (() -> Void)? = nil) -> Bool {
-        guard canNavigate else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers.isEmpty, event.keyCode == 117 {
-            performEdit(.delete)
-            return true
-        }
-        guard modifiers.isEmpty || modifiers == [.shift] else { return false }
+    func handleKey(_ event: NSEvent, focusParentRoot: () -> Void) -> Bool {
+        guard canNavigate,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
         switch event.keyCode {
-        case 125: model.moveSelection(by: 1, extending: modifiers.contains(.shift))
-        case 126: model.moveSelection(by: -1, extending: modifiers.contains(.shift))
-        case 115 where modifiers.isEmpty: model.moveSelection(by: -model.navigationCount)
-        case 119 where modifiers.isEmpty: model.moveSelection(by: model.navigationCount)
-        case 116 where modifiers.isEmpty: model.moveSelection(by: -page)
-        case 121 where modifiers.isEmpty: model.moveSelection(by: page)
-        case 124 where modifiers.isEmpty:
+        case 117: performEdit(.delete)
+        case 124:
             guard let row = model.selectedItem, row.isDirectory else { return false }
             if !model.isExpanded(row) { Task { await model.toggle(row) } }
             else if let child = model.nextVisibleChild(of: row) { model.focus(child) }
-        case 123 where modifiers.isEmpty:
+        case 123:
             guard let row = model.selectedItem else { return false }
             if row.isDirectory, model.isExpanded(row) {
                 Task { await model.toggle(row) }
@@ -421,15 +259,15 @@ struct FileTreeKeyboardActions {
                 .filter({ $0.isDirectory && row.path.hasPrefix($0.path + "/") })
                 .max(by: { $0.path.count < $1.path.count }) {
                 model.focus(parent)
-            } else { focusParentRoot?() }
-        case 36 where modifiers.isEmpty, 76 where modifiers.isEmpty, 49 where modifiers.isEmpty:
+            } else { focusParentRoot() }
+        case 36, 76, 49:
             guard let row = model.selectedItem else { return false }
             if row.isDirectory { Task { await model.toggle(row) } }
             else if activateTarget() {
                 if event.keyCode == 49 { model.select(row) }
                 openFile(row.path, event.keyCode == 49 ? .browse : .keep)
             }
-        case 53 where modifiers.isEmpty: model.clearExplicitSelection()
+        case 53: model.clearExplicitSelection()
         default: return false
         }
         return true
@@ -458,7 +296,6 @@ private struct FileTreeRow: View {
     let importFromFinder: ([NSItemProvider], String) -> Bool
     let receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool
 
-    let rootDepth: Int
     let activateTarget: () -> Bool
     let isAvailableTarget: () -> Bool
 
@@ -498,7 +335,7 @@ private struct FileTreeRow: View {
 
     private var displayRow: TreeDisplayModel.Row {
         var row = item
-        row.depth += rootDepth
+        row.depth += 1
         row.status = gitDecoration
         return row
     }
@@ -512,7 +349,7 @@ private struct FileTreeRow: View {
             EmptyView()
         } else if item.isDraft {
             // Draft editing keeps its existing subtle fill independently of keyboard focus.
-            TreeRowSurface(depth: item.depth + rootDepth, scale: fontScale, hoverEnabled: false) { _, layout in
+            TreeRowSurface(depth: item.depth + 1, scale: fontScale, hoverEnabled: false) { _, layout in
                 draftRow
                     .modifier(layout)
                     .background(RoundedRectangle(cornerRadius: 4)
@@ -520,7 +357,7 @@ private struct FileTreeRow: View {
             }
         } else if isRenaming && isCurrentTarget() {
             TreeRowSurface(
-                depth: item.depth + rootDepth, scale: fontScale,
+                depth: item.depth + 1, scale: fontScale,
                 isSelected: isSelected, listActive: listFocused,
                 contextRing: hasContextRing
             ) { _, layout in
