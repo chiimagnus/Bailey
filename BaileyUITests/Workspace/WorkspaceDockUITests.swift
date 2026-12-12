@@ -2101,6 +2101,61 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: secondFile, encoding: .utf8), secondSource)
     }
 
+    func testProjectRootUsesFileTreePointerAndKeyboardNavigation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("Alpha/first.txt", text: "alpha file\n")
+        let other = try fixture.file("Beta/second.txt", text: "beta file\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: file.deletingLastPathComponent())
+        let window = app.windows.firstMatch
+        let roots = window.buttons.matching(identifier: "bailey.project.row")
+        let alpha = roots.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha")).firstMatch
+        let beta = roots.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta")).firstMatch
+        let first = WorkspaceUITestSupport.fileRow(file, in: window)
+        let second = WorkspaceUITestSupport.fileRow(other, in: window)
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        alpha.click()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "The whole root row must collapse like a folder")
+        app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(.leftArrow, modifierFlags: [])
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "Left from a top-level file returns to its root, then collapses it")
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add second project")
+        NSWorkspace.shared.open([other.deletingLastPathComponent()], withApplicationAt: bundle,
+                                configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            XCTAssertNil(error)
+            added.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        alpha.click()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertTrue(alpha.isSelected, "Moving to the next root does not switch projects")
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(other, in: window).waitForExistence(timeout: 10))
+        XCTAssertTrue(beta.isSelected)
+        beta.hover()
+        XCTAssertFalse(window.buttons["bailey.project.close"].exists)
+        XCTAssertTrue(beta.label.contains("⌥⌘2"), "The shortcut stays visible on hover")
+        beta.rightClick()
+        XCTAssertTrue(app.menuItems["Close Project"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testProjectSwitchPreservesWindowSplitsAndIndependentFiles() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -2618,6 +2673,7 @@ final class WorkspaceDockUITests: XCTestCase {
         while expandedRoots.count > 0 { expandedRoots.firstMatch.click() }
         row(0).click()
         XCTAssertTrue(row(0).isSelected)
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         XCTAssertTrue(row(0).isSelected, "Arrow keys must not activate the cursor project")
         XCTAssertFalse(row(1).isSelected)
@@ -2634,6 +2690,7 @@ final class WorkspaceDockUITests: XCTestCase {
 
         row(0).click()
         XCTAssertTrue(row(0).isSelected)
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         row(1).rightClick()
         XCTAssertTrue(projectContextMenu.menuItems["Close Project"].waitForExistence(timeout: 10))
@@ -2643,6 +2700,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(2).exists)
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(row(0).isSelected, "Return cannot select the deleted project UUID")
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(row(2).isSelected,
@@ -2652,6 +2710,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(2).isSelected, "Arrow alone cannot activate another project")
         app.typeKey(" ", modifierFlags: [])
         XCTAssertTrue(row(0).isSelected, "Space must activate the keyboard cursor project")
+        app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(row(2).isSelected)

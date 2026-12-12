@@ -171,26 +171,21 @@ struct ToolPanelView: View {
     }
 }
 
-/// Each expanded root owns its original tree and refresh lifecycle.
-struct ProjectFilesRows: View {
+/// The same captured project and connection govern pointer and keyboard actions.
+struct ProjectFilesTarget {
     let manager: WorkspaceWindowModel
     let project: Project
     let git: GitStatusModel
-    let viewport: FileTreeViewportContext
+    let context: PanelContext
 
-    @State private var applicationIsActive = NSApp.isActive
-    @State private var syncQueue = PanelSyncQueue()
-    @State private var watcherID = UUID()
-    private var filesTarget: PanelContext.Identity? {
-        project.fileTree.syncedTarget(for: project.panelContext)
-    }
-    private var openFilePath: String? {
-        guard let target = filesTarget, case .file(let file)? = project.selectedTab?.content,
-              file.workspaceIdentity == target.workspace else { return nil }
-        return file.path
+    init(manager: WorkspaceWindowModel, project: Project, git: GitStatusModel) {
+        self.manager = manager
+        self.project = project
+        self.git = git
+        context = project.panelContext
     }
 
-    private var isPresented: Bool {
+    var isPresented: Bool {
         guard !manager.isClosed, project.filesRootExpanded == true,
               manager.displayedProjects.contains(where: { $0 === project }),
               let dock = manager.selectedProject?.dock,
@@ -198,88 +193,107 @@ struct ProjectFilesRows: View {
         return group.selected == .files && !dock.hiddenGroupIDs.contains(group.id)
     }
 
-    private func isAvailable(_ target: PanelContext.Identity) -> Bool {
-        isPresented && project.fileTree.syncedTarget(for: project.panelContext) == target
+    var isAvailable: Bool {
+        isPresented && project.fileTree.syncedTarget(for: project.panelContext) == context.identity
+            && project.panelContext.connectionRevision == context.connectionRevision
     }
 
-    private func isCurrent(_ target: PanelContext.Identity) -> Bool {
-        manager.selectedProject === project && isAvailable(target)
+    var isCurrent: Bool { manager.selectedProject === project && isAvailable }
+
+    func activate() -> Bool {
+        guard isAvailable else { return false }
+        if manager.selectedProject !== project {
+            manager.selectProject(id: project.id)
+            manager.showPanel(.files)
+        }
+        return isCurrent
+    }
+
+    func openFile(_ path: String, intent: DocumentOpenIntent) {
+        guard isCurrent else { return }
+        switch intent {
+        case .browse: project.browseFile(path)
+        case .keep: project.openFile(path)
+        }
+    }
+
+    func command(_ command: FileTreeCommand) {
+        guard isCurrent else { return }
+        manager.performFileTreeCommand(command, in: project, target: context.identity, onChange: { git.refresh() })
+    }
+
+    func canPasteFiles() -> Bool {
+        isCurrent && manager.canPasteFileTree(in: project, target: context.identity)
+    }
+
+    var keyboardActions: FileTreeKeyboardActions {
+        FileTreeKeyboardActions(model: project.fileTree, sshHost: project.sshHost,
+            isAvailable: { isAvailable }, isCurrent: { isCurrent },
+            activateTarget: activate, openFile: openFile,
+            canPasteFiles: canPasteFiles, onCommand: command)
+    }
+}
+
+/// Each expanded root owns its original tree and refresh lifecycle.
+struct ProjectFilesRows: View {
+    let manager: WorkspaceWindowModel
+    let project: Project
+    let git: GitStatusModel
+    let viewport: FileTreeViewportContext
+    let keyboardFocus: FileTreeKeyboardFocus
+
+    @State private var applicationIsActive = NSApp.isActive
+    @State private var syncQueue = PanelSyncQueue()
+    @State private var watcherID = UUID()
+    private var target: ProjectFilesTarget { .init(manager: manager, project: project, git: git) }
+    private var isPresented: Bool { target.isPresented }
+    private var openFilePath: String? {
+        guard target.isAvailable, case .file(let file)? = project.selectedTab?.content,
+              file.workspaceIdentity == target.context.identity.workspace else { return nil }
+        return file.path
     }
 
     var body: some View {
+        let target = target
         FileTreePanel(
             model: project.fileTree,
             git: manager.selectedProject === project && git.matchesPanelTarget(project.panelContext.identity) ? git : nil,
             sshHost: project.sshHost,
             currentFilePath: openFilePath,
-            openFile: { path, intent in
-                switch intent {
-                case .browse: project.browseFile(path)
-                case .keep: project.openFile(path)
-                }
-            },
+            openFile: target.openFile,
             isActive: manager.selectedProject === project && project.dock.activeGroup?.selected == .files,
             canFocusKeyboard: {
                 guard manager.selectedProject === project, !manager.isCommandPaletteVisible,
                       let files = project.dock.group(containing: .files) else { return false }
                 return project.dock.activeGroupID == files.id && files.selected == .files
             },
-            onKeyboardAttached: {
-                manager.registerTreeResponder($0, for: .files, in: project)
+            renameFile: { item, newName in
+                guard target.isCurrent else { return nil }
+                return await manager.renameFile(item, to: newName, in: project, target: target.context.identity)
             },
-            renameFile: { [target = filesTarget] item, newName in
-                guard let target else { return nil }
-                return await manager.renameFile(
-                    item, to: newName, in: project, target: target
-                )
-            },
-            onCommand: { [target = filesTarget] command in
-                guard let target else { return }
-                manager.performFileTreeCommand(
-                    command, in: project, target: target, onChange: { git.refresh() }
-                )
-            },
+            onCommand: target.command,
             refreshGitStatus: { git.refresh() },
-            isCurrentTarget: { [target = filesTarget, revision = project.panelContext.connectionRevision] in
-                guard let target, project.panelContext.connectionRevision == revision else { return false }
-                return isCurrent(target)
-            },
-            canPasteFiles: { [target = filesTarget] in
-                guard let target else { return false }
-                return manager.canPasteFileTree(in: project, target: target)
-            },
-            canImportFromFinder: filesTarget?.workspace == nil
-                && project.workspaceBackend is LocalWorkspaceBackend,
-            importFromFinder: { [context = project.panelContext] providers, directory in
+            isCurrentTarget: { target.isCurrent },
+            canPasteFiles: target.canPasteFiles,
+            canImportFromFinder: !target.context.isRemote && project.workspaceBackend is LocalWorkspaceBackend,
+            importFromFinder: { providers, directory in
                 Self.importFinder(providers, directory: directory,
-                    manager: manager, project: project, context: context, git: git)
+                    manager: manager, project: project, context: target.context, git: git)
             },
-            beginDrag: { [target = filesTarget] item in
-                guard let target else { return nil }
-                return manager.beginFileTreeDrag(for: item, in: project, target: target)
+            beginDrag: { item in
+                guard target.isCurrent else { return nil }
+                return manager.beginFileTreeDrag(for: item, in: project, target: target.context.identity)
             },
             endDrag: { project.fileTree.cancelDrag(nonce: $0) },
-            receiveInternalDrop: { [target = filesTarget] record, directory, copy in
-                guard let target else { return false }
-                return manager.receiveFileTreeDrop(
-                    record, into: directory, copy: copy,
-                    in: project, target: target, onChange: { git.refresh() }
-                )
+            receiveInternalDrop: { record, directory, copy in
+                guard target.isCurrent else { return false }
+                return manager.receiveFileTreeDrop(record, into: directory, copy: copy,
+                    in: project, target: target.context.identity, onChange: { git.refresh() })
             },
             viewport: viewport, rootDepth: 1,
-            activateTarget: { [target = filesTarget, revision = project.panelContext.connectionRevision] in
-                guard let target, project.panelContext.connectionRevision == revision,
-                      isAvailable(target) else { return false }
-                if manager.selectedProject !== project {
-                    manager.selectProject(id: project.id)
-                    manager.showPanel(.files)
-                }
-                return isCurrent(target)
-            },
-            isAvailableTarget: { [target = filesTarget, revision = project.panelContext.connectionRevision] in
-                guard let target, project.panelContext.connectionRevision == revision else { return false }
-                return isAvailable(target)
-            }
+            activateTarget: target.activate,
+            isAvailableTarget: { target.isAvailable },
+            keyboardFocus: keyboardFocus
         )
         .onChange(of: isPresented, initial: true) { _, visible in
             if visible { updateWatchers(); sync() }

@@ -2,7 +2,51 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The window's single explorer, with one expandable root per project in the current Space.
+/// The cursor identifies a project and whether its root or a real file row owns
+/// the keyboard. The file model retains the actual path and its selection.
+struct ProjectFilesCursor: Equatable {
+    let projectID: UUID
+    let isRoot: Bool
+
+    static func root(_ project: Project) -> Self { .init(projectID: project.id, isRoot: true) }
+    static func file(_ project: Project) -> Self { .init(projectID: project.id, isRoot: false) }
+
+    /// Traverse the visible outline without materializing all file rows or
+    /// treating project roots as filesystem mutation targets.
+    func moving(by delta: Int, in projects: [Project], extending: Bool = false) -> Self {
+        guard let index = projects.firstIndex(where: { $0.id == projectID }) else { return self }
+        let project = projects[index]
+        let tree = project.fileTree
+        let counts = projects.map { 1 + ($0.filesRootExpanded == true ? $0.fileTree.navigationCount : 0) }
+        let row = !isRoot && project.filesRootExpanded == true
+            ? tree.selectedPath.flatMap { tree.navigationIndex(of: $0) }.map { $0 + 1 } ?? 0 : 0
+        if extending {
+            // File selections stay within one project. Project roots cannot
+            // join a batch that can be renamed, moved or deleted on disk.
+            guard row > 0 else { return self }
+            tree.moveSelection(by: delta, extending: true)
+            return self
+        }
+        let position = counts.prefix(index).reduce(0, +) + row
+        var destination = max(0, min(counts.reduce(0, +) - 1, position + delta))
+        for (offset, count) in counts.enumerated() {
+            if destination >= count { destination -= count; continue }
+            let target = projects[offset]
+            if destination == 0 {
+                target.fileTree.focusRoot()
+                return .root(target)
+            }
+            if let item = target.fileTree.navigationItem(at: destination - 1) {
+                target.fileTree.focus(item)
+                return .file(target)
+            }
+            return .root(target)
+        }
+        return self
+    }
+}
+
+/// One scroll viewport and one keyboard responder for roots and all descendants.
 struct ProjectFilesPanel: View {
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
@@ -12,17 +56,26 @@ struct ProjectFilesPanel: View {
     @State private var contextProjectID: UUID?
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var keyboardFocused = false
-    @State private var cursorProjectID: UUID?
+    @State private var cursor: ProjectFilesCursor?
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var isListActive: Bool {
         guard let project = manager.selectedProject,
               let group = project.dock.group(containing: .files) else { return false }
-        return project.filesRootExpanded != true && project.dock.activeGroupID == group.id && group.selected == .files
+        return project.dock.activeGroupID == group.id && group.selected == .files
+            && !project.dock.hiddenGroupIDs.contains(group.id)
             && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
-            && controlActiveState == .key && !manager.isCommandPaletteVisible
-            && !manager.isSSHFolderPickerVisible
+            && controlActiveState == .key && !manager.workspaceInputCovered
             && manager.attachedWindow?.attachedSheet == nil
+    }
+
+    private var cursorProject: Project? {
+        cursor.flatMap { cursor in manager.displayedProjects.first { $0.id == cursor.projectID } }
+    }
+
+    private var cursorOnRoot: Bool {
+        guard let project = cursorProject else { return true }
+        return cursor?.isRoot != false || project.filesRootExpanded != true || project.fileTree.selectedItem == nil
     }
 
     var body: some View {
@@ -43,22 +96,16 @@ struct ProjectFilesPanel: View {
                                     project: project, manager: manager, git: git,
                                     shortcutHint: ShortcutCommand.PositionFamily.project.command(at: index).flatMap { settings.shortcutBinding(for: $0) }?.displayText,
                                     isSelected: project.id == manager.selectedProjectID,
-                                    listActive: project.dock.activeGroup?.selected == .files && manager.selectedProject === project && controlActiveState == .key,
-                                    focusRing: keyboardFocused && listActive
-                                        && cursorProjectID == project.id,
+                                    listActive: listActive,
+                                    focusRing: keyboardFocused && listActive && cursorProject === project && cursorOnRoot,
                                     isContextTarget: contextProjectID == project.id,
                                     onContextClick: { contextProjectID = project.id },
                                     onMenuClosed: {
                                         if contextProjectID == project.id { contextProjectID = nil }
                                     },
-                                    select: {
-                                        contextProjectID = nil
-                                        cursorProjectID = project.id
-                                        manager.selectProject(id: project.id)
-                                        if project.filesRootExpanded != true { keyboardOwner.focus() }
-                                    },
+                                    select: { toggleRoot(project, activate: true) },
                                     close: { manager.close(project) },
-                                    toggle: { project.filesRootExpanded = !(project.filesRootExpanded ?? false) },
+                                    toggle: { toggleRoot(project, activate: false) },
                                     spaceDestinations: destinations,
                                     moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
                                     panelActions: { ProjectFilesMenu(manager: manager) },
@@ -70,7 +117,10 @@ struct ProjectFilesPanel: View {
                                 )
                                 .id(project.id)
                                 if project.filesRootExpanded == true {
-                                    ProjectFilesRows(manager: manager, project: project, git: git, viewport: viewport)
+                                    ProjectFilesRows(manager: manager, project: project, git: git, viewport: viewport,
+                                        keyboardFocus: FileTreeKeyboardFocus(owner: keyboardOwner,
+                                            isFocused: keyboardFocused && listActive && cursorProject === project && !cursorOnRoot,
+                                            focus: { focusFile(project) }))
                                 }
                             }
                             .projectRowLayout(project.id, slot: index, preview: preview, reorder: $reorder)
@@ -88,80 +138,174 @@ struct ProjectFilesPanel: View {
                 .padding(.top, 4)
                 .padding(.bottom, settings.spacesEnabled ? SpaceSwitcher.clearance : 0)
                 .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
-                .onChange(of: cursorProjectID) { _, id in
-                    guard keyboardFocused, let id else { return }
-                    let lowerEdge = geometry.frame(in: .global).maxY - SpaceSwitcher.clearance
-                    let needsClearance = settings.spacesEnabled
-                        && (reorder.frames[id]?.bounds.maxY ?? .infinity) > lowerEdge
-                    viewport.proxy.scrollTo(id, anchor: needsClearance ? .center : nil)
+                .background {
+                    TreeKeyboardHost(owner: keyboardOwner,
+                        onKeyDown: { handleKey($0, page: max(1, Int(viewport.height / TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))))) },
+                        onFocusChanged: { keyboardFocused = $0 },
+                        onAttachedToWindow: focusExplorer,
+                        onEditCommand: performEdit, canEditCommand: canPerformEdit)
+                    .focusedValue(\.baileyPathActions, focusedPathActions)
+                    .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && listActive ? keyboardOwner : nil)
+                }
+                .onChange(of: cursor) { _, _ in
+                    if keyboardFocused { scrollToCursor(viewport, geometry: geometry) }
+                }
+                .onChange(of: cursorProject?.fileTree.selectedPath) { _, _ in
+                    if keyboardFocused && !cursorOnRoot { scrollToCursor(viewport, geometry: geometry) }
+                }
+                .onChange(of: keyboardFocused) { _, focused in
+                    if focused { scrollToCursor(viewport, geometry: geometry) }
                 }
             }
-        }
-        .background {
-            TreeKeyboardHost(
-                owner: keyboardOwner, onKeyDown: handleProjectKey,
-                onFocusChanged: { keyboardFocused = $0 },
-                onAttachedToWindow: focusProjectList
-            )
         }
         .environment(\.panelFontScale, CGFloat(PanelTypography.scale(for: settings.panelFontSize)))
         .environment(\.font, .system(size: CGFloat(settings.panelFontSize)))
         .accessibilityIdentifier("bailey.files.projects")
-        .onAppear { focusProjectList() }
+        .onAppear { focusExplorer() }
         .onChange(of: listActive) { _, active in
-            if active { focusProjectList() }
+            if active { focusExplorer() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            if (notification.object as? NSWindow) === keyboardOwner.view?.window { focusExplorer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: manager.selectedProjectID) { _, id in
             contextProjectID = nil
-            if keyboardFocused { cursorProjectID = id }
+            if cursor?.projectID != id { restoreCursor() }
+            registerResponder()
+            if isListActive { focusExplorer() }
         }
         .onChange(of: ids) { _, ids in
             let valid = Set(ids)
-            if let cursorProjectID, !valid.contains(cursorProjectID) {
-                self.cursorProjectID = manager.selectedProjectID.flatMap {
-                    valid.contains($0) ? $0 : nil
-                } ?? ids.first
-            }
-            if let contextProjectID, !valid.contains(contextProjectID) {
-                self.contextProjectID = nil
-            }
+            if let cursor, !valid.contains(cursor.projectID) { restoreCursor() }
+            if let contextProjectID, !valid.contains(contextProjectID) { self.contextProjectID = nil }
             if let source = reorder.source, !valid.contains(source) { reorder.cancel(source) }
             reorder.frames = reorder.frames.filter { valid.contains($0.key) }
         }
         .onDisappear { reorder.cancel() }
     }
 
-    private func focusProjectList() {
-        guard isListActive else { return }
-        if cursorProjectID == nil { cursorProjectID = manager.selectedProjectID }
+    private func scrollToCursor(_ viewport: FileTreeViewportContext, geometry: GeometryProxy) {
+        guard let project = cursorProject else { return }
+        if !cursorOnRoot, let path = project.fileTree.selectedPath {
+            viewport.proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(project.fileTree), path: path))
+        } else {
+            let lowerEdge = geometry.frame(in: .global).maxY - SpaceSwitcher.clearance
+            let needsClearance = settings.spacesEnabled
+                && (reorder.frames[project.id].map { $0.top + TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize))) } ?? .infinity) > lowerEdge
+            viewport.proxy.scrollTo(project.id, anchor: needsClearance ? .center : nil)
+        }
+    }
+
+    private func registerResponder() {
+        if let project = manager.selectedProject, let view = keyboardOwner.view {
+            manager.registerTreeResponder(view, for: .files, in: project)
+        }
+    }
+
+    private func restoreCursor() {
+        guard let project = manager.selectedProject ?? manager.displayedProjects.first else { cursor = nil; return }
+        if project.filesRootExpanded == true, project.fileTree.selectedItem != nil { cursor = .file(project) }
+        else { cursor = .root(project) }
+    }
+
+    private func focusExplorer() {
+        registerResponder()
+        guard isListActive, let window = keyboardOwner.view?.window, window.isKeyWindow else { return }
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
+        if cursorProject == nil || (!keyboardFocused && cursorProject !== manager.selectedProject) { restoreCursor() }
         keyboardOwner.focus()
     }
 
-    private func handleProjectKey(_ event: NSEvent) -> Bool {
+    private func focusFile(_ project: Project) {
+        guard manager.displayedProjects.contains(where: { $0 === project }) else { return }
+        contextProjectID = nil
+        cursor = .file(project)
+        focusExplorer()
+    }
+
+    private func focusRoot(_ project: Project) {
+        project.fileTree.focusRoot()
+        cursor = .root(project)
+    }
+
+    private func toggleRoot(_ project: Project, activate: Bool) {
+        contextProjectID = nil
+        let modifiers = TreePointerSelection.modifiers(event: NSApp.currentEvent, window: keyboardOwner.view?.window)
+        if modifiers.contains(.command) || modifiers.contains(.shift) {
+            focusRoot(project)
+            if isListActive { keyboardOwner.focus() }
+            return
+        }
+        project.filesRootExpanded = project.filesRootExpanded != true
+        focusRoot(project)
+        if activate, manager.selectedProject !== project {
+            manager.selectProject(id: project.id)
+            manager.showPanel(.files)
+        }
+        registerResponder()
+        if isListActive { keyboardOwner.focus() }
+    }
+
+    private func keyboardActions(for project: Project) -> FileTreeKeyboardActions {
+        ProjectFilesTarget(manager: manager, project: project, git: git).keyboardActions
+    }
+
+    private var focusedPathActions: FocusedPathActions? {
+        guard let project = cursorProject, !cursorOnRoot else { return nil }
+        return keyboardActions(for: project).pathActions(when: { keyboardFocused && isListActive && cursorProject === project && !cursorOnRoot })
+    }
+
+    private func canPerformEdit(_ action: TreeEditAction) -> Bool {
+        guard isListActive, let project = cursorProject, !cursorOnRoot else { return false }
+        return keyboardActions(for: project).canPerformEdit(action)
+    }
+
+    private func performEdit(_ action: TreeEditAction) {
+        guard isListActive, let project = cursorProject, !cursorOnRoot else { return }
+        keyboardActions(for: project).performEdit(action)
+    }
+
+    private func handleKey(_ event: NSEvent, page: Int) -> Bool {
         guard keyboardOwner.view?.window?.firstResponder === keyboardOwner.view,
-              isListActive, !manager.displayedProjects.isEmpty,
-              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-        else { return false }
+              isListActive, let project = cursorProject ?? manager.selectedProject,
+              project.fileTree.renamingPath == nil, project.fileTree.draft == nil else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers.isEmpty || modifiers == [.shift] else { return false }
+        let position = cursorOnRoot ? ProjectFilesCursor.root(project) : .file(project)
         let projects = manager.displayedProjects
-        let index = cursorProjectID.flatMap { id in projects.firstIndex { $0.id == id } }
-            ?? projects.firstIndex { $0.id == manager.selectedProjectID } ?? 0
+        let count = projects.reduce(0) { $0 + 1 + ($1.filesRootExpanded == true ? $1.fileTree.navigationCount : 0) }
+        let delta: Int? = switch event.keyCode {
+        case 125: 1
+        case 126: -1
+        case 115 where modifiers.isEmpty: -count
+        case 119 where modifiers.isEmpty: count
+        case 116 where modifiers.isEmpty: -page
+        case 121 where modifiers.isEmpty: page
+        default: nil
+        }
+        if let delta {
+            cursor = position.moving(by: delta, in: projects, extending: modifiers.contains(.shift))
+            return true
+        }
+        if !position.isRoot {
+            return keyboardActions(for: project).handleKey(event, page: page, focusParentRoot: { focusRoot(project) })
+        }
+        guard modifiers.isEmpty else { return false }
         switch event.keyCode {
-        case 125, 126: // Down / Up
-            let offset = event.keyCode == 125 ? 1 : -1
-            cursorProjectID = projects[max(0, min(projects.count - 1, index + offset))].id
-        case 124: // Right Arrow
-            projects[index].filesRootExpanded = true
-        case 36, 49, 76: // Return / Space
-            let targetID = projects[index].id
-            cursorProjectID = targetID
-            manager.selectProject(id: targetID)
-        case 53: break // Escape leaves the keyboard cursor in place
+        case 124:
+            if project.filesRootExpanded != true { project.filesRootExpanded = true }
+            else if let first = project.fileTree.navigationItem(at: 0) {
+                project.fileTree.focus(first)
+                cursor = .file(project)
+            }
+        case 123: project.filesRootExpanded = false
+        case 36, 49, 76: toggleRoot(project, activate: true)
+        case 53: project.fileTree.clearExplicitSelection()
         default: return false
         }
         return true
     }
-
 }
 
 /// The window owns the switcher; project changes do not remount it.
@@ -307,46 +451,43 @@ private struct SidebarProjectRow<PanelActions: View>: View {
     let drag: ProjectRowDrag
     let fontSize: Double
 
-    @State private var isHovering = false
     @State private var isRootDropTarget = false
     @State private var remoteConnected: Bool?
 
     var body: some View {
-        HStack(spacing: 3) {
-            Button(action: toggle) {
-                Image(systemName: project.filesRootExpanded == true ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10 * panelFontScale, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 22)
-                    .contentShape(Rectangle())
+        TreeRowSurface(depth: 0, scale: panelFontScale,
+            isSelected: isSelected, listActive: listActive, focusRing: focusRing,
+            contextRing: isContextTarget, isDropTarget: isRootDropTarget,
+            leadingInset: 2, trailingInset: 2, outerInset: 0) { _, layout in
+            HStack(spacing: 3) {
+                Button(action: toggle) {
+                    Image(systemName: project.filesRootExpanded == true ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10 * panelFontScale, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16 * panelFontScale, height: TreeRowStyle.rowHeight(panelFontScale))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(project.filesRootExpanded == true ? Text("Collapse") : Text("Expand"))
+                .accessibilityIdentifier("bailey.project.disclosure")
+                Button(action: select) {
+                    rowContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("bailey.project.row")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityValue(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
+                .accessibilityHint(project.filesRootExpanded == true ? Text("Collapse") : Text("Expand"))
+                .help(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(project.filesRootExpanded == true ? Text("Collapse") : Text("Expand"))
-            .accessibilityIdentifier("bailey.project.disclosure")
-            Button(action: select) {
-                rowContent
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("bailey.project.row")
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .accessibilityValue(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
-            .help(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
+            .modifier(layout)
         }
         .modifier(drag)
-        .modifier(RowHighlightStyle(
-            isSelected: isSelected, listActive: listActive,
-            focusRing: focusRing, contextRing: isContextTarget,
-            hovering: isHovering, cornerRadius: 6
-        ))
-        .onHover { isHovering = $0 }
         .onAppear { updateConnectionState() }
         .onReceive(NotificationCenter.default.publisher(for: SSHHostWorkspaces.connectionChanged)) { notification in
             if let host = project.sshHost, notification.object as? String == host { updateConnectionState() }
-        }
-        .background {
-            if isRootDropTarget {
-                RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.24))
-            }
         }
         .background {
             let context = project.panelContext
@@ -403,33 +544,14 @@ private struct SidebarProjectRow<PanelActions: View>: View {
 
             Spacer(minLength: 0)
 
-            // Keep the hint's width when the close button replaces it on hover.
-            ZStack(alignment: .trailing) {
-                if let shortcutHint {
-                    Text(verbatim: shortcutHint)
-                        .font(.system(size: supportingFontSize))
-                        .foregroundStyle(.tertiary)
-                        .fixedSize()
-                        .opacity(isHovering ? 0 : 1)
-                        .accessibilityHidden(isHovering)
-                }
-                if isHovering {
-                    Button(action: close) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16, height: 16)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                }
+            if let shortcutHint {
+                Text(verbatim: shortcutHint)
+                    .font(.system(size: supportingFontSize))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
             }
-            .frame(minWidth: 24, minHeight: 16, alignment: .trailing)
         }
         .padding(.trailing, 6)
-        .frame(minHeight: 24 * panelFontScale)
-        .contentShape(RoundedRectangle(cornerRadius: 6))
     }
 
     private func updateConnectionState() {

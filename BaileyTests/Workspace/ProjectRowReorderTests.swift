@@ -57,6 +57,49 @@ final class ProjectRowReorderTests: XCTestCase {
         }
     }
 
+    func testExplorerNavigationIncludesRootsAndVisibleFilesWithoutSwitchingProjects() async throws {
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = ["A", "B", "C"].map { Project(customDirectory: root.appendingPathComponent($0).path, layout: manager.dockLayout) }
+        for project in projects {
+            let directory = URL(fileURLWithPath: project.customDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for name in ["a.txt", "b.txt"] {
+                try Data().write(to: directory.appendingPathComponent(name))
+            }
+            await project.fileTree.sync(root: project.customDirectory, backend: LocalWorkspaceBackend.shared)
+            project.filesRootExpanded = true
+        }
+        manager.projects = projects
+        manager.selectProject(id: projects[0].id)
+        projects[1].filesRootExpanded = false
+        let a = projects[0], b = projects[1], c = projects[2]
+        var cursor = ProjectFilesCursor.root(a)
+        cursor = cursor.moving(by: 1, in: projects)
+        XCTAssertEqual(cursor, .file(a))
+        XCTAssertEqual(a.fileTree.selectedPath, a.customDirectory + "/a.txt")
+        XCTAssertTrue(a.fileTree.selectedPaths.isEmpty)
+        cursor = cursor.moving(by: 1, in: projects)
+        XCTAssertEqual(a.fileTree.selectedPath, a.customDirectory + "/b.txt")
+        cursor = cursor.moving(by: 1, in: projects, extending: true)
+        XCTAssertEqual(cursor, .file(a), "Shift must not select another project root")
+        cursor = cursor.moving(by: 1, in: projects)
+        XCTAssertEqual(cursor, .root(b))
+        cursor = cursor.moving(by: 1, in: projects)
+        XCTAssertEqual(cursor, .root(c), "A collapsed root contributes no hidden rows")
+        cursor = cursor.moving(by: 1, in: projects)
+        XCTAssertEqual(cursor, .file(c))
+        XCTAssertEqual(c.fileTree.selectedPath, c.customDirectory + "/a.txt")
+        cursor = cursor.moving(by: 100, in: projects)
+        XCTAssertEqual(c.fileTree.selectedPath, c.customDirectory + "/b.txt")
+        cursor = cursor.moving(by: -100, in: projects)
+        XCTAssertEqual(cursor, .root(a))
+        XCTAssertNil(a.fileTree.selectedPath)
+        XCTAssertEqual(manager.selectedProjectID, a.id)
+    }
+
     private func fixture(_ ids: [UUID]) -> ProjectRowReorder {
         var drag = ProjectRowReorder()
         for (slot, id) in ids.enumerated() {
