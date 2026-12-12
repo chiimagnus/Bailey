@@ -29,6 +29,24 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
     }
 
+    // These stress fixtures have a subject-only HEAD. The metadata line
+    // still occupies intrinsic height; measure its mounted horizontal viewport
+    // independently of the Graph document's total extent.
+    private func headDetailsHeight(in scroll: NSScrollView, scale: CGFloat, precedingCommits: Int = 0) -> CGFloat? {
+        guard let document = scroll.documentView, document.isFlipped,
+              let graph = nativeViews(in: scroll).compactMap({ $0 as? TreeKeyboardView })
+                .first(where: { $0.enclosingScrollView === scroll }) else { return nil }
+        let top = graph.convert(NSPoint(x: graph.bounds.minX,
+            y: graph.isFlipped ? graph.bounds.minY : graph.bounds.maxY), to: document).y
+        let metadataTop = top + CGFloat(precedingCommits + 1) * RecentCommitsView.commitRowHeight(scale) + 6 * scale
+        let metadata = nativeViews(in: scroll).compactMap { $0 as? NSScrollView }.first {
+            guard $0 !== scroll else { return false }
+            let rect = $0.convert($0.bounds, to: document)
+            return abs(rect.minY - metadataTop) < 2 && rect.height > 0
+        }
+        return metadata.map { $0.bounds.height + 10 * scale }
+    }
+
     func testChangesAndGraphHaveIndependentNativeViewports() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-GitViewports-" + UUID().uuidString)
@@ -527,8 +545,10 @@ final class GitPanelVisibilityTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(20))
             }
             guard condition() else {
+                let message = "\(label); commits=\(model.recentCommits.count), refreshing=\(model.isRefreshing), history=\(model.canUseCurrentHistory)"
+                XCTFail(message)
                 throw NSError(domain: "LoadedProjects", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "\(label); commits=\(model.recentCommits.count), refreshing=\(model.isRefreshing), history=\(model.canUseCurrentHistory)"])
+                    userInfo: [NSLocalizedDescriptionKey: message])
             }
         }
         func views(_ view: NSView) -> [NSView] {
@@ -844,9 +864,11 @@ final class GitPanelVisibilityTests: XCTestCase {
                 CGFloat(model.graphCommits.count) * max(36, ceil(38 * scale))
                     + (model.hasMoreRecentCommits ? 1 : 0)
             }
+            let headIndex = try XCTUnwrap(model.graphCommits.firstIndex { $0.id == commit.id })
             func graphHeightMatches(extraRows: Int) -> Bool {
                 guard !model.isRefreshing, let graph = graphView() else { return false }
-                let expected = collapsedGraphHeight() + CGFloat(extraRows) * detailHeight
+                guard let metadata: CGFloat = extraRows == 0 ? 0 : headDetailsHeight(in: scroll, scale: scale, precedingCommits: headIndex) else { return false }
+                let expected = collapsedGraphHeight() + CGFloat(extraRows) * detailHeight + metadata
                 return abs(graph.bounds.height - expected) < 2
             }
             layout()
@@ -1039,7 +1061,11 @@ final class GitPanelVisibilityTests: XCTestCase {
         let before = try XCTUnwrap(scroll.documentView?.frame.height)
         let start = ContinuousClock.now
         model.expandedCommitIDs.insert(commit.id)
-        try await waitFor { (scroll.documentView?.frame.height ?? 0) > CGFloat(count * 16) }
+        try await waitFor {
+            (scroll.documentView?.frame.height ?? 0) > CGFloat(count * 16)
+                && headDetailsHeight(in: scroll, scale: 1) != nil
+        }
+        let detailsHeight = try XCTUnwrap(headDetailsHeight(in: scroll, scale: 1))
         let elapsed = start.duration(to: .now)
         XCTAssertEqual(model.historicalFiles(for: commit)?.count, count)
         let expandedHeight = try XCTUnwrap(scroll.documentView?.frame.height)
@@ -1055,7 +1081,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         // Content is known: 4,000 files and one directory have one fixed
         // tree-row height, regardless of which rows SwiftUI realizes.
-        let expectedHeight = before + CGFloat(count + 1) * TreeRowStyle.rowHeight(1)
+        let expectedHeight = before + CGFloat(count + 1) * TreeRowStyle.rowHeight(1) + detailsHeight
         XCTAssertEqual(expandedHeight, expectedHeight, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === scroll })
         for fraction in [0.0, 0.25, 0.75, 1.0, 0.5, 0.0] {
@@ -1114,7 +1140,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             try await press(125)
             // The cursor starts on the commit, then visits the folder and files.
             // The following row must be completely visible before the next key.
-            let nextBottom = graphTop + commitHeight + CGFloat(index + 2) * rowHeight
+            let nextBottom = graphTop + commitHeight + detailsHeight + CGFloat(index + 2) * rowHeight
             expectedOffset = max(expectedOffset, nextBottom - viewportHeight)
             XCTAssertEqual(scroll.documentVisibleRect.minY, expectedOffset, accuracy: 2,
                            "Down must reserve exactly one following row, without extra scroll")
@@ -1123,7 +1149,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         for index in (0..<32).reversed() {
             try await press(126)
             let previousTop = graphTop + (index > 1
-                ? commitHeight + CGFloat(index - 2) * rowHeight : 0)
+                ? commitHeight + detailsHeight + CGFloat(index - 2) * rowHeight : 0)
             expectedOffset = max(0, min(expectedOffset, previousTop))
             XCTAssertEqual(scroll.documentVisibleRect.minY, expectedOffset, accuracy: 2,
                            "Up must reserve one preceding row, without extra scroll")
