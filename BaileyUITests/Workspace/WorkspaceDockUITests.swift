@@ -2159,6 +2159,62 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
     }
 
+    func testEmptyProjectShowsIdentityAfterClosingItsLastTabAndSwitchingProjects() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let alpha = try fixture.file("Alpha/first.txt", text: "alpha")
+        let beta = try fixture.file("Beta/second.txt", text: "beta")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: alpha.deletingLastPathComponent(),
+            clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let title = window.staticTexts["bailey.emptyState.title"]
+        let add = window.buttons["bailey.emptyState.addTab"]
+        func expectEmpty(_ name: String) {
+            XCTAssertTrue(title.waitForExistence(timeout: 10), window.debugDescription)
+            XCTAssertEqual(title.label, name)
+            XCTAssertTrue(add.exists)
+            XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        }
+        func open(_ file: URL) -> XCUIElement {
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.doubleClick()
+            let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+            XCTAssertTrue(tab.waitForExistence(timeout: 10))
+            XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+            return tab
+        }
+        expectEmpty("Alpha")
+        let tab = open(alpha)
+        tab.click()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
+        expectEmpty("Alpha")
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add a second project")
+        NSWorkspace.shared.open([beta.deletingLastPathComponent()], withApplicationAt: bundle,
+            configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                XCTAssertNil(error)
+                added.fulfill()
+            }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        expectEmpty("Beta")
+        let other = open(beta)
+        let alphaRoot = window.buttons.matching(identifier: "bailey.project.row")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha")).firstMatch
+        alphaRoot.click()
+        expectEmpty("Alpha")
+        XCTAssertFalse(other.exists)
+        add.click()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal"))
+            .firstMatch.waitForExistence(timeout: 5), "The empty project must retain the Add Tab action")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "alpha")
+        XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "beta")
+    }
+
     func testProjectSwitchPreservesWindowSplitsAndIndependentFiles() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

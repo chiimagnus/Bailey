@@ -359,7 +359,7 @@ private struct DockTreeView: View {
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
             ZStack(alignment: .topLeading) {
-                let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
+                let emptyBodyID = project?.tabs.isEmpty != false ? layout.emptyProjectPaneID : nil
                 // Keep folded tool views mounted, outside the visible partition,
                 // so their native tree, scroll and local editing state survive.
                 ForEach(layout.allPanes) { pane in
@@ -373,7 +373,8 @@ private struct DockTreeView: View {
                         if let project {
                             DockTabGroupView(
                                 group: pane.group, project: project, manager: manager,
-                                git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing
+                                git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
+                                showsProjectIdentity: pane.id == emptyBodyID
                             )
                         } else {
                             EmptyDockGroup(
@@ -506,8 +507,8 @@ private struct EmptyDockGroup: View {
                 else { Color.clear }
                 if showsAddProject {
                     WorkspaceEmptyState(
-                        space: AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil,
-                        addProject: manager.chooseFolders
+                        subject: .workspace(AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil),
+                        action: manager.chooseFolders
                     )
                 }
             }
@@ -518,13 +519,46 @@ private struct EmptyDockGroup: View {
 }
 
 private struct WorkspaceEmptyState: View {
-    let space: WorkspaceWindowModel.Space?
-    let addProject: () -> Void
+    enum Subject {
+        case workspace(WorkspaceWindowModel.Space?)
+        case project(name: String, isRemote: Bool)
+
+        var title: String {
+            switch self {
+            case .workspace(let space): space?.displayName ?? String(localized: "No open projects", table: "Interface")
+            case .project(let name, _): name
+            }
+        }
+
+        var hint: String {
+            switch self {
+            case .workspace: String(localized: "Drop a folder here to add it as a project.", table: "Interface")
+            case .project: String(localized: "Drag a Tab Here or Add a Tab", table: "Interface")
+            }
+        }
+
+        var buttonTitle: String {
+            switch self {
+            case .workspace: String(localized: "Add Projects…", table: "Interface")
+            case .project: String(localized: "Add Tab", table: "Interface")
+            }
+        }
+
+        var buttonID: String {
+            switch self {
+            case .workspace: "bailey.emptyState.addFolder"
+            case .project: "bailey.emptyState.addTab"
+            }
+        }
+    }
+
+    let subject: Subject
+    let action: () -> Void
 
     private var addButton: some View {
-        Button(String(localized: "Add Projects…", table: "Interface"), action: addProject)
+        Button(subject.buttonTitle, action: action)
             .buttonStyle(.bordered)
-            .accessibilityIdentifier("bailey.emptyState.addFolder")
+            .accessibilityIdentifier(subject.buttonID)
     }
 
     var body: some View {
@@ -532,10 +566,14 @@ private struct WorkspaceEmptyState: View {
             VStack(spacing: 14) {
                 VStack(spacing: 7) {
                     Group {
-                        if let space {
+                        if case .workspace(let space?) = subject {
                             SpaceGlyph(icon: space.icon, size: 27)
                         } else {
-                            Image(systemName: "folder")
+                            let kind: TreeRowStyle.FolderKind = {
+                                if case .project(_, true) = subject { return .remote }
+                                return .local
+                            }()
+                            Image(systemName: kind.symbol(expanded: true))
                                 .font(.system(size: 27, weight: .light))
                         }
                     }
@@ -543,12 +581,12 @@ private struct WorkspaceEmptyState: View {
                     .accessibilityHidden(true)
                     .padding(.bottom, 4)
 
-                    Text(space?.displayName ?? String(localized: "No open projects", table: "Interface"))
+                    Text(subject.title)
                         .font(.title3.weight(.semibold))
                         .lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("bailey.emptyState.title")
-                    Text("Drop a folder here to add it as a project.", tableName: "Interface")
+                    Text(subject.hint)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -574,6 +612,7 @@ struct DockTabGroupView: View {
     let dragging: DockTabDragCoordinator
     var leadingInset = DockMetrics.standard.itemSpacing
     var trailingInset = DockMetrics.standard.itemSpacing
+    var showsProjectIdentity = false
     @State private var showingPanelPicker = false
     @FocusState private var panelPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -1337,15 +1376,23 @@ struct DockTabGroupView: View {
     }
 
     private var emptyGroup: some View {
-        VStack(spacing: 10) {
-            Text(String(localized: "Drag a Tab Here or Add a Tab", table: "Interface"))
-                .foregroundStyle(.secondary)
-            Button(String(localized: "Add Tab", table: "Interface")) {
-                showingPanelPicker = true
+        Group {
+            if showsProjectIdentity {
+                WorkspaceEmptyState(subject: .project(name: project.name, isRemote: project.sshHost != nil)) {
+                    showingPanelPicker = true
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Text(String(localized: "Drag a Tab Here or Add a Tab", table: "Interface"))
+                        .foregroundStyle(.secondary)
+                    Button(String(localized: "Add Tab", table: "Interface")) {
+                        showingPanelPicker = true
+                    }
+                }
+                .font(.system(size: 12 * metrics.scale))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .font(.system(size: 12 * metrics.scale))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
             manager: manager,
             destination: (projectID: project.id, groupID: group.id)
