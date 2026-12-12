@@ -2321,8 +2321,7 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
         }
         open(alpha)
-        WorkspaceUITestSupport.element("bailey.files.projects", in: app)
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
+        WorkspaceUITestSupport.spaceOptions(in: window).firstMatch.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()

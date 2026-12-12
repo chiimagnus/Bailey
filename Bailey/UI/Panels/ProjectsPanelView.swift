@@ -108,7 +108,6 @@ struct ProjectFilesPanel: View {
     @State private var cursor: ProjectFilesCursor?
     @State private var rootSelection = ProjectRootSelection()
     @State private var rowsHeight: CGFloat = 0
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var isListActive: Bool {
@@ -197,7 +196,7 @@ struct ProjectFilesPanel: View {
                         .overlay {
                             ContextMenuClickTarget(onContextClick: {}, onMenuClosed: {},
                                 accessibilityID: "bailey.files.blank.menu") {
-                                ProjectFilesMenu(manager: manager, openWindow: openWindow)
+                                ProjectFilesMenu(manager: manager)
                             }
                         }
                 }
@@ -471,7 +470,28 @@ struct SpaceSwitcher: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "Space", table: "Interface"))
         .accessibilityIdentifier("bailey.projects.spacePicker")
-        .contextMenu { ProjectFilesMenu(manager: manager, spaceID: manager.selectedSpaceID, openWindow: openWindow) }
+        .contextMenu {
+            Button {
+                afterExplorerMenu(in: manager) {
+                    guard AppSettings.shared.spacesEnabled,
+                          let target = manager.addSpaceForSettings() else { return }
+                    showSpaceSettings(target)
+                }
+            } label: {
+                Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
+            }
+            Button(String(localized: "Edit Space…", table: "Sidebar")) {
+                afterExplorerMenu(in: manager) {
+                    guard AppSettings.shared.spacesEnabled else { return }
+                    showSpaceSettings(.init(window: manager.settingsIdentity, space: selection))
+                }
+            }
+        }
+    }
+
+    private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        manager.application.pendingSpaceSettings = target
+        openWindow(id: SettingsView.windowID)
     }
 
     private func buttons(_ spaces: [WorkspaceWindowModel.Space], selection: UUID) -> some View {
@@ -504,58 +524,33 @@ struct SpaceSwitcher: View {
 
 private struct ProjectFilesMenu: View {
     let manager: WorkspaceWindowModel
-    var spaceID: UUID? = nil
-    let openWindow: OpenWindowAction
 
-    @ViewBuilder
     var body: some View {
-        if let spaceID {
-            Button(String(localized: "Edit Space…", table: "Sidebar")) {
-                afterMenu {
-                    showSpaceSettings(.init(window: manager.settingsIdentity, space: spaceID))
-                }
-            }
-        } else {
-            if AppSettings.shared.spacesEnabled {
-                Button {
-                    afterMenu {
-                        guard AppSettings.shared.spacesEnabled else { return }
-                        if let target = manager.addSpaceForSettings() { showSpaceSettings(target) }
-                    }
-                } label: {
-                    Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
-                }
-            }
-            Button {
-                afterMenu { manager.chooseFolders() }
-            } label: {
-                Label(String(localized: "Add Projects…", table: "Sidebar"), systemImage: "folder.badge.plus")
-            }
-            .keyboardShortcut(AppSettings.shared.shortcut(for: .addProjects))
-            Button {
-                afterMenu { manager.chooseSSHItems() }
-            } label: {
-                Label(String(localized: "Add SSH Files or Projects…", table: "Sidebar"), systemImage: "network")
-            }
-            .keyboardShortcut(AppSettings.shared.shortcut(for: .addSSHItems, allowingScopedOverrides: true))
+        Button {
+            afterExplorerMenu(in: manager) { manager.chooseFolders() }
+        } label: {
+            Label(String(localized: "Add Projects…", table: "Sidebar"), systemImage: "folder.badge.plus")
         }
-    }
-
-    private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        manager.application.pendingSpaceSettings = target
-        openWindow(id: SettingsView.windowID)
-    }
-
-    private func afterMenu(_ action: @escaping @MainActor () -> Void) {
-        guard let window = manager.attachedWindow else { return }
-        let space = manager.selectedSpaceID
-        // Attach native sheets only after AppKit has left menu tracking.
-        DispatchQueue.main.async { [weak manager, weak window] in
-            guard let manager, let window, manager.attachedWindow === window,
-                  window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed,
-                  manager.selectedSpaceID == space else { return }
-            action()
+        .keyboardShortcut(AppSettings.shared.shortcut(for: .addProjects))
+        Button {
+            afterExplorerMenu(in: manager) { manager.chooseSSHItems() }
+        } label: {
+            Label(String(localized: "Add SSH Files or Projects…", table: "Sidebar"), systemImage: "network")
         }
+        .keyboardShortcut(AppSettings.shared.shortcut(for: .addSSHItems, allowingScopedOverrides: true))
+    }
+}
+
+@MainActor
+private func afterExplorerMenu(in manager: WorkspaceWindowModel, _ action: @escaping @MainActor () -> Void) {
+    guard let window = manager.attachedWindow else { return }
+    let space = manager.selectedSpaceID
+    // Attach native sheets only after AppKit has left menu tracking.
+    DispatchQueue.main.async { [weak manager, weak window] in
+        guard let manager, let window, manager.attachedWindow === window,
+              window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed,
+              manager.selectedSpaceID == space else { return }
+        action()
     }
 }
 

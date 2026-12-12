@@ -39,10 +39,10 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
         XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
         panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
-        let newSpace = app.menuItems["New Space…"].firstMatch
-        XCTAssertTrue(newSpace.waitForExistence(timeout: 5), "The empty area must open the Projects context menu")
-        let local = try XCTUnwrap(app.menuItems.matching(identifier: "Add Projects…")
-            .allElementsBoundByIndex.first(where: \.isHittable))
+        let blankMenu = app.menus.matching(identifier: "bailey.files.blank.menu").firstMatch
+        let local = blankMenu.menuItems["Add Projects…"]
+        XCTAssertTrue(local.waitForExistence(timeout: 5), "The empty area must open the Projects context menu")
+        XCTAssertFalse(blankMenu.menuItems["New Space…"].exists)
         local.click()
         XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 15))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -108,11 +108,14 @@ final class WorkspaceSmokeUITests: XCTestCase {
             if controlClick { XCUIElement.perform(withKeyModifiers: .control) { coordinate.click() } }
             else { coordinate.rightClick() }
             let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                app.menuItems.matching(identifier: "New Space…").allElementsBoundByIndex.contains(where: \.isHittable)
+                app.menuItems.matching(identifier: "Add Projects…").allElementsBoundByIndex.contains(where: \.isHittable)
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed,
                 "Visible blank area must show project creation menu", file: file, line: line)
-            XCTAssertTrue(app.menuItems.matching(identifier: "Add Projects…").allElementsBoundByIndex.contains(where: \.isHittable))
+            let blankMenu = app.menus.matching(identifier: "bailey.files.blank.menu").firstMatch
+            XCTAssertTrue(blankMenu.menuItems["Add SSH Files or Projects…"].exists)
+            XCTAssertFalse(blankMenu.menuItems["New Space…"].exists)
+            XCTAssertFalse(blankMenu.menuItems["Edit Space…"].exists)
             XCTAssertFalse(app.menuItems.matching(identifier: "Close Project").allElementsBoundByIndex.contains(where: \.isHittable))
             app.typeKey(.escape, modifierFlags: [])
         }
@@ -128,9 +131,13 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertTrue(app.menuItems["Reveal in Finder"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.menuItems.matching(identifier: "New Space…").allElementsBoundByIndex.contains(where: \.isHittable))
         app.typeKey(.escape, modifierFlags: [])
-        switcher.rightClick()
+        let space = WorkspaceUITestSupport.spaceOptions(in: window).firstMatch
+        space.rightClick()
         XCTAssertTrue(app.menuItems["Edit Space…"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.menuItems.matching(identifier: "New Space…").allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertTrue(app.menuItems.matching(identifier: "New Space…").allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertFalse(app.menuItems.matching(identifier: "Add Projects…").allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertFalse(app.menuItems.matching(identifier: "Add SSH Files or Projects…").allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(space))
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "unchanged")
     }
@@ -145,6 +152,7 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let panel = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
         XCTAssertFalse(window.buttons.matching(identifier: "bailey.project.row").firstMatch.exists)
+        XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: window).exists)
         let menu = app.menus.matching(identifier: "bailey.files.blank.menu").firstMatch
         for point in [CGVector(dx: 0.1, dy: 0.1), CGVector(dx: 0.9, dy: 0.95)] {
             panel.coordinate(withNormalizedOffset: point).rightClick()
@@ -226,8 +234,7 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let originalName = original.label
         XCTAssertFalse(originalName.isEmpty)
 
-        let panel = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
-        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
+        original.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.click()
@@ -240,6 +247,8 @@ final class WorkspaceSmokeUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: [])
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(original))
+        XCTAssertTrue(project.exists)
 
         project.rightClick()
         let move = app.menuItems["Move to Space"].firstMatch

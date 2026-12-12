@@ -1306,8 +1306,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         }
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
 
-        window.descendants(matching: .any).matching(identifier: "bailey.files.projects").firstMatch
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
+        WorkspaceUITestSupport.spaceOptions(in: window).firstMatch.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
@@ -1372,8 +1371,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@", "alpha")
         ).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 10))
-        window.descendants(matching: .any).matching(identifier: "bailey.files.projects").firstMatch
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
+        WorkspaceUITestSupport.spaceOptions(in: window).firstMatch.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
@@ -1463,8 +1461,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(initial))
         let activeProject = project("alpha")
         XCTAssertTrue(activeProject.waitForExistence(timeout: 5))
-        window.descendants(matching: .any).matching(identifier: "bailey.files.projects").firstMatch
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
+        WorkspaceUITestSupport.spaceOptions(in: window).firstMatch.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.click()
