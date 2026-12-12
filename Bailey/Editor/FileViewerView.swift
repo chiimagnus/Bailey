@@ -1107,7 +1107,6 @@ final class FileTab: nonisolated Identifiable {
         if htmlPreview == nil { htmlPreview = preview }
         preview.openLink = openLink
         preview.hoverWorkspace = workspaceIdentity
-        preview.allowsCrossDocumentLinks = !isGitVersionPreview
         if let pendingHTMLFragment {
             self.pendingHTMLFragment = nil
             preview.revealFragment(pendingHTMLFragment)
@@ -2748,7 +2747,7 @@ struct FileViewerView: View {
                                         onOpenLink: { [weak file, presentationIdentity, onPDFLink] url in
                             guard file?.hasFilePresentation(presentationIdentity) == true else { return }
                             onPDFLink(url)
-                        }, onOpenExternal: openDocumentExternally, allowsExternalLinks: !file.isGitVersionPreview)
+                        }, onOpenExternal: openDocumentExternally)
                             .previewAppearance(.pdf)
                     } else if let workbook = file.xlsxDataPreview {
                         XLSXDocumentView(data: workbook, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,

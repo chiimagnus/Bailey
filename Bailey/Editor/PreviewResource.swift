@@ -6,15 +6,31 @@ nonisolated struct PreviewResource: Sendable {
     let backend: any WorkspaceBackend
 
     /// Takes a scoped repository-relative path, never a worktree path.
-    private let readVersion: (@Sendable (String, Int) async throws -> Data)?
-    var isPinnedVersion: Bool { readVersion != nil }
+    private struct Version: Sendable {
+        let id = UUID()
+        let label: String
+        let read: @Sendable (String, Int) async throws -> Data
+    }
+    private let version: Version?
+    private var readVersion: (@Sendable (String, Int) async throws -> Data)? { version?.read }
+    var isPinnedVersion: Bool { version != nil }
+    var versionID: UUID? { version?.id }
+    var versionLabel: String? { version?.label }
 
     init(path: String, directory: String?, backend: any WorkspaceBackend,
+         versionLabel: String = "Git",
          readVersion: (@Sendable (String, Int) async throws -> Data)? = nil) {
         self.path = path
         self.directory = directory
         self.backend = backend
-        self.readVersion = readVersion
+        self.version = readVersion.map { Version(label: versionLabel, read: $0) }
+    }
+
+    private init(path: String, directory: String, backend: any WorkspaceBackend, version: Version) {
+        self.path = path
+        self.directory = directory
+        self.backend = backend
+        self.version = version
     }
 
     struct AssetVersion: Sendable {
@@ -156,8 +172,7 @@ nonisolated struct PreviewResource: Sendable {
         return try await remoteResource(candidate, directory: directory, maxBytes: maxBytes, prefixOnly: prefixOnly)
     }
 
-    func resolvedNavigation(_ action: MarkdownNavigation) async throws -> (path: String, location: MarkdownFileLocation?) {
-        guard readVersion == nil else { throw CocoaError(.fileReadNoPermission) }
+    private func navigationCandidate(_ action: MarkdownNavigation) async throws -> (candidate: String, directory: String) {
         let candidate: String
         let directory: String
         switch action {
@@ -167,6 +182,7 @@ nonisolated struct PreviewResource: Sendable {
                   !path.contains("\\"), !path.utf8.contains(0) else { throw CocoaError(.fileReadNoPermission) }
             candidate = path.hasPrefix("/") ? path : (self.path as NSString).deletingLastPathComponent + "/" + path
         case .sourceURL(let url) where url.isFileURL:
+            guard !isPinnedVersion else { throw CocoaError(.fileReadNoPermission) }
             directory = try authorizedDirectory()
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   components.host == nil || components.host == "" || components.host == "localhost",
@@ -178,11 +194,40 @@ nonisolated struct PreviewResource: Sendable {
         case .reader(let url), .sourceURL(let url):
             (candidate, directory) = try await markdownPath(for: url)
         }
+        return (candidate, directory)
+    }
+
+    func resolvedNavigation(_ action: MarkdownNavigation) async throws -> (path: String, location: MarkdownFileLocation?) {
+        guard !isPinnedVersion else { throw CocoaError(.fileReadNoPermission) }
+        let (candidate, directory) = try await navigationCandidate(action)
         do {
             return (try await confinedFile(candidate, directory: directory), nil)
         } catch WorkspaceError.notFound {
             guard let (path, location) = MarkdownFileLocation.split(candidate) else { throw WorkspaceError.notFound }
             return (try await confinedFile(path, directory: directory), location)
+        }
+    }
+
+    /// Resolve and read a linked document in the exact same immutable Git
+    /// scope, never through the checkout's stat/read or a newer index.
+    @concurrent func linkedVersion(_ action: MarkdownNavigation, limit: @Sendable (String) -> Int) async throws
+        -> (resource: PreviewResource, data: Data, version: WorkspaceFileVersion, location: MarkdownFileLocation?) {
+        guard let version else { throw CocoaError(.fileReadNoPermission) }
+        let (candidate, directory) = try await navigationCandidate(action)
+        func read(_ path: String, location: MarkdownFileLocation?) async throws
+            -> (resource: PreviewResource, data: Data, version: WorkspaceFileVersion, location: MarkdownFileLocation?) {
+            guard let normalized = LocalPathScope.lexicalPath(path),
+                  normalized != directory, LocalPathScope.contains(normalized, in: directory)
+            else { throw CocoaError(.fileReadNoPermission) }
+            let resource = PreviewResource(path: normalized, directory: directory, backend: backend, version: version)
+            let bytes = try await resource.read(path: normalized, maxBytes: limit(normalized))
+            try Task.checkCancellation()
+            return (resource, bytes, WorkspaceFileVersion(data: bytes), location)
+        }
+        do { return try await read(candidate, location: nil) }
+        catch WorkspaceError.notFound {
+            guard let (path, location) = MarkdownFileLocation.split(candidate) else { throw WorkspaceError.notFound }
+            return try await read(path, location: location)
         }
     }
 

@@ -2304,7 +2304,7 @@ struct GitPanel: View {
             switch diff.source {
             case .staged: kind = .staged
             case .worktree: kind = .unstaged
-            case .commit, .revision, .revisionWorktree: return
+            case .commit, .revision, .revisionWorktree, .snapshot: return
             }
             change = changes.file(path: diff.path, sections: kind == .unstaged ? [.merge, .unstaged] : [.staged])
         case .file(let file):

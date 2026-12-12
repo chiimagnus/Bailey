@@ -285,7 +285,7 @@ struct SourceTextEditor: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate, MarkdownSourceNavigationDelegate {
         fileprivate weak var file: FileTab?
         let revision: UInt
         private(set) var scrollView: NSScrollView?
@@ -311,6 +311,18 @@ struct SourceTextEditor: NSViewRepresentable {
             navigate = nil
             navigationDirectory = nil
         }
+
+        func updateNavigationHover(at offset: Int, in editor: MarkdownNavigatingTextView) {
+            updateNavigationHover(at: offset)
+        }
+
+        func activateNavigation(at offset: Int, in editor: MarkdownNavigatingTextView) {
+            activateNavigation(at: offset)
+        }
+
+        func clearNavigationHover(in editor: MarkdownNavigatingTextView) { clearNavigationHover() }
+
+        func invalidateSourceNavigation(in editor: MarkdownNavigatingTextView) { invalidateSourceNavigation() }
 
         func invalidateSourceNavigation() {
             clearNavigationHover()
@@ -649,31 +661,17 @@ final class SourceEditorContainer: NSView {
     }
 }
 
-/// Native NSTextView that reports when it takes first-responder status (a click, or a
-/// programmatic focus), so the owning work tab can mark itself selected.
-final class FocusReportingTextView: NativeCodeTextView {
-    var onBecomeFirstResponder: (() -> Void)?
-    var onResignFirstResponder: (() -> Void)?
-    var onFileHistory: (() -> Void)?
+@MainActor
+protocol MarkdownSourceNavigationDelegate: AnyObject {
+    func updateNavigationHover(at offset: Int, in editor: MarkdownNavigatingTextView)
+    func activateNavigation(at offset: Int, in editor: MarkdownNavigatingTextView)
+    func clearNavigationHover(in editor: MarkdownNavigatingTextView)
+    func invalidateSourceNavigation(in editor: MarkdownNavigatingTextView)
+}
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        let original = super.menu(for: event)
-        guard onFileHistory != nil else { return original }
-        let menu = original?.copy() as? NSMenu ?? NSMenu()
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
-        let action = NSMenuItem(title: String(localized: "Show File History", table: "Git"),
-                                action: #selector(showFileHistory), keyEquivalent: "")
-        action.target = self
-        menu.addItem(action)
-        return menu
-    }
-
-    @objc private func showFileHistory() {
-        guard window?.isKeyWindow == true else { return }
-        onFileHistory?()
-    }
-
-    weak var navigationCoordinator: SourceTextEditor.Coordinator? {
+@MainActor
+class MarkdownNavigatingTextView: NativeCodeTextView {
+    weak var navigationCoordinator: (any MarkdownSourceNavigationDelegate)? {
         didSet {
             // AppKit keeps an inVisibleRect area current as the clip moves.
             // Bind one area to the navigation lifetime, not each layout pass.
@@ -730,10 +728,10 @@ final class FocusReportingTextView: NativeCodeTextView {
         guard let navigationCoordinator, commandOnly(event), !hasMarkedText(),
               let point = window?.mouseLocationOutsideOfEventStream,
               let offset = characterHit(atWindowPoint: point) else {
-            navigationCoordinator?.clearNavigationHover()
+            navigationCoordinator?.clearNavigationHover(in: self)
             return
         }
-        navigationCoordinator.updateNavigationHover(at: offset)
+        navigationCoordinator.updateNavigationHover(at: offset, in: self)
         // NSTextView can restore its text cursor on every mouse movement,
         // including a hit already present in the navigation cache.
         if navigationHover != nil {
@@ -753,7 +751,7 @@ final class FocusReportingTextView: NativeCodeTextView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        navigationCoordinator?.clearNavigationHover()
+        navigationCoordinator?.clearNavigationHover(in: self)
         super.mouseExited(with: event)
     }
 
@@ -780,7 +778,7 @@ final class FocusReportingTextView: NativeCodeTextView {
         // Peek, rather than consuming or reposting the event. NSTextView owns
         // selection and drag tracking; the original down/up sequence stays intact.
         super.mouseDown(with: event)
-        navigationCoordinator.activateNavigation(at: offset)
+        navigationCoordinator.activateNavigation(at: offset, in: self)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -799,13 +797,44 @@ final class FocusReportingTextView: NativeCodeTextView {
     }
 
     override func viewDidHide() {
-        navigationCoordinator?.invalidateSourceNavigation()
+        navigationCoordinator?.invalidateSourceNavigation(in: self)
         super.viewDidHide()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow != window { navigationCoordinator?.invalidateSourceNavigation() }
+        if newWindow != window { navigationCoordinator?.invalidateSourceNavigation(in: self) }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { navigationCoordinator?.invalidateSourceNavigation(in: self) }
+        return resigned
+    }
+}
+
+/// Native NSTextView that reports when it takes first-responder status (a click, or a
+/// programmatic focus), so the owning work tab can mark itself selected.
+final class FocusReportingTextView: MarkdownNavigatingTextView {
+    var onBecomeFirstResponder: (() -> Void)?
+    var onResignFirstResponder: (() -> Void)?
+    var onFileHistory: (() -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let original = super.menu(for: event)
+        guard onFileHistory != nil else { return original }
+        let menu = original?.copy() as? NSMenu ?? NSMenu()
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let action = NSMenuItem(title: String(localized: "Show File History", table: "Git"),
+                                action: #selector(showFileHistory), keyEquivalent: "")
+        action.target = self
+        menu.addItem(action)
+        return menu
+    }
+
+    @objc private func showFileHistory() {
+        guard window?.isKeyWindow == true else { return }
+        onFileHistory?()
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -817,7 +846,6 @@ final class FocusReportingTextView: NativeCodeTextView {
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned {
-            navigationCoordinator?.invalidateSourceNavigation()
             onResignFirstResponder?()
         }
         return resigned
