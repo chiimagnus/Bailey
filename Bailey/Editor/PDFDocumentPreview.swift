@@ -40,8 +40,14 @@ final class PDFDocumentPreview {
         self.host = host
         presentation = identity
         viewportObservers = [
-            observe(.PDFViewPageChanged, object: view) { owner, _ in owner.updatePage() },
-            observe(.PDFViewScaleChanged, object: view) { owner, _ in owner.updateZoom() }
+            observe(.PDFViewPageChanged, object: view) { owner, _ in
+                owner.view?.clearLinkHover()
+                owner.updatePage()
+            },
+            observe(.PDFViewScaleChanged, object: view) { owner, _ in
+                owner.view?.clearLinkHover()
+                owner.updateZoom()
+            }
         ]
         if let document { display(document, in: view) }
         else { prepare() }
@@ -252,6 +258,7 @@ final class PDFDocumentPreview {
         let selection = matches[index]
         selection.color = .systemOrange.withAlphaComponent(0.55)
         view.highlightedSelections = matches
+        view.clearLinkHover()
         view.go(to: selection)
     }
 
@@ -324,6 +331,8 @@ final class PDFDocumentPreview {
         owner = nil
         self.presentation = nil
         view.openLink = nil
+        view.linkHoverStatus?.clear(from: view)
+        view.linkHoverStatus = nil
         view.highlightedSelections = nil
         view.clearSelection()
         view.document = nil
@@ -336,6 +345,9 @@ final class PDFDocumentPreview {
 
 @MainActor final class ReadOnlyPDFView: PDFView {
     var openLink: ((URL) -> Void)?
+    weak var linkHoverStatus: LinkHoverStatus?
+    var allowsExternalLinks = true
+    private var linkTracking: NSTrackingArea?
     private lazy var defaultBackground = backgroundColor
 
     func applyPreviewAppearance(keepLight: Bool) {
@@ -343,6 +355,48 @@ final class PDFDocumentPreview {
         PreviewAppearance.apply(to: self, keepLight: keepLight)
         let color: NSColor = keepLight ? .white : original
         if backgroundColor != color { backgroundColor = color }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if linkTracking == nil {
+            let area = NSTrackingArea(rect: .zero,
+                options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited, .mouseMoved], owner: self, userInfo: nil)
+            linkTracking = area
+            addTrackingArea(area)
+        }
+    }
+
+    func hoverDestination(at point: CGPoint) -> String? {
+        guard let document, let page = page(for: point, nearest: false),
+              let annotation = page.annotation(at: convert(point, to: page)),
+              annotation.type == "Link" else { return nil }
+        if allowsExternalLinks, let action = annotation.action as? PDFActionURL,
+           let url = action.url, PDFPreviewPolicy.allowsWebLink(url) { return url.absoluteString }
+        let destination = (annotation.action as? PDFActionGoTo)?.destination ?? annotation.destination
+        guard let target = destination?.page, target.document === document else { return nil }
+        let index = document.index(for: target)
+        guard index >= 0, index < document.pageCount else { return nil }
+        return String(localized: "Page \(index + 1)", table: "Editor")
+    }
+
+    func clearLinkHover() { linkHoverStatus?.clear(from: self) }
+
+    private func reportHover(_ event: NSEvent) {
+        linkHoverStatus?.report(hoverDestination(at: convert(event.locationInWindow, from: nil)), from: self, at: event.locationInWindow)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        reportHover(event)
+    }
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        reportHover(event)
+    }
+    override func mouseExited(with event: NSEvent) {
+        clearLinkHover()
+        super.mouseExited(with: event)
     }
 
     override func perform(_ action: PDFAction) {
@@ -387,11 +441,13 @@ final class PDFDocumentPreview {
 
 private struct PDFNativeMount: NSViewRepresentable {
     @Environment(\.previewKeepsLight) private var keepLight
+    @Environment(\.linkHoverStatus) private var linkHoverStatus
     let host: PDFPaneHost
     let preview: PDFDocumentPreview
     let identity: UUID
     let canFocus: () -> Bool
     let onFocused: () -> Void
+    var allowsExternalLinks: Bool = true
     let openLink: (URL) -> Void
 
     @MainActor final class Coordinator {
@@ -413,7 +469,12 @@ private struct PDFNativeMount: NSViewRepresentable {
         surface.onFocused = onFocused
         PreviewAppearance.apply(to: surface, keepLight: keepLight)
         host.mount(preview, in: surface, identity: coordinator.identity, openLink: openLink)
-        host.view(for: preview)?.applyPreviewAppearance(keepLight: keepLight)
+        if let view = host.view(for: preview) {
+            if view.linkHoverStatus !== linkHoverStatus { view.linkHoverStatus?.clear(from: view) }
+            view.linkHoverStatus = linkHoverStatus
+            view.allowsExternalLinks = allowsExternalLinks
+            view.applyPreviewAppearance(keepLight: keepLight)
+        }
     }
 
     static func dismantleNSView(_ surface: DocumentSurface, coordinator: Coordinator) {
@@ -429,15 +490,17 @@ struct PDFDocumentView: View {
     let onFocused: () -> Void
     let onOpenLink: (URL) -> Void
     let onOpenExternal: () -> Void
+    var allowsExternalLinks = true
     @State private var presentationID = UUID()
 
     var body: some View {
         PDFNativeMount(host: host, preview: preview, identity: presentationID,
-                       canFocus: canFocus, onFocused: onFocused) { url in
+                       canFocus: canFocus, onFocused: onFocused, allowsExternalLinks: allowsExternalLinks) { url in
             guard canFocus() else { return }
             onFocused()
             onOpenLink(url)
         }
+            .linkHoverStatus()
             .overlay {
                 if let error = preview.error {
                     ContentUnavailableView {

@@ -35,6 +35,47 @@ private final class BrowserContextMenuBridge: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class BrowserLinkHoverBridge: NSObject, WKScriptMessageHandler {
+    static let name = "baileyLinkHover"
+    weak var webView: BrowserWebView?
+
+    // The isolated client world sees actual pointer events without exposing a
+    // privileged message handler to page JavaScript. A native viewport may
+    // invalidate its hit independently (e.g. resize), so each real pointer
+    // move over a link reports the current target, not a cached decision.
+    static let script = #"""
+    (() => {
+      let hadLink = false;
+      const report = value => {
+        if (!value && !hadLink) return;
+        hadLink = !!value;
+        window.webkit.messageHandlers.baileyLinkHover.postMessage(value || "");
+      };
+      const update = event => {
+        if (!event.isTrusted) return;
+        if (event.buttons) { report(null); return; }
+        const link = event.composedPath().find(node => node?.matches?.('a[href], area[href], a[xlink\\:href]'));
+        const href = link?.getAttribute('href') ?? link?.getAttribute('xlink:href');
+        try { report(href === undefined || href === null ? null : new URL(href, document.baseURI).href); }
+        catch { report(null); }
+      };
+      window.addEventListener('pointermove', update, true);
+      window.addEventListener('pointerover', update, true);
+      window.addEventListener('pointerout', event => {
+        if (event.isTrusted && !event.relatedTarget) report(null);
+      }, true);
+      for (const event of ['pointerdown', 'wheel', 'scroll', 'keydown', 'blur', 'pagehide']) {
+        window.addEventListener(event, () => report(null), true);
+      }
+    })()
+    """#
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let webView, message.webView === webView, let value = message.body as? String else { return }
+        webView.reportHoverLink(URL(string: value), from: message.frameInfo)
+    }
+}
+
 /// WKWebView subclass that reports page interaction back to the pane layout.
 /// WebKit's actual first responder is a private descendant view, so observing
 /// the outer SwiftUI host is not enough to keep pane focus in sync.
@@ -44,6 +85,36 @@ final class BrowserWebView: WKWebView {
     var onNewBrowserTab: ((String?) -> Void)?
     var onFocusReady: (() -> Void)?
     weak var focusOwner: AnyObject?
+    weak var linkHoverStatus: LinkHoverStatus?
+    var linkHoverDestination: ((URL) -> String?)? = nil
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        let bridge = BrowserLinkHoverBridge()
+        configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: BrowserLinkHoverBridge.name)
+        configuration.userContentController.addUserScript(WKUserScript(source: BrowserLinkHoverBridge.script,
+            injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+        super.init(frame: frame, configuration: configuration)
+        bridge.webView = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    fileprivate func reportHoverLink(_ url: URL?, from frame: WKFrameInfo) {
+        guard let url, let scheme = url.scheme, scheme.lowercased() != "javascript" else {
+            linkHoverStatus?.clear(from: self)
+            return
+        }
+        if frame.isMainFrame, let source = frame.request.url, let current = self.url {
+            var sourceComponents = URLComponents(url: source, resolvingAgainstBaseURL: false)
+            var currentComponents = URLComponents(url: current, resolvingAgainstBaseURL: false)
+            sourceComponents?.fragment = nil
+            currentComponents?.fragment = nil
+            guard sourceComponents?.url == currentComponents?.url else { return }
+        }
+        let destination = if let linkHoverDestination { linkHoverDestination(url) } else { LinkHoverStatus.destination(url) }
+        linkHoverStatus?.report(destination, from: self)
+    }
 
     // The native page is not a text editor; webpage forms have their own responders.
     override var isEditable: Bool { false }
@@ -145,6 +216,8 @@ final class BrowserWebView: WKWebView {
     }
 
     func clearSurfaceCallbacks() {
+        linkHoverStatus?.clear(from: self)
+        linkHoverStatus = nil
         focusOwner = nil
         onFocused = nil
         onNewBrowserTab = nil
@@ -551,6 +624,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     // MARK: - WKNavigationDelegate
 
     private func prepareForFaviconNavigation() {
+        if let webView = preparedWebView { webView.linkHoverStatus?.clear(from: webView) }
         errorMessage = nil
         faviconRevision &+= 1
         faviconTask?.cancel()
@@ -903,6 +977,7 @@ struct BrowserView: View {
                     focusRequest: webContentFocusRequest,
                     canFocus: canFocus
                 )
+                .linkHoverStatus()
 
                 if browser.isBlank {
                     Color(nsColor: Theme.background)
@@ -1390,6 +1465,7 @@ private struct BrowserAddressField: NSViewRepresentable {
 
 /// Mounts a browser page without owning its document, navigation or permissions.
 struct BrowserPageSurface: NSViewRepresentable {
+    @Environment(\.linkHoverStatus) private var linkHoverStatus
     let webView: BrowserWebView
     let isRetired: () -> Bool
     let onFocused: () -> Void
@@ -1409,6 +1485,8 @@ struct BrowserPageSurface: NSViewRepresentable {
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
         webView.focusOwner = coordinator
+        webView.linkHoverStatus?.clear(from: webView)
+        webView.linkHoverStatus = linkHoverStatus
         webView.onFocusReady = { [weak coordinator, weak webView] in
             guard let webView else { return }
             coordinator?.attach(webView)
@@ -1430,6 +1508,8 @@ struct BrowserPageSurface: NSViewRepresentable {
     func updateNSView(_ host: NSView, context: Context) {
         guard !isRetired(), webView.superview === host else { return }
         context.coordinator.canFocus = canFocus
+        if webView.linkHoverStatus !== linkHoverStatus { webView.linkHoverStatus?.clear(from: webView) }
+        webView.linkHoverStatus = linkHoverStatus
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
         context.coordinator.attach(webView)

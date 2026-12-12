@@ -205,10 +205,11 @@ struct MarkdownNativeImage: View {
                 } label: { frames(picture) }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
+                    .markdownHoverTarget(primaryURL)
             } else if let link {
                 Button { openURL(link) } label: { failedImage }
                     .buttonStyle(.plain)
-                    .pointerStyle(.link)
+                    .markdownHoverTarget(link)
             } else {
                 failedImage
             }

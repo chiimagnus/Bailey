@@ -1801,6 +1801,47 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("original switcher bytes\n".utf8))
     }
 
+    func testTerminalHyperlinkHoverUsesGhosttyDestinationWithoutOpeningBrowser() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "font-size = 17\n")
+        let marker = fixture.root.appendingPathComponent("terminal-hover.ready")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("t", modifierFlags: .command)
+        let terminal = window.textViews.matching(NSPredicate(format: "label == %@", "Terminal")).firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15))
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        let url = "https://example.invalid/terminal"
+        // Real PTY output: clear, home, print an OSC 8 hyperlink, then plain text.
+        app.typeText("printf '\\033[2J\\033[H\\033]8;;\(url)\\007FIRST LINK\\033]8;;\\007\\nPLAIN TEXT\\n'; printf ready > '\(marker.path)'")
+        app.typeKey(.return, modifierFlags: [])
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: marker.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        let origin = terminal.coordinate(withNormalizedOffset: .zero)
+        let viewport = terminal.frame
+        // Ghostty pads and balances the visible character grid. Probe only
+        // the top row's small, known vertical band for the printed hyperlink.
+        XCUIElement.perform(withKeyModifiers: .command) {
+            for y in [16.0, 20.0, 24.0, 28.0, 32.0] {
+                origin.withOffset(CGVector(dx: 40, dy: y)).hover()
+                if status.waitForExistence(timeout: 1) { break }
+            }
+            XCTAssertTrue(status.exists, "The actual Ghostty surface must report its OSC 8 target")
+            XCTAssertEqual(status.value as? String ?? status.label, url)
+            XCTAssertEqual(terminal.frame, viewport)
+            XCTAssertFalse(window.webViews.firstMatch.exists, "Hover cannot open a browser")
+            terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+            XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        }
+    }
+
     func testRealTerminalKeepsSameShellAcrossFileTabAndFind() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("workspace/neighbor.swift", text: "let terminalUntouched = true\n")

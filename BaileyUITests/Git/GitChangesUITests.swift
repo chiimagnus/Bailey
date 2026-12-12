@@ -2232,9 +2232,9 @@ final class GitChangesUITests: XCTestCase {
     func testGitPreviewRendersBothStagedMarkdownVersionsAndReturnsToSource() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let note = try fixture.file("note.md", text: "# Committed preview\n\nBASE_VERSION_BODY\n")
+        let note = try fixture.file("note.md", text: "# Committed preview\n\nBASE_VERSION_BODY\n\n[Committed jump](#committed-preview)\n\n[Blocked committed](https://example.invalid/history)\n")
         try fixture.initializeGit()
-        try "# Indexed preview\n\nINDEX_VERSION_BODY\n".write(to: note, atomically: true, encoding: .utf8)
+        try "# Indexed preview\n\nINDEX_VERSION_BODY\n\n[Indexed jump](#indexed-preview)\n\n[Blocked indexed](https://example.invalid/index)\n".write(to: note, atomically: true, encoding: .utf8)
         try fixture.git(["add", "--", "note.md"])
         try "# Saved worktree\n\nUNSTAGED_VERSION_BODY\n".write(to: note, atomically: true, encoding: .utf8)
         let expectedIndex = try fixture.git(["show", ":note.md"])
@@ -2245,7 +2245,9 @@ final class GitChangesUITests: XCTestCase {
         let rows = window.descendants(matching: .any).matching(identifier: "bailey.tree.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", note.md"))
         XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 25))
-        rows.element(boundBy: 0).click()
+        let stagedRow = rows.element(boundBy: 0)
+        XCTAssertTrue(window.frame.contains(CGPoint(x: stagedRow.frame.midX, y: stagedRow.frame.midY)))
+        stagedRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         let diffTab = window.buttons.matching(identifier: "bailey.tab.diff").matching(NSPredicate(
             format: "label CONTAINS %@ AND label CONTAINS %@", "note.md", "Staged"
         )).firstMatch
@@ -2274,15 +2276,38 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertFalse(showPreview.frame.isEmpty)
         XCTAssertTrue(tabMenu.frame.contains(CGPoint(x: showPreview.frame.midX, y: showPreview.frame.midY)))
         showPreview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-        XCTAssertTrue(window.staticTexts["BASE_VERSION_BODY"].firstMatch.waitForExistence(timeout: 15))
-        let indexed = window.staticTexts["INDEX_VERSION_BODY"].firstMatch
-        XCTAssertTrue(indexed.waitForExistence(timeout: 15))
-        XCTAssertFalse(window.staticTexts["UNSTAGED_VERSION_BODY"].exists)
+        func renderedText(_ value: String) -> XCUIElement {
+            window.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", value, value)).firstMatch
+        }
+        XCTAssertTrue(renderedText("BASE_VERSION_BODY").waitForExistence(timeout: 15), window.debugDescription)
+        let indexed = renderedText("INDEX_VERSION_BODY")
+        XCTAssertTrue(indexed.waitForExistence(timeout: 15), window.debugDescription)
+        XCTAssertFalse(renderedText("UNSTAGED_VERSION_BODY").exists)
         let reader = window.descendants(matching: .any).matching(identifier: "bailey.markdown.preview").firstMatch
         XCTAssertTrue(reader.waitForExistence(timeout: 10))
         XCTAssertEqual(reader.frame.minY, sourceViewport.minY, accuracy: 1, "No header may take space from the document")
         XCTAssertEqual(reader.frame.maxY, sourceViewport.maxY, accuracy: 1, "No footer may take space from the document")
         XCTAssertFalse(window.buttons["bailey.diff.version-preview"].exists)
+        let statuses = window.staticTexts.matching(identifier: "bailey.linkHoverStatus")
+        let readers = window.descendants(matching: .any).matching(identifier: "bailey.markdown.preview").allElementsBoundByIndex
+        XCTAssertEqual(readers.count, 2)
+        for (label, expected) in [("Committed jump", "#committed-preview"), ("Indexed jump", "#indexed-preview")] {
+            let link = window.links[label]
+            XCTAssertTrue(link.waitForExistence(timeout: 5))
+            link.hover()
+            let update = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                statuses.count == 1 && (statuses.firstMatch.value as? String ?? statuses.firstMatch.label) == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed)
+            let owner = try XCTUnwrap(readers.first { $0.frame.contains(CGPoint(x: link.frame.midX, y: link.frame.midY)) })
+            XCTAssertTrue(owner.frame.insetBy(dx: -2, dy: -2).contains(statuses.firstMatch.frame),
+                          "Historical targets belong to the matching rendered column")
+        }
+        let blocked = window.links["Blocked indexed"]
+        XCTAssertTrue(blocked.waitForExistence(timeout: 5))
+        blocked.hover()
+        XCTAssertTrue(statuses.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(window.textFields["Search or enter website name"].exists)
         indexed.click()
         let fileMenu = app.menuBars.menuBarItems["File"]
         fileMenu.click()

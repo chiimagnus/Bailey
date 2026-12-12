@@ -37,6 +37,7 @@ struct EditorPalette: Equatable {
 /// Edits mutate the tab-owned native storage. Find is a pane-local overlay;
 /// the tab retains scroll/cursor state and the native editor across remounts.
 struct SourceTextEditor: NSViewRepresentable {
+    @Environment(\.linkHoverStatus) private var linkHoverStatus
     let file: FileTab
     let font: NSFont
     let palette: EditorPalette
@@ -76,6 +77,8 @@ struct SourceTextEditor: NSViewRepresentable {
             textView.onBecomeFirstResponder = onFocused
             textView.onResignFirstResponder = onResignFirstResponder
             textView.onFileHistory = onFileHistory
+            textView.linkHoverStatus = linkHoverStatus
+            textView.hoverWorkspace = file.workspaceIdentity
             context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, directory: resourceDirectory, to: textView)
             apply(to: textView, scrollView: scrollView)
         }
@@ -192,6 +195,9 @@ struct SourceTextEditor: NSViewRepresentable {
         (textView as? FocusReportingTextView)?.onResignFirstResponder = onResignFirstResponder
         if let editor = textView as? FocusReportingTextView {
             editor.onFileHistory = onFileHistory
+            if editor.linkHoverStatus !== linkHoverStatus { editor.linkHoverStatus?.clear(from: editor) }
+            editor.linkHoverStatus = linkHoverStatus
+            editor.hoverWorkspace = file.workspaceIdentity
             context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, directory: resourceDirectory, to: editor)
         }
         apply(to: textView, scrollView: scrollView)
@@ -218,6 +224,7 @@ struct SourceTextEditor: NSViewRepresentable {
         (container.scrollView.documentView as? FocusReportingTextView)?.onResignFirstResponder = nil
         (container.scrollView.documentView as? FocusReportingTextView)?.onFileHistory = nil
         coordinator.unbindNavigation()
+        (container.scrollView.documentView as? FocusReportingTextView)?.linkHoverStatus = nil
         container.scrollView.removeFromSuperview()
         if coordinator.file?.editorView === container.scrollView {
             coordinator.file?.textFind.detach(from: container.scrollView.documentView as? NativeCodeTextView)
@@ -508,6 +515,9 @@ struct SourceTextEditor: NSViewRepresentable {
                     guard let self, let file = self.file,
                           file.editorCoordinator === self,
                           let scrollView, scrollView.window != nil else { return }
+                    // A stationary pointer no longer identifies the same glyph
+                    // when the native source viewport scrolls or reflows.
+                    self.clearNavigationHover()
                     let clipView = scrollView.contentView
                     let editor = scrollView.documentView as? NativeCodeTextView
                     editor?.gutterView?.needsDisplay = true
@@ -681,8 +691,26 @@ final class FocusReportingTextView: NativeCodeTextView {
             }
         }
     }
+    weak var linkHoverStatus: LinkHoverStatus?
+    var hoverWorkspace: String?
+
+    private func reportNavigationHover() {
+        let destination: String? = navigationHover?.action.flatMap { action in
+            switch action {
+            case .sourceURL(let url), .reader(let url):
+                let value = LinkHoverStatus.destination(url)
+                if (url.scheme == nil || url.isFileURL), !value.hasPrefix("#"), let hoverWorkspace { return hoverWorkspace + ": " + value }
+                return value
+            case .sourcePath(let path), .htmlPath(let path, _):
+                return hoverWorkspace.map { $0 + ": " + path } ?? path
+            }
+        }
+        linkHoverStatus?.report(destination, from: self)
+    }
+
     var navigationHover: MarkdownSourceLink? {
         didSet {
+            reportNavigationHover()
             guard navigationHover != oldValue else { return }
             needsDisplay = true
             if let window, visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
@@ -708,7 +736,10 @@ final class FocusReportingTextView: NativeCodeTextView {
         navigationCoordinator.updateNavigationHover(at: offset)
         // NSTextView can restore its text cursor on every mouse movement,
         // including a hit already present in the navigation cache.
-        if navigationHover != nil { NSCursor.pointingHand.set() }
+        if navigationHover != nil {
+            NSCursor.pointingHand.set()
+            reportNavigationHover()
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {

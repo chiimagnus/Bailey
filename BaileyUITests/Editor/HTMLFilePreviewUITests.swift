@@ -41,6 +41,108 @@ final class HTMLFilePreviewUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
+    func testLinkHoverShowsRealTargetsWithoutNavigationOrViewportChanges() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("hover.html", text: """
+            <!doctype html><style>body {margin: 16px} a,p {display:block;margin:20px 0}</style>
+            <a href="/guide%20page.md#part">Local destination</a>
+            <a href="https://example.invalid/a?q=one#two">Web destination</a>
+            <a href="#here">Internal destination</a>
+            <p id="here">Ordinary paragraph</p>
+            """)
+        let destination = try fixture.file("guide page.md", text: "# Part")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let page = window.webViews.firstMatch
+        let local = page.links["Local destination"]
+        XCTAssertTrue(local.waitForExistence(timeout: 15))
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        let initialFrame = page.frame
+        func hover(_ link: XCUIElement, target: String) {
+            link.hover()
+            let update = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                status.exists && (status.value as? String ?? status.label) == target
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed, window.debugDescription)
+            XCTAssertEqual(page.frame, initialFrame)
+            XCTAssertFalse(WorkspaceUITestSupport.fileTab(destination, in: window).exists)
+        }
+        hover(local, target: destination.path + "#part")
+        hover(page.links["Web destination"], target: "https://example.invalid/a?q=one#two")
+        hover(page.links["Internal destination"], target: "#here")
+        page.staticTexts["Ordinary paragraph"].hover()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        hover(local, target: destination.path + "#part")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testLinkHoverAtBottomCornersWithLargeInterfaceFontAndLongURL() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let address = "https://example.invalid/" + String(repeating: "long-segment/", count: 256) + "?q=one#end"
+        let file = try fixture.file("corners.html", text: """
+            <!doctype html><style>body {height:1600px;margin:16px} a {display:inline-block}
+            .bottom {position:fixed;bottom:8px} #left {left:8px} #right {right:8px}</style>
+            <p>Ordinary content</p><a href="javascript:void(0)">No destination</a>
+            <a class="bottom" id="left" href="\(address)">Left link</a>
+            <a class="bottom" id="right" href="https://example.invalid/right">Right link</a>
+            """)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "panel.font-size = 32\ntheme = \"dark\"\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let page = window.webViews.firstMatch
+        let left = page.links["Left link"]
+        let right = page.links["Right link"]
+        XCTAssertTrue(left.waitForExistence(timeout: 15))
+        XCTAssertTrue(right.waitForExistence(timeout: 5))
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        let scrollViewport = window.scrollViews.containing(.webView, identifier: nil).firstMatch
+        XCTAssertTrue(scrollViewport.exists)
+        let viewport = scrollViewport.frame
+        XCTAssertLessThan(viewport.height, page.frame.height, "The fixture must extend beyond the visible viewport")
+        func check(_ link: XCUIElement, destination: String, trailing: Bool) {
+            link.hover()
+            let update = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                status.exists && (status.value as? String ?? status.label) == destination
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed)
+            let frame = status.frame
+            XCTAssertTrue(viewport.insetBy(dx: -2, dy: -2).contains(frame), "The actual badge must stay inside the viewport")
+            XCTAssertGreaterThan(frame.height, 16, "Interface font scaling applies to the badge")
+            if trailing { XCTAssertGreaterThan(frame.minX, link.frame.midX) }
+            else { XCTAssertLessThan(frame.maxX, link.frame.midX) }
+            XCTAssertEqual(scrollViewport.frame, viewport)
+        }
+        check(left, destination: address, trailing: true)
+        check(right, destination: "https://example.invalid/right", trailing: false)
+        page.scroll(byDeltaX: 0, deltaY: -300)
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        // The fixed link is still present after scrolling. Its same target must
+        // be shown again on a new physical hover, rather than a stale JS cache.
+        check(right, destination: "https://example.invalid/right", trailing: false)
+        page.scroll(byDeltaX: 0, deltaY: 1000)
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        let blocked = page.links["No destination"]
+        XCTAssertTrue(blocked.waitForExistence(timeout: 5))
+        blocked.hover()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(scrollViewport.frame, viewport)
+    }
+
     func testBackgroundTabMenuAndSystemShortcutKeepTheirOwnWindowTargets() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

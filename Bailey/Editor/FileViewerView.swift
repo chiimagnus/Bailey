@@ -1106,6 +1106,8 @@ final class FileTab: nonisolated Identifiable {
         let preview = htmlPreview ?? HTMLPreview()
         if htmlPreview == nil { htmlPreview = preview }
         preview.openLink = openLink
+        preview.hoverWorkspace = workspaceIdentity
+        preview.allowsCrossDocumentLinks = !isGitVersionPreview
         if let pendingHTMLFragment {
             self.pendingHTMLFragment = nil
             preview.revealFragment(pendingHTMLFragment)
@@ -2680,6 +2682,7 @@ struct FileViewerView: View {
                             onMarkdownNavigation: onMarkdownLink,
                             onFileHistory: file.isGitVersionPreview ? nil : onFileHistory
                         )
+                        .linkHoverStatus()
                         .id(file.reloadRevision)
                         .overlay(alignment: .topTrailing) {
                             TextFindWidget(find: file.textFind, canReplace: file.readOnlyReason == nil && !file.hasPendingDelimitedEdit,
@@ -2745,7 +2748,7 @@ struct FileViewerView: View {
                                         onOpenLink: { [weak file, presentationIdentity, onPDFLink] url in
                             guard file?.hasFilePresentation(presentationIdentity) == true else { return }
                             onPDFLink(url)
-                        }, onOpenExternal: openDocumentExternally)
+                        }, onOpenExternal: openDocumentExternally, allowsExternalLinks: !file.isGitVersionPreview)
                             .previewAppearance(.pdf)
                     } else if let workbook = file.xlsxDataPreview {
                         XLSXDocumentView(data: workbook, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,

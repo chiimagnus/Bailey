@@ -12,6 +12,8 @@ struct MarkdownPreview: View {
     let revision: String
     let resource: PreviewResource
     var detailsState = MarkdownDetailsState()
+    var workspaceIdentity: String? = nil
+    var allowsCrossDocumentLinks = true
     var isCurrent: (@MainActor () -> Bool)? = nil
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
@@ -246,6 +248,8 @@ struct MarkdownPreview: View {
             }
         }
         .background(Color(nsColor: palette.backgroundNSColor))
+        .environment(\.markdownHoverContext, .init(workspace: workspaceIdentity, crossDocument: allowsCrossDocumentLinks && !resource.isPinnedVersion, current: isCurrent?() != false))
+        .linkHoverStatus()
         .onAppear {
             find.coordinates = sourceCoordinates
             onFindMounted(find, true)
@@ -1451,19 +1455,42 @@ private struct MarkdownGlyphMapping: ViewModifier {
     }
 }
 
-nonisolated struct MarkdownLinkGlyph: TextAttribute {}
+nonisolated struct MarkdownLinkGlyph: TextAttribute { let url: URL }
+
+struct MarkdownHoverContext: Equatable {
+    var workspace: String? = nil
+    var crossDocument = true
+    var current = true
+
+    func destination(_ url: URL) -> String? {
+        guard current, MarkdownInline.isNavigable(url),
+              crossDocument || url.absoluteString.hasPrefix("#") else { return nil }
+        let value = LinkHoverStatus.destination(url)
+        if url.scheme == nil, !value.hasPrefix("#"), let workspace { return workspace + ": " + value }
+        return value
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var markdownHoverContext = MarkdownHoverContext()
+}
+
+private struct MarkdownLinkHit: Equatable {
+    let rect: CGRect
+    let url: URL?
+}
 
 /// The transparent AppKit cursor rects use SwiftUI's exact glyph layout and never own mouse clicks.
 private struct MarkdownLinkCursor: ViewModifier {
     func body(content: Content) -> some View {
         content.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
             GeometryReader { geometry in
-                MarkdownLinkCursorRects(rects: layouts.flatMap { entry in
+                MarkdownLinkCursorRects(hits: layouts.flatMap { entry in
                     let origin = geometry[entry.origin]
                     return entry.layout.flatMap { line in
-                        line.compactMap { run -> CGRect? in
-                            guard run[MarkdownLinkGlyph.self] != nil else { return nil }
-                            return run.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+                        line.compactMap { run -> MarkdownLinkHit? in
+                            guard let link = run[MarkdownLinkGlyph.self] else { return nil }
+                            return MarkdownLinkHit(rect: run.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y), url: link.url)
                         }
                     }
                 })
@@ -1473,15 +1500,25 @@ private struct MarkdownLinkCursor: ViewModifier {
 }
 
 private struct MarkdownLinkCursorRects: NSViewRepresentable {
-    let rects: [CGRect]
+    let hits: [MarkdownLinkHit]
+    @Environment(\.linkHoverStatus) private var status
+    @Environment(\.markdownHoverContext) private var hoverContext
+
+    init(hits: [MarkdownLinkHit]) { self.hits = hits }
+    init(rects: [CGRect]) { hits = rects.map { .init(rect: $0, url: nil) } }
 
     func makeNSView(context: Context) -> MarkdownCursorRectView {
         MarkdownCursorRectView()
     }
 
     func updateNSView(_ view: MarkdownCursorRectView, context: Context) {
-        guard view.linkRects != rects else { return }
-        view.linkRects = rects
+        if view.hoverStatus !== status || view.hoverContext != hoverContext || view.linkHits != hits {
+            view.hoverStatus?.clear(from: view)
+        }
+        view.hoverStatus = status
+        view.hoverContext = hoverContext
+        guard view.linkHits != hits else { return }
+        view.linkHits = hits
         view.updateTrackingAreas()
     }
 
@@ -1491,7 +1528,10 @@ private struct MarkdownLinkCursorRects: NSViewRepresentable {
 }
 
 final class MarkdownCursorRectView: NSView {
-    var linkRects: [CGRect] = []
+    fileprivate var linkHits: [MarkdownLinkHit] = []
+    var linkRects: [CGRect] { linkHits.map(\.rect) }
+    weak var hoverStatus: LinkHoverStatus?
+    var hoverContext = MarkdownHoverContext()
     private weak var trackingHost: NSView?
     private var linkTrackingAreas: [NSTrackingArea] = []
     override var isFlipped: Bool { true }
@@ -1504,11 +1544,21 @@ final class MarkdownCursorRectView: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil { clearTracking() }
+        if newWindow !== window { clearTracking() }
         super.viewWillMove(toWindow: newWindow)
     }
 
+    override func viewDidHide() {
+        hoverStatus?.clear(from: self)
+        super.viewDidHide()
+    }
+
     func clearTracking() {
+        hoverStatus?.clear(from: self)
+        removeLinkTrackingAreas()
+    }
+
+    private func removeLinkTrackingAreas() {
         if let trackingHost {
             linkTrackingAreas.forEach { trackingHost.removeTrackingArea($0) }
         }
@@ -1517,7 +1567,7 @@ final class MarkdownCursorRectView: NSView {
     }
 
     override func updateTrackingAreas() {
-        clearTracking()
+        removeLinkTrackingAreas()
         var ancestor = superview
         while let view = ancestor, !(view is NSClipView) {
             ancestor = view.superview
@@ -1535,9 +1585,43 @@ final class MarkdownCursorRectView: NSView {
         super.updateTrackingAreas()
     }
 
+    func hoverDestination(at point: CGPoint) -> String? {
+        linkHits.first(where: { $0.rect.contains(point) })?.url.flatMap(hoverContext.destination)
+    }
+
+    private func updateHover(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let host = trackingHost, host.visibleRect.contains(host.convert(event.locationInWindow, from: nil)) else {
+            hoverStatus?.clear(from: self)
+            return
+        }
+        hoverStatus?.report(hoverDestination(at: point), from: self, at: event.locationInWindow)
+    }
+
     override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
-    override func mouseEntered(with event: NSEvent) { NSCursor.pointingHand.set() }
-    override func mouseMoved(with event: NSEvent) { NSCursor.pointingHand.set() }
+    override func mouseEntered(with event: NSEvent) {
+        NSCursor.pointingHand.set()
+        updateHover(event)
+    }
+    override func mouseMoved(with event: NSEvent) {
+        NSCursor.pointingHand.set()
+        updateHover(event)
+    }
+    override func mouseExited(with event: NSEvent) { updateHover(event) }
+}
+
+extension View {
+    /// Embedded linked content uses the same pass-through tracking as text glyphs.
+    func markdownHoverTarget(_ url: URL?) -> some View {
+        overlay {
+            if let url {
+                GeometryReader { geometry in
+                    MarkdownLinkCursorRects(hits: [.init(rect: CGRect(origin: .zero, size: geometry.size), url: url)])
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
 }
 
 enum MarkdownReaderColors {
@@ -1954,7 +2038,7 @@ struct MarkdownMixedParagraph: View {
             if let link {
                 Button { openURL(link) } label: { formula }
                     .buttonStyle(.plain)
-                    .pointerStyle(.link)
+                    .markdownHoverTarget(link)
             } else {
                 formula
             }
@@ -2291,7 +2375,7 @@ struct MarkdownNativeText {
         var linked = attributed(nodes, fontScale: fontScale)
         if highlighted { linked.backgroundColor = highlightColor }
         linked.link = url
-        let text = Text(linked).customAttribute(MarkdownLinkGlyph())
+        let text = Text(linked).customAttribute(MarkdownLinkGlyph(url: url))
         var runs: [MarkdownSourceRun] = []
         var position = 0
         collectSourceRuns(nodes, position: &position, runs: &runs)

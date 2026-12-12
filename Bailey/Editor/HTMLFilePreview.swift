@@ -29,6 +29,7 @@ struct HTMLFilePreview: View {
                         webView: preview.webView, isRetired: { preview.isRetired },
                         onFocused: onFocused, onDetach: preview.suspend
                     )
+                    .linkHoverStatus()
                     .overlay(alignment: .topTrailing) {
                         if preview.showsFind {
                             HTMLPreviewFindBar(preview: preview, canFocus: canFocus, onFocused: onFocused)
@@ -116,6 +117,8 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var findTask: Task<Void, Never>?
     @ObservationIgnored private let handler = HTMLPreviewScheme()
     @ObservationIgnored var openLink: ((MarkdownNavigation) async -> Bool)?
+    @ObservationIgnored var hoverWorkspace: String?
+    @ObservationIgnored var allowsCrossDocumentLinks = true
     @ObservationIgnored private var pendingFragment: String?
     @ObservationIgnored private var revision: Revision?
     @ObservationIgnored private var navigation: WKNavigation?
@@ -166,6 +169,21 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         super.init()
         bridge.preview = self
         webView.navigationDelegate = self
+        webView.linkHoverDestination = { [weak self] url in self?.hoverDestination(url) }
+    }
+
+    func hoverDestination(_ url: URL) -> String? {
+        guard !isRetired, handler.enabled else { return nil }
+        if handler.matchesDocument(url), let fragment = url.fragment { return "#" + fragment }
+        guard allowsCrossDocumentLinks, openLink != nil else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https": return url.host == nil ? nil : url.absoluteString
+        case HTMLPreviewScheme.scheme:
+            guard let path = handler.scopedPath(for: url) else { return nil }
+            let value = path + (url.fragment.map { "#" + $0 } ?? "")
+            return hoverWorkspace.map { $0 + ": " + value } ?? value
+        default: return nil
+        }
     }
 
     func display(_ text: String, resource: PreviewResource, target: String,
@@ -382,6 +400,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     }
 
     func invalidate() {
+        webView.linkHoverStatus?.clear(from: webView)
         invalidateFind()
         attempt &+= 1
         revision = nil

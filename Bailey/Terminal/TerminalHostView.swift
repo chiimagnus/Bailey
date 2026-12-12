@@ -5,6 +5,7 @@ import SwiftUI
 /// container that insets the terminal content while pinning the session's
 /// overlay scrollbar to the container's true trailing edge.
 struct TerminalHostView: NSViewRepresentable {
+    @Environment(\.linkHoverStatus) private var linkHoverStatus
     let session: TerminalSession
     /// Whether this terminal is visible in the foreground active Dock group.
     var isFocused: Bool = true
@@ -24,6 +25,8 @@ struct TerminalHostView: NSViewRepresentable {
         container.focusOnAppear = isFocused
         container.canFocus = canFocus
         let terminal = session.surface
+        terminal.linkHoverStatus?.clear(from: terminal)
+        terminal.linkHoverStatus = linkHoverStatus
         terminal.onBecomeFirstResponder = onFocused
         terminal.onNewBrowserTab = onNewBrowserTab
         terminal.onNewFileTab = onNewFileTab
@@ -59,6 +62,8 @@ struct TerminalHostView: NSViewRepresentable {
 
     func updateNSView(_ container: TerminalContainerView, context: Context) {
         guard session.surface.superview === container else { return }
+        if session.surface.linkHoverStatus !== linkHoverStatus { session.surface.linkHoverStatus?.clear(from: session.surface) }
+        session.surface.linkHoverStatus = linkHoverStatus
         session.surface.onBecomeFirstResponder = onFocused
         session.surface.onNewBrowserTab = onNewBrowserTab
         session.surface.onNewFileTab = onNewFileTab
@@ -83,6 +88,8 @@ struct TerminalHostView: NSViewRepresentable {
         // Clear them whenever SwiftUI removes this host so a closed tab cannot
         // leave the session and its renderer in a retain cycle. A parked
         // session gets fresh callbacks when its host is recreated.
+        terminal.linkHoverStatus?.clear(from: terminal)
+        terminal.linkHoverStatus = nil
         terminal.onBecomeFirstResponder = nil
         terminal.onNewBrowserTab = nil
         terminal.onNewFileTab = nil
@@ -136,6 +143,8 @@ final class TerminalParkingContainerView: NSView {
         for session in sessions {
             let terminal = session.surface
             guard terminal.superview !== self else { continue }
+            terminal.linkHoverStatus?.clear(from: terminal)
+            terminal.linkHoverStatus = nil
             terminal.onBecomeFirstResponder = nil
             terminal.onNewBrowserTab = nil
             terminal.onNewFileTab = nil

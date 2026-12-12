@@ -1444,6 +1444,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                            "Every visible wrapped link line must have an exact cursor region")
             XCTAssertGreaterThan(overlay.linkRects.count, 1)
             for (source, area) in zip(overlay.linkRects, registered) {
+                XCTAssertEqual(overlay.hoverDestination(at: CGPoint(x: source.midX, y: source.midY)), "docs/guide.md")
                 let expected = overlay.convert(source, to: content)
                 XCTAssertEqual(expected.minX, area.rect.minX, accuracy: 1)
                 XCTAssertEqual(expected.minY, area.rect.minY, accuracy: 1)

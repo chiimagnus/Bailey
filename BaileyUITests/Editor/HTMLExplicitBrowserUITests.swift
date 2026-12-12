@@ -3,6 +3,54 @@ import XCTest
 
 @MainActor
 final class HTMLExplicitBrowserUITests: XCTestCase {
+    func testBrowserLinkHoverUsesTheRealPageDestinationAndClearsOnTabSwitch() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("BrowserHover.html", text: """
+            <!doctype html><style>body {margin: 16px} a,p {display:block;margin:20px 0}</style>
+            <a href="https://example.invalid/a?q=one#two">First link</a>
+            <a href="guide%20page.html#part">Second link</a>
+            <p>Ordinary paragraph</p>
+            <iframe srcdoc='<a href="https://example.invalid/frame">Frame link</a>'></iframe>
+            """)
+        let target = try fixture.file("guide page.html", text: "<p id='part'>Guide</p>")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).rightClick()
+        let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        let run = WorkspaceUITestSupport.menuItem("Open HTML in Browser", in: menu)
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        run.click()
+        let page = window.webViews.firstMatch
+        let first = page.links["First link"]
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        let status = window.staticTexts.matching(identifier: "bailey.linkHoverStatus").firstMatch
+        func hover(_ link: XCUIElement, _ expected: String) {
+            XCTAssertTrue(link.waitForExistence(timeout: 5))
+            link.hover()
+            let update = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                status.exists && (status.value as? String ?? status.label) == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed, window.debugDescription)
+        }
+        let viewport = page.frame
+        hover(first, "https://example.invalid/a?q=one#two")
+        hover(page.links["Second link"], target.path + "#part")
+        hover(page.descendants(matching: .link).matching(identifier: "Frame link").firstMatch, "https://example.invalid/frame")
+        XCTAssertEqual(page.frame, viewport)
+        page.staticTexts["Ordinary paragraph"].hover()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        hover(first, "https://example.invalid/a?q=one#two")
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).click()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testOpenSavedThenSaveAndOpenUsesOnlyTheExplicitlyChosenDiskVersion() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
