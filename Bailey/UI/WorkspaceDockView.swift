@@ -781,8 +781,8 @@ struct DockTabGroupView: View {
                   !manager.isSSHFolderPickerVisible,
                   project.dock.root.group(id: group.id)?.selected == .tab(tabID),
                   let tab = project.tabs.first(where: { $0.id == tabID }),
-                  case .diff(let current) = tab.content, current === diff, diff.canChangeLayout else { return }
-            diff.setDiffStyle(diff.preferences.diffStyle.otherLayout)
+                  case .diff(let current) = tab.content, current.canChangeLayout else { return }
+            current.setDiffStyle(current.preferences.diffStyle.otherLayout)
         }
         .accessibilityLabel(style.switchTitle)
         .accessibilityValue(style.title)
@@ -895,8 +895,14 @@ struct DockTabGroupView: View {
         .pointerStyle(.link)
     }
 
+    private struct TabReference {
+        weak var tab: PaneTab?
+    }
+
     private func tabStrip(maxWidth: CGFloat) -> some View {
-        let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
+        // SwiftUI can retain its last ForEach and button closures after removal.
+        // The project's array, not a captured strip lookup, owns the tabs.
+        let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, TabReference(tab: $0)) })
         let selectedItems = Set(project.dock.selection(in: group.id))
         let workTabs = group.items.filter { $0.tabID != nil }.count
         let unselectedWorkTabs = group.items.filter { $0.tabID != nil && !selectedItems.contains($0) }.count
@@ -907,7 +913,7 @@ struct DockTabGroupView: View {
                     ForEach(group.items, id: \.self) { item in
                         let mounted = mountedTabItems.contains(item)
                         let selected = selectedItems.contains(item)
-                        tab(item, paneTab: item.tabID.flatMap { tabsByID[$0] },
+                        tab(item, paneTab: item.tabID.flatMap { tabsByID[$0]?.tab },
                             isSelected: selected, isMounted: mounted,
                             closesSelection: selected && selectedItems.count > 1,
                             hasOtherWorkTabs: selected ? unselectedWorkTabs > 0 : workTabs > 1)
@@ -1011,10 +1017,11 @@ struct DockTabGroupView: View {
 
     private func tab(_ item: DockItem, paneTab: PaneTab?, isSelected: Bool, isMounted: Bool,
                      closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
-        Group {
-            if let paneTab {
+        let paneID = paneTab?.id
+        return Group {
+            if let paneTab, let paneID {
                 PaneTabItem(
-                    tab: paneTab, isDisplayed: active == item, isBrowsing: group.browsingTabID == paneTab.id,
+                    tab: paneTab, isDisplayed: active == item, isBrowsing: group.browsingTabID == paneID,
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item, mountsTooltip: isMounted,
@@ -1022,10 +1029,10 @@ struct DockTabGroupView: View {
                     closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
                     select: {
                         let modifiers = NSEvent.modifierFlags
-                        if group.browsingTabID == paneTab.id,
+                        if group.browsingTabID == paneID,
                            modifiers.intersection([.command, .shift, .control, .option]).isEmpty,
                            let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount == 2 {
-                            project.keepBrowsingTab(paneTab.id)
+                            project.keepBrowsingTab(paneID)
                         }
                         select(item, extending: selectionChange(modifiers))
                     }
@@ -1053,8 +1060,8 @@ struct DockTabGroupView: View {
                     onMiddleClick: { manager.closePanel(item, in: project) }
                 )
                 .contextMenu {
-                    if let paneTab {
-                        projectTabMenu(paneTab, closesSelection: closesSelection, hasOtherWorkTabs: hasOtherWorkTabs)
+                    if let paneID, let current = project.tabs.first(where: { $0.id == paneID }) {
+                        projectTabMenu(current, closesSelection: closesSelection, hasOtherWorkTabs: hasOtherWorkTabs)
                     } else {
                         Button(Self.tabCloseTitle(closesSelection: closesSelection)) {
                             guard isValidMenuTarget(item) else { return }
@@ -1065,18 +1072,18 @@ struct DockTabGroupView: View {
                     }
                 }
                 .popover(isPresented: Binding(
-                    get: { paneTab.map { markdownOutlineTab == $0.id } ?? false },
+                    get: { paneID != nil && markdownOutlineTab == paneID },
                     set: { presented in
-                        if !presented, paneTab?.id == markdownOutlineTab { markdownOutlineTab = nil }
+                        if !presented, paneID == markdownOutlineTab { markdownOutlineTab = nil }
                     }
                 ), arrowEdge: .bottom) {
-                    if let id = paneTab?.id, let tab = currentMenuTab(id), case .file(let file) = tab.content {
+                    if let id = paneID, let tab = currentMenuTab(id), case .file(let file) = tab.content {
                         let mode = project.filePreviewMode(for: tab)
                         let usesSource = mode == .source || (mode == .sideBySide
                             && project.dock.activeGroup?.selected != .filePreview(id))
                         MarkdownOutlineView(file: file, usesSource: usesSource,
                             availableSize: manager.attachedWindow?.contentLayoutRect.size) { heading in
-                            guard let current = currentMenuTab(id) else { return }
+                            guard let current = currentMenuTab(id), case .file(let file) = current.content else { return }
                             file.pendingMarkdownFragment = .snapshot(heading.anchor)
                             if project.filePreviewMode(for: current) == .source {
                                 project.setFilePreviewMode(.preview, for: current)
@@ -1090,7 +1097,7 @@ struct DockTabGroupView: View {
                 }
                 .modifier(FileHistoryAnchor(anchor: item.tabID.map(FileHistoryRequest.Anchor.tab)))
                 .onDisappear {
-                    if let id = paneTab?.id, markdownOutlineTab == id { markdownOutlineTab = nil }
+                    if let id = paneID, markdownOutlineTab == id { markdownOutlineTab = nil }
                 }
             }
         }
@@ -1113,8 +1120,9 @@ struct DockTabGroupView: View {
         case .file(let file):
             return FocusedPathActions.file(file, in: project, isValid: canFocusGroup)
         case .diff(let diff) where diff.source == .worktree || diff.source == .staged:
+            let id = tab.id
             return .worktree(in: project) {
-                guard canFocusGroup(), let path = diffMenuPath(id: tab.id, diff: diff) else { return [] }
+                guard canFocusGroup(), let path = diffMenuPath(id: id) else { return [] }
                 return [path]
             }
         default:
@@ -1122,28 +1130,29 @@ struct DockTabGroupView: View {
         }
     }
 
-    private func diffMenuPath(id: UUID, diff: DiffTab) -> String? {
-        guard case .diff(let current)? = currentMenuTab(id)?.content,
-              current === diff, diff.workspaceIdentity == project.workspaceIdentity else { return nil }
+    private func diffMenuPath(id: UUID) -> String? {
+        guard case .diff(let diff)? = currentMenuTab(id)?.content,
+              diff.workspaceIdentity == project.workspaceIdentity else { return nil }
         return diff.changesMenuFilePath
     }
 
-    private func openDiffMenuFile(id: UUID, diff: DiffTab) {
-        guard case .diff(let current)? = currentMenuTab(id)?.content, current === diff,
+    private func openDiffMenuFile(id: UUID) {
+        guard case .diff(let diff)? = currentMenuTab(id)?.content,
               diff.workspaceIdentity == project.workspaceIdentity,
               !diff.isRetired, diff.readOnlyReason == nil else { return }
 
-        if let path = diffMenuPath(id: id, diff: diff) {
+        if let path = diffMenuPath(id: id) {
             project.openFile(path, inGroup: group.id)
             return
         }
-        performHistoricalDiffFileAction(.open, id: id, diff: diff)
+        performHistoricalDiffFileAction(.open, id: id)
     }
 
     private func performHistoricalDiffFileAction(
-        _ action: HistoricalWorkingFileAction, id: UUID, diff: DiffTab
+        _ action: HistoricalWorkingFileAction, id: UUID
     ) {
-        guard let revision = diff.historicalMenuRevision else { return }
+        guard case .diff(let diff)? = currentMenuTab(id)?.content,
+              let revision = diff.historicalMenuRevision else { return }
         action.perform(root: diff.repoRoot, path: diff.path, revision: revision, project: project,
                        manager: manager, groupID: group.id) {
             guard case .diff(let current)? = currentMenuTab(id)?.content, current === diff else { return false }
@@ -1270,7 +1279,7 @@ struct DockTabGroupView: View {
                     },
                     onNewFileTab: {
                         guard manager.selectedProject === project,
-                              project.dock.root.group(id: group.id)?.selected == .tab(tab.id)
+                              project.dock.root.group(id: group.id)?.selected == .tab(id)
                         else { return }
                         project.openLocalFile($0, inGroup: group.id)
                     },
@@ -1292,7 +1301,7 @@ struct DockTabGroupView: View {
                     },
                     onRevealFileSource: {
                         guard manager.selectedProject === project,
-                              project.tabs.contains(where: { $0 === tab }) else { return }
+                              project.tabs.contains(where: { $0.id == id }) else { return }
                         project.dock.select(.tab(id))
                     },
                     onFileHistory: { [weak project, weak manager, groupID = group.id] file in
@@ -1322,7 +1331,8 @@ struct DockTabGroupView: View {
         guard case .diff(let diff) = tab.content, !git.isBusy,
               matchesHunkTarget(git.actionTarget(), diff: diff, panel: project.panelContext.identity)
         else { return nil }
-        return { requestDiffHunk($0, tab: tab) }
+        let id = tab.id
+        return { requestDiffHunk($0, tabID: id) }
     }
 
     private func matchesHunkTarget(_ target: GitStatusModel.ActionTarget, diff: DiffTab,
@@ -1331,14 +1341,15 @@ struct DockTabGroupView: View {
             && target.repository == diff.repoRoot && target.scope == (diff.workspaceIdentity ?? "local")
     }
 
-    private func requestDiffHunk(_ request: GitDiffHunk.Request, tab: PaneTab) {
-        guard case .diff(let diff) = tab.content, let window = manager.attachedWindow,
+    private func requestDiffHunk(_ request: GitDiffHunk.Request, tabID: UUID) {
+        guard let tab = project.tabs.first(where: { $0.id == tabID }),
+              case .diff(let diff) = tab.content, let window = manager.attachedWindow,
               window.isKeyWindow, window.attachedSheet == nil else { return }
         let target = git.actionTarget()
         let panelIdentity = project.panelContext.identity
         let visible: @MainActor () -> Bool = {
             manager.attachedWindow === window && manager.selectedProject === project
-                && project.dock.root.group(id: group.id)?.selected == .tab(tab.id)
+                && project.dock.root.group(id: group.id)?.selected == .tab(tabID)
         }
         let current: @MainActor () -> Bool = {
             visible() && matchesHunkTarget(target, diff: diff, panel: panelIdentity)
@@ -1412,7 +1423,7 @@ struct DockTabGroupView: View {
            !diff.isRetired, diff.readOnlyReason == nil,
            diff.changesMenuFilePath != nil || diff.historicalMenuRevision != nil {
             Button(String(localized: "Open File", table: "Sidebar")) {
-                openDiffMenuFile(id: tabID, diff: diff)
+                openDiffMenuFile(id: tabID)
             }
         }
         if case .file(let file) = tab.content {
@@ -1453,9 +1464,9 @@ struct DockTabGroupView: View {
         }
         if case .file(let file) = tab.content, file.workspaceIdentity == project.workspaceIdentity {
             Button(String(localized: "Show File History", table: "Git")) {
-                guard case .file(let current)? = currentMenuTab(tabID)?.content, current === file,
-                      file.workspaceIdentity == project.workspaceIdentity else { return }
-                manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
+                guard case .file(let current)? = currentMenuTab(tabID)?.content,
+                      current.workspaceIdentity == project.workspaceIdentity else { return }
+                manager.showFileHistory(path: current.path, in: project, target: project.panelContext.identity,
                                         tabID: tabID)
             }
         }
@@ -1515,12 +1526,13 @@ struct DockTabGroupView: View {
            !diff.isRetired, diff.readOnlyReason == nil {
             if diff.changesMenuFilePath != nil {
                 let actions = FocusedPathActions.worktree(in: project) {
-                    diffMenuPath(id: tabID, diff: diff).map { [$0] } ?? []
+                    diffMenuPath(id: tabID).map { [$0] } ?? []
                 }
                 Button(String(localized: "Reveal in File Manager", table: "Interface")) {
-                    guard let path = diffMenuPath(id: tabID, diff: diff) else { return }
-                    manager.revealFileInFileManager(path: path, workspace: diff.workspaceIdentity, in: project) {
-                        diffMenuPath(id: tabID, diff: diff) == path
+                    guard let path = diffMenuPath(id: tabID) else { return }
+                    guard case .diff(let current)? = currentMenuTab(tabID)?.content else { return }
+                    manager.revealFileInFileManager(path: path, workspace: current.workspaceIdentity, in: project) {
+                        diffMenuPath(id: tabID) == path
                     }
                 }
                 if diff.workspaceIdentity == nil {
@@ -1533,7 +1545,7 @@ struct DockTabGroupView: View {
                 Divider()
             } else if diff.historicalMenuRevision != nil {
                 HistoricalWorkingFileAction.pathMenu(isLocal: diff.workspaceIdentity == nil) {
-                    performHistoricalDiffFileAction($0, id: tabID, diff: diff)
+                    performHistoricalDiffFileAction($0, id: tabID)
                 }
                 Divider()
             } else if previewToggle != nil {

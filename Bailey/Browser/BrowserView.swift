@@ -920,13 +920,13 @@ private struct BrowserPageDialogField: View {
 /// A browser identity icon that observes favicon arrival independently of the
 /// pane/tab container rendering it.
 struct BrowserFaviconView: View {
-    let browser: BrowserTab
+    weak var browser: BrowserTab?
     let size: CGFloat
     var fallbackSystemImage = "globe"
 
     @ViewBuilder
     var body: some View {
-        if let favicon = browser.favicon {
+        if let favicon = browser?.favicon {
             Image(nsImage: favicon)
                 .renderingMode(.original)
                 .resizable()

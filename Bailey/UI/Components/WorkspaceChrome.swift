@@ -60,9 +60,9 @@ extension View {
     }
 }
 
-/// A tab in the strip. Observes its content's live title and dirty state.
+/// Tab chrome observes the current content without becoming its owner.
 struct PaneTabItem: View {
-    let tab: PaneTab
+    weak var tab: PaneTab?
     let isDisplayed: Bool
     var isBrowsing = false
     var isSelected = false
@@ -74,7 +74,14 @@ struct PaneTabItem: View {
     var closeTitle = ""
     let select: () -> Void
     var body: some View {
-        switch tab.content {
+        if let tab {
+            tabChrome(tab.content)
+        }
+    }
+
+    @ViewBuilder
+    private func tabChrome(_ content: PaneContent) -> some View {
+        switch content {
         case .session(let session):
             TabItemChrome(
                 systemImage: "terminal", title: session.title,
@@ -127,7 +134,7 @@ struct TabItemChrome: View {
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
     let systemImage: String
-    var browserIcon: BrowserTab? = nil
+    weak var browserIcon: BrowserTab? = nil
     var fileIconPath: String? = nil
     let title: String
     let isDisplayed: Bool

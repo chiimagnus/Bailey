@@ -296,6 +296,44 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                        "The tab title follows its file instead of an editable alias")
     }
 
+    func testRetainedTabChromeDoesNotOwnClosedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("closed.swift")
+        try "let value = 1\n".write(to: path, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        project.openFile(path.path)
+        weak var retainedTab: PaneTab?
+        weak var retainedFile: FileTab?
+        let chrome: PaneTabItem
+        do {
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = tab.content else { return XCTFail("Expected file tab") }
+            try await file.waitForText()
+            retainedTab = tab
+            retainedFile = file
+            chrome = PaneTabItem(tab: tab, isDisplayed: true, isPaneFocused: true,
+                                 isContextTarget: false, select: {})
+        }
+        let host = NSHostingView(rootView: chrome)
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 320, height: 80),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        manager.close(project)
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertNil(retainedTab, "A cached tab strip must not own a closed tab")
+        XCTAssertNil(retainedFile, "A cached tab strip must not own the closed document")
+        XCTAssertTrue(window.contentView === host)
+        withExtendedLifetime(chrome) {}
+    }
+
     func testCommandPaletteBackdropCanDismissThroughAccessibility() async throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
