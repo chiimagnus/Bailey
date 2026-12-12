@@ -565,7 +565,7 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertTrue(fixture.root.standardizedFileURL.path.hasPrefix(
             FileManager.default.temporaryDirectory.standardizedFileURL.path))
         let project = app.buttons.matching(identifier: "bailey.project.row")
-            .matching(NSPredicate(format: "label CONTAINS %@", fixture.root.path)).firstMatch
+            .matching(NSPredicate(format: "value == %@", fixture.root.path)).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 15))
         if project.isHittable { project.click() }
         app.typeKey("g", modifierFlags: [.command, .shift])

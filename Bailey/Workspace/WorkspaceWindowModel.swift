@@ -158,6 +158,7 @@ final class WorkspaceWindowModel {
                 previous?.tabs.forEach { $0.content.deactivate() }
             }
             if let project = selectedProject {
+                if project.filesRootExpanded == nil { project.filesRootExpanded = true }
                 project.dock.clearContextTarget()
                 project.dock.reconcileLayout()
             }
@@ -1477,6 +1478,7 @@ final class WorkspaceWindowModel {
             guard let self, !isClosed,
                   selectedProjectID == project.id, project.matchesPanelTarget(context.identity),
                   context.connectionRevision == revision else { return }
+            project.filesRootExpanded = true
             showPanel(.files)
             guard await tree.sync(
                 root: root, backend: context.backend, scope: context.scope,
@@ -2223,11 +2225,11 @@ final class WorkspaceWindowModel {
             }) ?? groups.last {
                 project.dock.place(item, in: target.id)
             }
-        } else if item == .projects, dockLayout.root.group(containing: .projects) == nil,
+        } else if item == .files, dockLayout.root.group(containing: .files) == nil,
                   let target = groups.first {
             dockLayout.root = dockLayout.root.editingGroup(target.id) { group in
-                group.items.insert(.projects, at: 0)
-                group.selected = .projects
+                group.items.insert(.files, at: 0)
+                group.selected = .files
             }
             requestSave()
         }
@@ -2288,6 +2290,7 @@ final class WorkspaceWindowModel {
                 return
             }
             // The menu already selected the intended row; opening its panel is not an auto reveal.
+            project.filesRootExpanded = true
             openingFilesAfterExplicitReveal = true
             defer { openingFilesAfterExplicitReveal = false }
             showPanel(.files)

@@ -29,6 +29,20 @@ final class ProjectRowReorderTests: XCTestCase {
         XCTAssertEqual(owner.selectedProjectID, ids[1])
     }
 
+    func testExpandedRootPreviewMovesTheWholeSection() {
+        let ids = [UUID(), UUID(), UUID()]
+        var drag = ProjectRowReorder()
+        for (index, height) in [200.0, 30.0, 90.0].enumerated() {
+            let top = [0.0, 200.0, 230.0][index]
+            drag.frames[ids[index]] = .init(slot: index, top: top,
+                bounds: CGRect(x: 0, y: top, width: 200, height: height), extent: height)
+        }
+        drag.update(ids[0], at: CGPoint(x: 50, y: 250), ids: ids)
+        XCTAssertEqual(drag.offset(ids[0], to: 2), 120)
+        XCTAssertEqual(drag.offset(ids[1], to: 0), -200)
+        XCTAssertEqual(drag.offset(ids[2], to: 1), -200)
+    }
+
     func testOutsideReleaseAndStaleListsCannotCommit() {
         let ids = [UUID(), UUID(), UUID()]
         for (point, current) in [

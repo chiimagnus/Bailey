@@ -141,7 +141,7 @@ enum WorkspaceUITestSupport {
                        "An isolated launch must not inherit windows from other UI tests: \(app.windows.allElementsBoundByIndex.map(\.identifier))")
         if let project {
             let mountedProject = app.buttons.matching(identifier: "bailey.project.row")
-                .matching(NSPredicate(format: "label CONTAINS %@", project.path)).firstMatch
+                .matching(NSPredicate(format: "value == %@", project.path)).firstMatch
             guard mountedProject.waitForExistence(timeout: 30) else {
                 throw NSError(domain: "BaileyUITestLaunch", code: 3, userInfo: [
                     NSLocalizedDescriptionKey: "The isolated fixture project did not appear"

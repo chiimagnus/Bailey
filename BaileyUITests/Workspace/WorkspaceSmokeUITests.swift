@@ -18,10 +18,10 @@ final class WorkspaceSmokeUITests: XCTestCase {
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             workspace.spaces-enabled = true
             shortcuts.add-ssh-items = "control+command+j"
-            shortcuts.show-projects = "control+command+u"
+            shortcuts.show-files = "control+command+u"
             """)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root, project: fixture.root)
-        let panel = WorkspaceUITestSupport.element("bailey.space.panel.list", in: app)
+        let panel = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
         XCTAssertTrue(panel.waitForExistence(timeout: 15))
         app.typeKey("j", modifierFlags: [.control, .command])
         let shortcutPicker = WorkspaceUITestSupport.element("bailey.sshFolderPicker.dismiss", in: app)

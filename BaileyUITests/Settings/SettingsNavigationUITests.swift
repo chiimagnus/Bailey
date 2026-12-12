@@ -384,7 +384,7 @@ final class SettingsNavigationUITests: XCTestCase {
         _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = false\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, project: project)
-        let list = WorkspaceUITestSupport.element("bailey.space.panel.list", in: app)
+        let list = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         let original = list.frame
         XCTAssertGreaterThan(original.height, 100)

@@ -493,7 +493,7 @@ final class SessionStoreTests: XCTestCase {
         let snapshot = SessionSnapshot(projects: ["/fixture/first", "/fixture/second"].map {
             .init(customDirectory: $0, sshHost: nil, pinnedFile: nil,
                   tabs: [], selectedTabIndex: nil, groups: [])
-        }, selectedProjectIndex: 1, layout: .group(DockGroup(items: [.projects])))
+        }, selectedProjectIndex: 1, layout: .group(DockGroup(items: [.files])))
         let data = try JSONEncoder().encode(snapshot)
         XCTAssertTrue(window.restore(from: try JSONDecoder().decode(SessionSnapshot.self, from: data), histories: [:]))
         XCTAssertEqual(window.spaces.count, 1)
@@ -666,12 +666,56 @@ final class SessionStoreTests: XCTestCase {
         }
     }
 
+    func testLegacyProjectsAndFilesBecomeOneExplorerWithoutLosingTabs() {
+        let projects = DockGroup(items: [.projects])
+        let files = DockGroup(items: [.files, .git], selected: .files)
+        let work = DockGroup(items: [])
+        let layout = DockNode.split(DockSplit(axis: .horizontal, fraction: 0.24,
+            first: .group(projects), second: .split(DockSplit(axis: .horizontal, fraction: 0.7,
+                first: .group(work), second: .group(files)))))
+        let tab = SessionSnapshot.ProjectSnapshot.TabSnapshot(content: .browser(url: "about:blank"))
+        let saved = SessionSnapshot(projects: [
+            .init(customDirectory: "/fixture/A", tabs: [tab], selectedTabIndex: 0,
+                groups: [.init(id: files.id, items: [.files, .git, .tab(0)], selected: .tab(0))])
+        ], selectedProjectIndex: 0, layout: layout)
+        let migrated = saved.mergingProjectExplorer()
+        XCTAssertEqual(migrated.layout.groups.map(\.id), [projects.id, work.id, files.id])
+        XCTAssertEqual(migrated.layout.groups.flatMap(\.items), [.files, .git])
+        XCTAssertEqual(migrated.layout.group(containing: .files)?.id, projects.id)
+        XCTAssertEqual(migrated.projects[0].tabs, [tab])
+        XCTAssertEqual(migrated.projects[0].groups[0].items, [.git, .tab(0)])
+        XCTAssertEqual(migrated.projects[0].groups[0].selected, .tab(0))
+        XCTAssertEqual(migrated.mergingProjectExplorer(), migrated)
+    }
+
+    func testLegacyFilesOnlyGroupRetainsDocumentPlacements() {
+        let projects = DockGroup(items: [.projects])
+        let files = DockGroup(items: [.files])
+        let work = DockGroup(items: [])
+        let layout = DockNode.split(DockSplit(axis: .horizontal, fraction: 0.24,
+            first: .group(projects), second: .split(DockSplit(axis: .horizontal, fraction: 0.7,
+                first: .group(work), second: .group(files)))))
+        let tab = SessionSnapshot.ProjectSnapshot.TabSnapshot(content: .browser(url: "about:blank"))
+        let saved = SessionSnapshot(projects: [
+            .init(customDirectory: "/fixture/A", tabs: [tab], selectedTabIndex: 0,
+                groups: [.init(id: files.id, items: [.files, .tab(0)], selected: .tab(0))])
+        ], selectedProjectIndex: 0, layout: layout)
+        let migrated = saved.mergingProjectExplorer()
+        XCTAssertEqual(migrated.layout.groups.map(\.id), [projects.id, work.id, files.id])
+        XCTAssertEqual(migrated.layout.groups.flatMap(\.items), [.files])
+        XCTAssertEqual(migrated.layout.group(containing: .files)?.id, projects.id)
+        XCTAssertEqual(migrated.projects[0].tabs, [tab])
+        XCTAssertEqual(migrated.projects[0].groups[0].items, [.tab(0)])
+        XCTAssertEqual(migrated.projects[0].groups[0].selected, .tab(0))
+        XCTAssertEqual(migrated.mergingProjectExplorer(), migrated)
+    }
+
     func testWindowLayoutRestoresOnceAndPreservesEveryProjectTab() throws {
         let application = WorkspaceApplication()
         let window = application.makeWindow()
         defer { window.windowClosed() }
-        let left = DockGroup(items: [.projects])
-        let right = DockGroup(items: [.files])
+        let left = DockGroup(items: [.files])
+        let right = DockGroup(items: [.git])
         let layout = DockNode.split(DockSplit(axis: .horizontal, fraction: 0.6,
                                               first: .group(left), second: .group(right)))
         func project(_ name: String, in group: DockGroup) -> SessionSnapshot.ProjectSnapshot {
@@ -737,7 +781,7 @@ final class SessionStoreTests: XCTestCase {
             saved("/tmp/invalid-local", file: "/tmp/invalid-local/file.txt"),
             saved("/d/remote", sshHost: "fixture-ssh", file: "/d/remote/source.swift"),
             saved("/tmp/fixed-two"),
-        ], selectedProjectIndex: 7, layout: .group(DockGroup(items: [.projects, .files])))
+        ], selectedProjectIndex: 7, layout: .group(DockGroup(items: [.files, .git])))
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
         XCTAssertTrue(manager.restore(from: snapshot, histories: [:]))
@@ -1283,7 +1327,7 @@ final class SessionStoreTests: XCTestCase {
             groups: []
         )
         SessionStore.save([.init(projects: [project], selectedProjectIndex: 0,
-                                 layout: .group(DockGroup(items: [.projects])))])
+                                 layout: .group(DockGroup(items: [.files])))])
         TerminalHistoryStore.save([key: output])
 
         let storedKey = try XCTUnwrap(

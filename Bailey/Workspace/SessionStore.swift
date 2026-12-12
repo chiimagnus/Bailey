@@ -188,6 +188,53 @@ actor SessionStore {
     private static func decode(_ data: Data?) -> [SessionSnapshot] {
         guard let data, let app = try? JSONDecoder().decode(AppSnapshot.self, from: data)
         else { return [] }
-        return app.windows
+        return app.windows.map { $0.mergingProjectExplorer() }
+    }
+}
+
+extension SessionSnapshot {
+    /// Retire the old Projects tab, preserving its position and all document placements.
+    /// The old marker exists solely to decode saved layouts, not as an available tool.
+    nonisolated func mergingProjectExplorer() -> Self {
+        guard let oldProjects = layout.group(containing: .projects) else { return self }
+        var result = self
+        let kept = oldProjects.id
+        let oldFiles = layout.group(containing: .files)?.id
+        result.layout = layout.mappingGroups { group in
+            if group.id == kept {
+                group.items = group.items.filter { $0 != .files }.map { $0 == .projects ? .files : $0 }
+            } else {
+                group.items.removeAll { $0 == .files || $0 == .projects }
+            }
+            if group.selected == .projects || group.selected == .files {
+                group.selected = group.items.contains(.files) ? .files : group.items.first
+            }
+        }
+        if let oldFiles, oldFiles != kept,
+           !projects.contains(where: { project in
+               project.groups.contains { group in
+                   group.id == oldFiles && group.items.contains {
+                       if case .tab = $0 { return true }
+                       return false
+                   }
+               }
+           }) {
+            result.layout = result.layout.removingEmptyGroup(oldFiles) ?? result.layout
+        }
+        for index in result.projects.indices {
+            for groupIndex in result.projects[index].groups.indices {
+                var group = result.projects[index].groups[groupIndex]
+                if group.id == kept {
+                    group.items = group.items.filter { $0 != .files }.map { $0 == .projects ? .files : $0 }
+                } else {
+                    group.items.removeAll { $0 == .files || $0 == .projects }
+                }
+                if group.selected == .projects || group.selected == .files {
+                    group.selected = group.items.contains(.files) ? .files : group.items.first
+                }
+                result.projects[index].groups[groupIndex] = group
+            }
+        }
+        return result
     }
 }

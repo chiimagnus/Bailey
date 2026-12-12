@@ -480,11 +480,11 @@ final class GitChangesUITests: XCTestCase {
             in: self, language: "en", configurationHome: home.root, project: fixture.root
         )
         let projectRow = app.buttons.matching(identifier: "bailey.project.row")
-            .matching(NSPredicate(format: "label CONTAINS %@", fixture.root.path)).firstMatch
+            .matching(NSPredicate(format: "value == %@", fixture.root.path)).firstMatch
         XCTAssertTrue(projectRow.waitForExistence(timeout: 15))
         projectRow.click()
         let projectWindow = app.windows.containing(NSPredicate(
-            format: "identifier == %@ AND label CONTAINS %@", "bailey.project.row", fixture.root.path
+            format: "identifier == %@ AND value == %@", "bailey.project.row", fixture.root.path
         )).firstMatch
         let window = app.windows.matching(identifier: projectWindow.identifier).firstMatch
         app.typeKey("g", modifierFlags: [.command, .shift])
@@ -1903,7 +1903,7 @@ final class GitChangesUITests: XCTestCase {
 
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: first.root)
         let window = app.windows.firstMatch
-        let projectDock = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projectDock = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         func select(_ fixture: WorkspaceUITestFixture) throws {
             guard app.state == .runningForeground else {
                 throw NSError(domain: "GitTransferUITest", code: 1, userInfo: [

@@ -358,9 +358,6 @@ struct CommandPaletteView: View {
             },
         ]
 
-        items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects Tab", table: "Interface"), systemImage: DockItem.projects.symbol, shortcut: settings.shortcutBinding(for: .showProjects)?.displayText) {
-            manager.showPanel(.projects)
-        })
         if !manager.canSaveSelectedFile { items.removeAll { $0.id == "save-file" } }
 
         if let project = manager.selectedProject {

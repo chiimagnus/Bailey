@@ -17,7 +17,6 @@ enum ShortcutCommand: String, CaseIterable {
     case find = "find"
     case showFiles = "show-files"
     case toggleExcludedFiles = "toggle-excluded-files"
-    case showProjects = "show-projects"
     case toggleLeftPanels = "toggle-left-panels"
     case toggleRightPanels = "toggle-right-panels"
     case settings = "settings"
@@ -149,7 +148,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .nextSpace, .previousSpace, .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9: .space
-        case .showProjects, .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject,
+        case .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject,
              .projectPosition1, .projectPosition2, .projectPosition3,
              .projectPosition4, .projectPosition5, .projectPosition6,
              .projectPosition7, .projectPosition8, .projectPosition9: .project
@@ -194,7 +193,6 @@ enum ShortcutCommand: String, CaseIterable {
         case .find: LocalizedStringResource("Find…", table: "Interface")
         case .showFiles: LocalizedStringResource("File Manager", table: "Sidebar")
         case .toggleExcludedFiles: LocalizedStringResource("Show Excluded Files", table: "Sidebar")
-        case .showProjects: LocalizedStringResource("Projects Tab", table: "Interface")
         case .toggleLeftPanels: LocalizedStringResource("Toggle Left Panels", table: "Interface")
         case .toggleRightPanels: LocalizedStringResource("Toggle Right Panels", table: "Interface")
         case .settings: LocalizedStringResource("Settings…", table: "Interface")
@@ -254,7 +252,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .saveFile: ShortcutBinding(key: "s", modifiers: .command)
         case .find: ShortcutBinding(key: "f", modifiers: .command)
         case .showFiles: ShortcutBinding(key: "e", modifiers: [.command, .shift])
-        case .toggleLeftPanels, .toggleRightPanels, .toggleExcludedFiles, .showProjects,
+        case .toggleLeftPanels, .toggleRightPanels, .toggleExcludedFiles,
              .nextSpace, .previousSpace, .addSSHItems, .closeProject, .newBrowserTab, .stopLoading, .openInDefaultBrowser: nil
         case .settings: ShortcutBinding(key: ",", modifiers: .command)
         case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)

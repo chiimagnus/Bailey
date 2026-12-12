@@ -321,7 +321,7 @@ final class KeyboardShortcutsTests: XCTestCase {
     func testAdditionalUnboundCommandsUseExistingSettingsAndConflictResolution() throws {
         let settings = load()
         let commands: [(ShortcutCommand, ShortcutCommand.Category)] = [
-            (.toggleExcludedFiles, .files), (.showProjects, .project), (.addSSHItems, .project),
+            (.toggleExcludedFiles, .files), (.addSSHItems, .project),
             (.closeProject, .project), (.newBrowserTab, .browser), (.stopLoading, .browser),
             (.openInDefaultBrowser, .browser)
         ]
@@ -913,7 +913,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         let rows = ShortcutSettingsEntry.entries(in: settings)
         XCTAssertEqual(rows.filter { $0.command.category == .tabs }.count, 4)
         XCTAssertEqual(rows.filter { $0.command.category == .space }.count, 3)
-        XCTAssertEqual(rows.filter { $0.command.category == .project }.count, 7)
+        XCTAssertEqual(rows.filter { $0.command.category == .project }.count, 6)
         let tab = try XCTUnwrap(rows.first { $0.command == .tabPosition1 })
         XCTAssertEqual(tab.keycaps, ["⌃", "⌘", "1–9"])
         var search = ShortcutSettingsSearch()

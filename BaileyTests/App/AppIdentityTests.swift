@@ -443,7 +443,7 @@ final class AppIdentityTests: XCTestCase {
         let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
         let browser = try XCTUnwrap(main.items.first { $0.title == String(localized: "Browser", table: "Browser") }?.submenu)
         let commands: [(NSMenu, ShortcutCommand)] = [
-            (workspace, .showProjects), (project, .addSSHItems), (project, .closeProject),
+            (project, .addSSHItems), (project, .closeProject),
             (browser, .newBrowserTab), (browser, .stopLoading), (browser, .openInDefaultBrowser)
         ]
         for (menu, command) in commands {
@@ -584,10 +584,10 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertTrue(item.keyEquivalent.isEmpty, "Without a focused workspace, the tab shortcut is not registered.")
             XCTAssertFalse(item.isEnabled)
         }
-        let tools = Array(workspace.items.suffix(3))
-        XCTAssertEqual(tools.map(\.title), [projectTool, filesTool, gitTool])
+        let tools = Array(workspace.items.suffix(2))
+        XCTAssertEqual(tools.map(\.title), [filesTool, gitTool])
+        XCTAssertFalse(workspace.items.contains { $0.title == projectTool })
         XCTAssertTrue(tools.allSatisfy { !$0.hasSubmenu })
-        XCTAssertTrue(tools.first?.keyEquivalent.isEmpty == true)
         for (title, key) in [(filesTool, "e"), (gitTool, "g")] {
             let item = try XCTUnwrap(tools.first { $0.title == title })
             XCTAssertEqual(item.keyEquivalent, key)

@@ -224,7 +224,6 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.tabs.map(\.id), [tabs[1].id])
         XCTAssertEqual(project.dock.group(containing: .git)?.id, group.id)
         XCTAssertNotNil(project.dock.group(containing: .files))
-        XCTAssertNotNil(project.dock.group(containing: .projects))
     }
 
     func testMainMenuCloseOthersUsesActiveGroupAndSelectionNotContextTarget() throws {
@@ -326,8 +325,8 @@ final class DockWorkspaceTests: XCTestCase {
                     XCTAssertEqual(movedGroup.items.filter { selected.contains($0) }, selected)
                     XCTAssertEqual(dock.selection(in: movedGroup.id), selected)
                     XCTAssertEqual(dock.root.group(id: source.id)?.items ?? [], items.filter { !selected.contains($0) })
-                    XCTAssertEqual(dock.root.groups.flatMap(\.items).count, count + 3)
-                    XCTAssertEqual(Set(dock.root.groups.flatMap(\.items)).count, count + 3)
+                    XCTAssertEqual(dock.root.groups.flatMap(\.items).count, count + 2)
+                    XCTAssertEqual(Set(dock.root.groups.flatMap(\.items)).count, count + 2)
                     XCTAssertEqual(snapshots, 1)
                 }
             }
@@ -392,10 +391,14 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testBatchMoveCollapsesOnlyItsSourceAndPublishesOneFinalLayout() throws {
         for edge in [nil, DockEdge.left, .right, .top, .bottom] {
-            let dock = DockWorkspaceModel(layout: .init())
-            let source = try XCTUnwrap(dock.group(containing: .files))
-            let target = try XCTUnwrap(dock.group(containing: .projects))
-            let empty = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
+            let layout = DockWindowLayout()
+            let source = DockGroup(items: [.files, .git])
+            let target = DockGroup(items: [])
+            let empty = DockGroup(items: [])
+            layout.root = .split(DockSplit(axis: .horizontal, fraction: 0.5,
+                first: .group(source), second: .split(DockSplit(axis: .vertical, fraction: 0.5,
+                    first: .group(target), second: .group(empty)))))
+            let dock = DockWorkspaceModel(layout: layout)
             dock.select(.files)
             dock.select(.git, extending: .toggle)
             var snapshots: [DockNode] = []
@@ -409,7 +412,7 @@ final class DockWorkspaceTests: XCTestCase {
             XCTAssertEqual(dock.activeGroup?.selected, .git)
             XCTAssertEqual(snapshots, [dock.root])
             XCTAssertTrue(deactivated.isEmpty, "Moving active content never deactivates it through an intermediate layout")
-            XCTAssertEqual(Set(dock.root.groups.flatMap(\.items)), [.projects, .files, .git])
+            XCTAssertEqual(Set(dock.root.groups.flatMap(\.items)), [.files, .git])
         }
     }
 
@@ -470,7 +473,11 @@ final class DockWorkspaceTests: XCTestCase {
     }
 
     func testTabPointerDownPreservesDragSelectionAndOrdinaryReleaseCollapsesIt() throws {
-        let dock = DockWorkspaceModel(layout: .init())
+        let layout = DockWindowLayout()
+        let toolGroup = DockGroup(items: [.files, .git])
+        layout.root = .split(DockSplit(axis: .horizontal, fraction: 0.5,
+            first: .group(DockGroup(items: [])), second: .group(toolGroup)))
+        let dock = DockWorkspaceModel(layout: layout)
         let group = try XCTUnwrap(dock.group(containing: .files))
         dock.select(.files)
         dock.select(.git, extending: .toggle)
@@ -485,7 +492,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.selection(in: group.id), [.git])
         XCTAssertEqual(snapshots, 0, "Transient selection must not be persisted")
         dock.select(.files, extending: .toggle)
-        dock.activate(try XCTUnwrap(dock.group(containing: .projects)).id)
+        dock.activate(try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty }).id)
         XCTAssertEqual(dock.selection(in: group.id), [.files])
         XCTAssertNil(dock.anchor(in: group.id))
     }
@@ -834,7 +841,7 @@ final class DockWorkspaceTests: XCTestCase {
         try "second\n".write(to: second, atomically: true, encoding: .utf8)
         let manager = WorkspaceWindowModel(application: workspaceApplication)
         workspaceApplication.register(manager)
-        manager.dockLayout.root = .group(DockGroup(items: [.projects, .files, .git], selected: .files))
+        manager.dockLayout.root = .group(DockGroup(items: [.files, .git], selected: .files))
         let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
         defer { manager.windowClosed() }
         manager.projects = [project]
@@ -857,7 +864,7 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testBrowsingSameGroupMustNotKeepFocusOnHiddenFilesPanel() throws {
         let layout = DockWindowLayout()
-        layout.root = .group(DockGroup(items: [.projects, .files, .git], selected: .files))
+        layout.root = .group(DockGroup(items: [.files, .git], selected: .files))
         let project = Project(customDirectory: "/fixture/same group", layout: layout)
         let path = "/tmp/preview-in-same-group.swift"
         project.dock.select(.files)
@@ -890,6 +897,9 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testDefaultWindowGroupsAreNotStoredAsProjectOverrides() async throws {
         let layout = DockWindowLayout()
+        let toolGroup = DockGroup(items: [.files, .git])
+        layout.root = .split(DockSplit(axis: .horizontal, fraction: 0.5,
+            first: .group(DockGroup(items: [])), second: .group(toolGroup)))
         let dock = DockWorkspaceModel(layout: layout)
         let invalidation = expectation(description: "Unchanged default groups do not invalidate content")
         invalidation.isInverted = true
@@ -986,7 +996,7 @@ final class DockWorkspaceTests: XCTestCase {
             XCTAssertEqual(project.dock.activeGroup?.selected, .tab(id))
         }
 
-        for tool in [DockItem.projects, .files, .git] {
+        for tool in [DockItem.files, .git] {
             project.selectPanel(tool)
             XCTAssertEqual(project.dock.activeGroup?.selected, tool)
             project.selectNextPanel()
@@ -1028,7 +1038,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.layout.availableTools, [])
 
         XCTAssertTrue(dock.move(.files, into: emptyGroup.id))
-        let otherGroup = try XCTUnwrap(dock.group(containing: .projects))
+        let otherGroup = try XCTUnwrap(dock.group(containing: .git))
         XCTAssertEqual(dock.layout.availableTools, [],
                        "A tool moved into another group must not appear as addable")
 
@@ -1038,14 +1048,14 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.layout.availableTools, [])
 
         dock.removeTool(.git)
-        dock.removeTool(.projects)
-        XCTAssertEqual(dock.layout.availableTools, [.projects, .git])
+        dock.removeTool(.files)
+        XCTAssertEqual(dock.layout.availableTools, [.files, .git])
         XCTAssertEqual(DockWindowLayout().availableTools, [],
                        "Other windows retain their own available tool list")
     }
 
     func testToolsCanMoveIntoEmptyGroupsAtTheCenterAndEveryEdge() throws {
-        for item in [DockItem.projects, .files, .git] {
+        for item in [DockItem.files, .git] {
             for edge in [nil, DockEdge.left, .right, .top, .bottom] {
                 let dock = DockWorkspaceModel(layout: .init())
                 let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
@@ -1063,16 +1073,16 @@ final class DockWorkspaceTests: XCTestCase {
             let manager = WorkspaceWindowModel(application: application)
             application.register(manager)
             manager.dockLayout.root = count == 1
-                ? .group(DockGroup(items: [.projects, .files, .git]))
+                ? .group(DockGroup(items: [.files, .git]))
                 : .split(DockSplit(axis: .horizontal, fraction: 0.5,
-                    first: .group(DockGroup(items: [.projects])),
-                    second: .group(DockGroup(items: [.files, .git]))))
+                    first: .group(DockGroup(items: [.files])),
+                    second: .group(DockGroup(items: [.git]))))
             defer { manager.windowClosed() }
             let project = Project(customDirectory: "/fixture/empty", layout: manager.dockLayout)
             manager.projects = [project]
             manager.selectedProjectID = project.id
             XCTAssertEqual(project.dock.root.groups.count, count)
-            for tool in [DockItem.files, .git, .projects] {
+            for tool in [DockItem.files, .git] {
                 manager.showPanel(tool)
                 XCTAssertNil(project.focusedContent)
                 manager.closeActivePanelOrWindow()
@@ -1164,7 +1174,7 @@ final class DockWorkspaceTests: XCTestCase {
         dock.syncTabs(Array(ids.dropLast()), near: nil)
         XCTAssertEqual(dock.activeGroupID, oldActive)
         XCTAssertNil(dock.activeGroup?.selected)
-        for tool in [DockItem.files, .git, .projects] {
+        for tool in [DockItem.files, .git] {
             dock.select(tool)
             dock.removeTool(tool)
             XCTAssertNotNil(dock.activeGroup)
@@ -1297,13 +1307,12 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.dock.activeGroup?.selected, .files)
         XCTAssertNotNil(project.dock.group(containing: .files))
 
-        manager.closePanel(.projects, in: other)
-        XCTAssertNotNil(other.dock.group(containing: .projects),
+        manager.closePanel(.files, in: other)
+        XCTAssertNotNil(other.dock.group(containing: .files),
                         "An outdated context menu cannot close another project's panel")
 
         manager.closeActivePanelOrWindow()
         XCTAssertNil(project.dock.group(containing: .files))
-        XCTAssertNotNil(project.dock.group(containing: .projects))
         XCTAssertTrue(manager.selectedProject === project)
     }
 
@@ -1436,7 +1445,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertNil(first.dock.group(containing: .git))
         XCTAssertNotNil(first.dock.group(containing: .files))
 
-        first.dock.selectForContextMenu(.projects)
+        first.dock.selectForContextMenu(.files)
         manager.selectedProjectID = second.id
         XCTAssertNil(first.dock.contextTarget)
         XCTAssertNil(second.dock.contextTarget)
@@ -1452,7 +1461,7 @@ final class DockWorkspaceTests: XCTestCase {
         manager.selectedProjectID = project.id
         let browser = project.newBrowserTab(initialFocus: .none)
         let workID = try XCTUnwrap(project.selectedTabID)
-        for tool in [DockItem.files, .git, .projects] {
+        for tool in [DockItem.files, .git] {
             manager.showPanel(tool)
             XCTAssertNil(project.focusedContent)
             XCTAssertEqual(project.selectedTabID, workID)
@@ -1586,8 +1595,8 @@ final class DockWorkspaceTests: XCTestCase {
     }
 
     func testEmptyWorkspaceHasOneEntryInMergedSplitAndUnoccupiedLayouts() {
-        let merged = DockGroup(items: [.projects, .files, .git])
-        let files = DockGroup(items: [.files])
+        let merged = DockGroup(items: [.files])
+        let files = DockGroup(items: [.git])
         let empty = DockGroup(items: [])
         for width in [200.0, 1600.0] {
             let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
@@ -1637,9 +1646,9 @@ final class DockWorkspaceTests: XCTestCase {
         let dock = DockWorkspaceModel(layout: layout)
         let id = UUID()
         dock.syncTabs([id], near: nil)
-        let left = try XCTUnwrap(dock.group(containing: .projects))
+        let left = try XCTUnwrap(dock.group(containing: .files))
         let work = try XCTUnwrap(dock.group(containing: .tab(id)))
-        let right = try XCTUnwrap(dock.group(containing: .files))
+        let right = try XCTUnwrap(dock.group(containing: .git))
         dock.select(.git)
         let before = dock.root
         let originalStructure = layout.root
@@ -1690,8 +1699,8 @@ final class DockWorkspaceTests: XCTestCase {
         let layout = DockWindowLayout()
         let first = DockWorkspaceModel(layout: layout)
         let second = DockWorkspaceModel(layout: layout)
-        let right = try XCTUnwrap(first.group(containing: .files))
-        let left = try XCTUnwrap(first.group(containing: .projects))
+        let right = try XCTUnwrap(first.group(containing: .git))
+        let left = try XCTUnwrap(first.group(containing: .files))
         first.toggleSide(.right)
         XCTAssertEqual(first.hiddenGroupIDs, [right.id])
         XCTAssertTrue(second.hiddenGroupIDs.isEmpty)
@@ -1714,7 +1723,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(first.place(.tab(id), in: right.id))
         XCTAssertEqual(first.hiddenGroupIDs, [left.id])
         XCTAssertTrue(first.root.sideGroups(.right).isEmpty)
-        first.select(.files)
+        first.select(.git)
         XCTAssertTrue(first.root.sideGroups(.right).isEmpty, "Selecting a tool cannot turn a mixed group into a side")
         first.syncTabs([], near: nil)
         XCTAssertEqual(first.root.sideGroups(.right), [right.id])
@@ -1722,7 +1731,7 @@ final class DockWorkspaceTests: XCTestCase {
         first.restore(first.snapshot(tabIDs: []), tabIDs: [])
         XCTAssertTrue(first.hiddenGroupIDs.isEmpty)
         first.toggleSide(.left)
-        first.removeTool(.projects)
+        first.removeTool(.files)
         XCTAssertTrue(first.hiddenGroupIDs.isEmpty)
         XCTAssertTrue(first.root.sideGroups(.left).isEmpty)
     }
@@ -1732,7 +1741,7 @@ final class DockWorkspaceTests: XCTestCase {
         let id = UUID()
         dock.syncTabs([id], near: nil)
         let work = try XCTUnwrap(dock.group(containing: .tab(id)))
-        let right = try XCTUnwrap(dock.group(containing: .files))
+        let right = try XCTUnwrap(dock.group(containing: .git))
         let bounds = CGRect(x: 100, y: 100, width: 1200, height: 800)
         let dragging = DockTabDragCoordinator()
         dragging.setRootFrame(bounds)
@@ -1742,8 +1751,8 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dragging.position?.destination, work.id)
         XCTAssertEqual(dragging.position?.edge, .right)
         dragging.cancel()
-        dragging.begin(.files, dock: dock)
-        dragging.update(.files, at: CGPoint(x: bounds.midX, y: bounds.midY), dock: dock)
+        dragging.begin(.git, dock: dock)
+        dragging.update(.git, at: CGPoint(x: bounds.midX, y: bounds.midY), dock: dock)
         XCTAssertNil(dragging.position, "A folded native tool must not be a drag source")
         dock.toggleSide(.right)
         dragging.begin(.tab(id), dock: dock)
@@ -1771,10 +1780,10 @@ final class DockWorkspaceTests: XCTestCase {
         let dock = DockWorkspaceModel(layout: .init())
         let groups = dock.root.groups
         XCTAssertEqual(groups.count, 3)
-        XCTAssertEqual(groups[0].items, [.projects])
+        XCTAssertEqual(groups[0].items, [.files])
         XCTAssertTrue(groups[1].items.isEmpty)
-        XCTAssertEqual(groups[2].items, [.files, .git])
-        XCTAssertEqual(groups[2].selected, .files)
+        XCTAssertEqual(groups[2].items, [.git])
+        XCTAssertEqual(groups[2].selected, .git)
 
         guard case .split(let outer) = dock.root,
               case .split(let inner) = outer.second else {
@@ -1794,9 +1803,9 @@ final class DockWorkspaceTests: XCTestCase {
         dock.syncTabs([a, b], near: nil)
         XCTAssertEqual(dock.root.group(id: center)?.items, [.tab(a), .tab(b)])
         XCTAssertTrue(dock.move(.git, into: center, edge: .bottom))
-        XCTAssertEqual(dock.root.groups.count, 4)
-        XCTAssertTrue(dock.move(.git, into: projects))
         XCTAssertEqual(dock.root.groups.count, 3)
+        XCTAssertTrue(dock.move(.git, into: projects))
+        XCTAssertEqual(dock.root.groups.count, 2)
 
         dock.syncTabs([a, b, c], near: b)
         XCTAssertTrue(dock.move(.tab(a), into: center, index: 2))
@@ -1811,13 +1820,13 @@ final class DockWorkspaceTests: XCTestCase {
         restored.layout.root = dock.layout.root
         restored.restore(saved, tabIDs: [a, b, c])
         XCTAssertEqual(restored.tabOrder, [c, b, a])
-        XCTAssertFalse(restored.move(.projects, into: UUID()))
+        XCTAssertFalse(restored.move(.files, into: UUID()))
     }
 
     func testNestedResizeKeepsContent() throws {
         let dock = DockWorkspaceModel(layout: .init())
         let first = try XCTUnwrap(dock.root.groups.first?.id)
-        XCTAssertTrue(dock.move(.files, into: first, edge: .top))
+        XCTAssertTrue(dock.move(.git, into: first, edge: .top))
         guard case .split(let outer) = dock.root,
               case .split(let inner) = outer.first else {
             return XCTFail("Expected nested split")

@@ -10,8 +10,8 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         let left = window.buttons["bailey.dock.sidebar.left"]
         let right = window.buttons["bailey.dock.sidebar.right"]
-        let projects = window.buttons["bailey.dock.projects"]
-        let strip = window.scrollViews.containing(.button, identifier: "bailey.dock.projects").firstMatch
+        let projects = window.buttons["bailey.dock.files"]
+        let strip = window.scrollViews.containing(.button, identifier: "bailey.dock.files").firstMatch
         XCTAssertTrue(left.waitForExistence(timeout: 10))
         XCTAssertTrue(right.exists && projects.exists && strip.exists)
         let windowedInset = left.frame.minX - window.frame.minX
@@ -145,7 +145,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let left = window.buttons["bailey.dock.sidebar.left"]
         let right = window.buttons["bailey.dock.sidebar.right"]
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(left.waitForExistence(timeout: 10))
         XCTAssertTrue(right.waitForExistence(timeout: 10))
         files.click()
@@ -174,7 +174,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(workspace.menuItems["Hide Left Panels"].exists)
         workspace.menuItems["Hide Right Panels"].click()
         expect("Right tools hidden, work expands, left unchanged") {
-            !files.exists && projects.exists && dividers.count == 1
+            !git.exists && files.exists && dividers.count == 1
                 && editor.frame.width > originalEditor.width + 20 && right.label == "Show Right Panels"
         }
         XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[0], accuracy: 2)
@@ -184,7 +184,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertFalse(workspace.menuItems["Hide Right Panels"].exists)
         workspace.menuItems["Hide Left Panels"].click()
         expect("Both sides hidden, one full-width work area") {
-            !projects.exists && !files.exists && dividers.count == 0
+            !git.exists && !files.exists && dividers.count == 0
                 && left.label == "Show Left Panels" && editor.frame.width > originalEditor.width + 50
         }
         XCTAssertEqual(left.frame.midX, leftX, accuracy: 3)
@@ -192,12 +192,12 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, source)
         XCTAssertTrue(tab.exists)
         right.click()
-        expect("Original right side and file row restored") {
-            files.exists && row.exists && dividers.count == 1 && right.label == "Hide Right Panels"
+        expect("Original right side restored") {
+            git.exists && !row.exists && dividers.count == 1 && right.label == "Hide Right Panels"
         }
         XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[1], accuracy: 2)
         left.click()
-        expect("Original left side restored") { projects.exists && dividers.count == 2 && left.label == "Hide Left Panels" }
+        expect("Original left side restored") { files.exists && row.exists && dividers.count == 2 && left.label == "Hide Left Panels" }
         let restored = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
         XCTAssertEqual(restored[0], originalDividers[0], accuracy: 2)
         XCTAssertEqual(restored[1], originalDividers[1], accuracy: 2)
@@ -220,15 +220,15 @@ final class WorkspaceDockUITests: XCTestCase {
             )).click()
         }
         clickVisibleTool("bailey.dock.git")
-        expect("Restored Git tab accepts a click") { !row.exists }
+        expect("Restored Git tab accepts a click") { row.exists && git.isSelected }
         clickVisibleTool("bailey.dock.files")
         expect("Restored Files tab accepts a click") { row.exists }
-        right.click()
-        expect("Active right panel hidden") { !files.exists && right.label == "Show Right Panels" }
+        left.click()
+        expect("Active left panel hidden") { !files.exists && left.label == "Show Left Panels" }
         app.typeKey("a", modifierFlags: .command)
         app.typeText(source + "// retained\n")
         expect("Keyboard focus handed to the work pane") { (editor.value as? String)?.contains("// retained") == true }
-        right.click()
+        left.click()
         expect("Same tools reopen without a duplicate tab") { files.exists && row.exists }
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 1)
     }
@@ -281,8 +281,8 @@ final class WorkspaceDockUITests: XCTestCase {
         expect("Customized left shortcut folds the existing side") { left.label == "Show Left Panels" && dividers.count == 1 }
         app.typeKey("j", modifierFlags: [.control, .command])
         expect("Customized left shortcut restores the existing side") { left.label == "Hide Left Panels" && dividers.count == 2 }
-        dragTool("bailey.dock.projects", to: CGVector(dx: 0.5, dy: 0.5))
-        expect("Merging Projects into work removes only the left toggle") { !left.exists && right.exists && dividers.count == 1 }
+        dragTool("bailey.dock.files", to: CGVector(dx: 0.5, dy: 0.5))
+        expect("Merging Files into work removes only the left toggle") { !left.exists && right.exists && dividers.count == 1 }
         workspace.click()
         XCTAssertFalse(workspace.menuItems["Hide Left Panels"].exists || workspace.menuItems["Show Left Panels"].exists)
         XCTAssertTrue(workspace.menuItems["Hide Right Panels"].exists)
@@ -290,8 +290,6 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("j", modifierFlags: [.control, .command])
         XCTAssertFalse(left.exists)
         XCTAssertEqual(dividers.count, 1)
-        dragTool("bailey.dock.files", to: CGVector(dx: 0.5, dy: 0.5))
-        expect("The independent Git side remains foldable") { right.exists && dividers.count == 1 }
         dragTool("bailey.dock.git", to: CGVector(dx: 0.5, dy: 0.5))
         expect("All tools are now ordinary tabs, no side buttons") {
             !left.exists && !right.exists && dividers.count == 0 && work.exists && files.exists
@@ -557,9 +555,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(files.waitForExistence(timeout: 10))
-        XCTAssertTrue(projects.waitForExistence(timeout: 10))
+        XCTAssertTrue(git.waitForExistence(timeout: 10))
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
             .allElementsBoundByIndex.map(\.frame.midX).sorted()
         XCTAssertEqual(dividers.count, 2)
@@ -602,7 +600,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let middle = try XCTUnwrap(try expectAction(in: 1, visible: true))
         XCTAssertEqual(middle.frame.midY, emptyControlY, accuracy: 0.5)
 
-        files.hover()
+        git.hover()
         let right = try XCTUnwrap(try expectAction(in: 2, visible: true))
         let rightFrame = right.frame
         _ = try expectAction(in: 0, visible: false)
@@ -617,7 +615,7 @@ final class WorkspaceDockUITests: XCTestCase {
         editor.click()
         _ = try expectAction(in: 2, visible: false)
 
-        app.typeKey("e", modifierFlags: [.command, .shift])
+        app.typeKey("g", modifierFlags: [.command, .shift])
         let focused = try XCTUnwrap(try expectAction(in: 2, visible: true))
         XCTAssertEqual(focused.frame, rightFrame, "Keyboard focus reveals the same native control in place")
         _ = try expectAction(in: 0, visible: false)
@@ -725,7 +723,7 @@ final class WorkspaceDockUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 10), .completed,
                            "Double-clicking blank Dock titlebar must invoke native window zoom")
-            XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists,
+            XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).exists,
                           "Zooming must preserve the original panel and its content")
         }
     }
@@ -772,12 +770,12 @@ final class WorkspaceDockUITests: XCTestCase {
         // Hover the pane before reading the stable Add Tab slot.
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
-        files.hover()
+        git.hover()
         let rightBoundary = try XCTUnwrap(try dividers().last).frame.midX
         let rightPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
             in: window, within: rightBoundary..<expanded.maxX
         ))
-        let rightTabEnd = max(files.frame.maxX, git.frame.maxX)
+        let rightTabEnd = git.frame.maxX
         let rightGap = rightPlus.frame.minX - rightTabEnd
         XCTAssertGreaterThan(rightGap, 0, "The right group must retain a hittable blank header")
         doubleClickBlank(at: rightTabEnd + rightGap / 2)
@@ -788,7 +786,7 @@ final class WorkspaceDockUITests: XCTestCase {
         doubleClickBlank(at: (restoredDividers[0].frame.midX + restoredDividers[1].frame.midX) / 2)
         expectResize(from: restored, label: "Middle")
         let expandedAgain = window.frame
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         projects.hover()
         let leftBoundary = try XCTUnwrap(try dividers().first).frame.midX
         let leftPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
@@ -1001,7 +999,7 @@ final class WorkspaceDockUITests: XCTestCase {
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         panel.click()
         XCTAssertTrue(panel.menuItems["File Manager"].waitForExistence(timeout: 5))
-        XCTAssertTrue(panel.menuItems["Projects Tab"].exists)
+        XCTAssertFalse(panel.menuItems["Projects Tab"].exists)
         XCTAssertTrue(panel.menuItems["Git Manager"].exists)
         let toolAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         toolAppearance.name = "Workspace - active File Manager"
@@ -1728,8 +1726,8 @@ final class WorkspaceDockUITests: XCTestCase {
         let file = try fixture.file("unchanged.swift", text: "original bytes\n")
         let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
         let window = app.windows.firstMatch
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let files = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         projects.click()
@@ -1742,13 +1740,13 @@ final class WorkspaceDockUITests: XCTestCase {
         source.click(forDuration: 0.12, thenDragTo: destination)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(projects.waitForNonExistence(timeout: 12),
-                      "The first Cmd-W after a cross-group drag must close its original Projects panel")
-        XCTAssertTrue(files.exists, "Drag release must not activate or close the Files target")
+                      "The first Cmd-W after a cross-group drag must close its original Files panel")
+        XCTAssertTrue(files.exists, "Drag release must not activate or close the Git target")
 
         files.click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(files.waitForNonExistence(timeout: 12),
-                      "A genuine Files click must route Cmd-W to the destination group")
+                      "A genuine Git click must route Cmd-W to the destination group")
         XCTAssertTrue(window.exists, "Closing two tool panes must not destroy the project window")
         XCTAssertEqual(try Data(contentsOf: file), Data("original bytes\n".utf8))
     }
@@ -2155,8 +2153,26 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(frames(), original)
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(a, in: window).exists,
+                      "The expanded inactive project remains in the unified explorer")
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(c, in: window).waitForExistence(timeout: 15))
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app).exists)
         open(c)
         let third = WorkspaceUITestSupport.fileTab(c, in: window)
+        let disclosures = window.buttons.matching(identifier: "bailey.project.disclosure")
+        XCTAssertEqual(disclosures.count, 2)
+        disclosures.element(boundBy: 0).click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(a, in: window).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(c, in: window).exists)
+        XCTAssertTrue(projectRow("bravo").isSelected, "Collapsing a background root must not switch projects")
+        disclosures.element(boundBy: 0).click()
+        let inactiveFile = WorkspaceUITestSupport.fileRow(a, in: window)
+        XCTAssertTrue(inactiveFile.waitForExistence(timeout: 10))
+        inactiveFile.doubleClick()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(projectRow("alpha").isSelected, "Opening a file activates its owning project")
+        XCTAssertFalse(third.exists)
         for _ in 0..<2 {
             projectRow("alpha").click()
             XCTAssertTrue(first.waitForExistence(timeout: 15))
@@ -2203,7 +2219,7 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(workspace.menuItems["标签页"].exists)
             let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
             XCTAssertFalse(commands["显示面板"].exists)
-            XCTAssertTrue(commands["项目标签页"].exists)
+            XCTAssertFalse(commands["项目标签页"].exists)
             XCTAssertTrue(commands["文件管理器"].exists)
             XCTAssertTrue(commands["Git 管理器"].exists)
             let projectMenu = commands["项目"]
@@ -2216,7 +2232,7 @@ final class WorkspaceDockUITests: XCTestCase {
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         }
         app.typeKey("1", modifierFlags: [.command, .option])
-        XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
+        XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).exists)
         workspace.click()
         let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
         commands["文件管理器"].click()
@@ -2551,7 +2567,7 @@ final class WorkspaceDockUITests: XCTestCase {
         func center(_ element: XCUIElement) -> XCUICoordinate {
             element.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
         }
-        let list = main.descendants(matching: .any).matching(identifier: "bailey.space.panel.list").firstMatch
+        let list = main.descendants(matching: .any).matching(identifier: "bailey.files.projects").firstMatch
         XCTAssertTrue(list.exists)
         let outside = main.coordinate(withNormalizedOffset: .zero).withOffset(
             CGVector(dx: list.frame.maxX - main.frame.minX + 15, dy: alpha.frame.midY - main.frame.minY)
@@ -2593,10 +2609,13 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(window.descendants(matching: .any)
             .matching(identifier: "bailey.project.row").count, 3)
 
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let projectContextMenu = app.menus.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         projects.click()
+        let expandedRoots = window.buttons.matching(identifier: "bailey.project.disclosure")
+            .matching(NSPredicate(format: "label == %@", "Collapse"))
+        while expandedRoots.count > 0 { expandedRoots.firstMatch.click() }
         row(0).click()
         XCTAssertTrue(row(0).isSelected)
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
@@ -2666,7 +2685,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("folder-first.txt", text: "project contents\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         projects.click()
 
@@ -2761,22 +2780,22 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(dividers.count, 2)
     }
 
-    func testClosingExplicitlyActivatedProjectsKeepsFilesWithoutDragging() throws {
+    func testClosingExplicitlyActivatedFilesKeepsGitWithoutDragging() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("unchanged.swift", text: "original bytes\n")
         let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let files = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         XCTAssertTrue(projects.isHittable,
-                      "The default narrow Projects group must expose a clickable header tab")
+                      "The default narrow Files group must expose a clickable header tab")
         projects.click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(app.windows.firstMatch.exists,
                       "Closing an active tool must not close the main app window")
         XCTAssertTrue(projects.waitForNonExistence(timeout: 12))
-        XCTAssertTrue(files.exists, "Closing Projects alone must preserve the Files panel")
+        XCTAssertTrue(files.exists, "Closing Files alone must preserve the Git panel")
         XCTAssertTrue(app.windows.firstMatch.exists)
     }
 
@@ -2795,7 +2814,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let csvTab = WorkspaceUITestSupport.fileTab(csv, in: window)
         let sourceTab = WorkspaceUITestSupport.fileTab(source, in: window)
         let files = window.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch
-        let projects = window.descendants(matching: .any).matching(identifier: "bailey.dock.projects").firstMatch
+        let projects = window.descendants(matching: .any).matching(identifier: "bailey.dock.git").firstMatch
         func open(_ url: URL) {
             let row = WorkspaceUITestSupport.fileRow(url, in: window)
             XCTAssertTrue(row.waitForExistence(timeout: 12))
@@ -2831,7 +2850,7 @@ final class WorkspaceDockUITests: XCTestCase {
         files.click()
         expect(files, inactive: [csvTab, projects], "Files is the only active group")
         projects.click()
-        expect(projects, inactive: [files, csvTab], "Projects is the only active group")
+        expect(projects, inactive: [files, csvTab], "Git is the only active group")
         sourceTab.click()
         expect(sourceTab, inactive: [files, projects], "Source uses the shared Dock appearance")
         csvTab.click()

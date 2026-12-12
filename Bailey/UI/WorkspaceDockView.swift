@@ -30,7 +30,7 @@ struct DockLayout {
 
     var emptyProjectPaneID: UUID? {
         (panes.first { $0.group.items.isEmpty }
-            ?? panes.first { !$0.group.items.contains(.projects) }
+            ?? panes.first { !$0.group.items.contains(.files) }
             ?? panes.first)?.id
     }
 
@@ -397,7 +397,7 @@ private struct DockTreeView: View {
                 }
                 if AppSettings.shared.spacesEnabled,
                    let pane = visiblePanes.first(where: {
-                       project == nil ? $0.group.items.contains(.projects) : $0.group.selected == .projects
+                       project == nil ? $0.group.items.contains(.files) : $0.group.selected == .files
                    }) {
                     SpaceSwitcher(manager: manager, availableWidth: max(0, pane.frame.width - 2 * SpaceSwitcher.sideInset))
                         .position(x: pane.frame.midX, y: pane.frame.maxY - SpaceSwitcher.bottomInset - SpaceSwitcher.height / 2)
@@ -488,10 +488,10 @@ private struct EmptyDockGroup: View {
                     Label(item.label(project: nil), systemImage: item.symbol)
                         .font(.system(size: 11.5 * metrics.scale))
                         .lineLimit(1)
-                        .foregroundStyle(item == .projects ? .primary : .secondary)
+                        .foregroundStyle(item == .files ? .primary : .secondary)
                         .padding(.horizontal, metrics.itemSpacing)
                         .frame(height: metrics.itemHeight)
-                        .background(item == .projects ? Color.secondary.opacity(0.14) : .clear,
+                        .background(item == .files ? Color.secondary.opacity(0.14) : .clear,
                                     in: RoundedRectangle(cornerRadius: 6 * metrics.scale))
                         .layoutPriority(1)
                 }
@@ -500,9 +500,9 @@ private struct EmptyDockGroup: View {
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
             .frame(height: metrics.headerHeight)
-            let hasProjectsPanel = group.items.contains(.projects)
+            let hasFilesPanel = group.items.contains(.files)
             ZStack {
-                if hasProjectsPanel { ProjectsPanelView(manager: manager) }
+                if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
                 else { Color.clear }
                 if showsAddProject {
                     WorkspaceEmptyState(
@@ -1211,14 +1211,11 @@ struct DockTabGroupView: View {
     private var content: some View {
         switch active {
         case .projects:
-            ProjectsPanelView(manager: manager)
-            .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil) { providers in
-                FinderWindowDrop.receive(providers, preferred: manager)
-            }
+            EmptyView()
         case .files:
-            ToolPanelView(manager: manager, git: git, panel: .files)
+            ProjectFilesPanel(manager: manager, git: git)
         case .git:
-            ToolPanelView(manager: manager, git: git, panel: .git)
+            ToolPanelView(manager: manager, git: git)
                 .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
                     manager: manager,
                     destination: (projectID: project.id, groupID: group.id)

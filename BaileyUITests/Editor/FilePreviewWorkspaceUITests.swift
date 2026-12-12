@@ -426,7 +426,7 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
         // Keep setup on the same native delivery path as the file fixtures.
         try await deliver([secondary])
         let secondaryProject = second.buttons.matching(identifier: "bailey.project.row")
-            .matching(NSPredicate(format: "label CONTAINS %@", secondary.path)).firstMatch
+            .matching(NSPredicate(format: "value == %@", secondary.path)).firstMatch
         XCTAssertTrue(secondaryProject.waitForExistence(timeout: 15))
         try await deliver([otherCSV, otherHTML])
         assertAllTabs(second, expected: [otherCSV, otherHTML], excluding: files)

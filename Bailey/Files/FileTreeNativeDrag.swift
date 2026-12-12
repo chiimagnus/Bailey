@@ -85,11 +85,11 @@ final class FileTreeNativeDragView: NSView, NSDraggingSource {
     override func mouseUp(with event: NSEvent) {
         guard mouseDownEvent != nil else { return }
         mouseDownEvent = nil
-        if isCurrent() { onClick?(event) }
+        onClick?(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let down = mouseDownEvent, isCurrent(), dragRecord == nil,
+        guard let down = mouseDownEvent, dragRecord == nil,
               hypot(down.locationInWindow.x - event.locationInWindow.x,
                     down.locationInWindow.y - event.locationInWindow.y) >= 4,
               let record = beginDrag?() else { return }

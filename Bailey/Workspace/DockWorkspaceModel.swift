@@ -5,6 +5,7 @@ import Observation
 /// One movable workspace tab. A project owns its live editor/terminal tabs;
 /// this model owns only where each tab is displayed.
 nonisolated enum DockItem: Codable, Hashable, Sendable {
+    // Decode-only marker for snapshots written before the explorer merger.
     case projects
     case files
     case git
@@ -291,16 +292,16 @@ extension DockSavedGroup {
 final class DockWindowLayout {
     var root = DockNode.split(DockSplit(
         axis: .horizontal, fraction: 0.24,
-        first: .group(DockGroup(items: [.projects])),
+        first: .group(DockGroup(items: [.files])),
         second: .split(DockSplit(
             axis: .horizontal, fraction: 0.52 / 0.76,
             first: .group(DockGroup(items: [])),
-            second: .group(DockGroup(items: [.files, .git]))
+            second: .group(DockGroup(items: [.git]))
         ))
     ))
 
     var availableTools: [DockItem] {
-        [DockItem.projects, .files, .git].filter { root.group(containing: $0) == nil }
+        [DockItem.files, .git].filter { root.group(containing: $0) == nil }
     }
 
     @discardableResult

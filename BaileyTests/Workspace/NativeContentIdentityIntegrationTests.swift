@@ -119,7 +119,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             let project = Project(customDirectory: "/fixture/middle click", layout: manager.dockLayout)
             manager.projects = [project]
             manager.selectedProjectID = project.id
-            project.dock.select(.projects)
+            let toolGroup = try XCTUnwrap(project.dock.group(containing: .git))
+            XCTAssertTrue(project.dock.move(.files, into: toolGroup.id, index: 0))
+            let empty = try XCTUnwrap(project.dock.root.groups.first { $0.items.isEmpty })
+            project.dock.activate(empty.id)
             project.dock.select(.files, activating: false)
             if multiple { project.dock.select(.git, activating: false, extending: .toggle) }
             let group = try XCTUnwrap(project.dock.group(containing: .git))
@@ -1077,7 +1080,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let project = try XCTUnwrap(manager.selectedProject)
         let pane = try XCTUnwrap(project.selectedTab)
         let sourceGroup = try XCTUnwrap(project.dock.group(containing: .tab(pane.id)))
-        let destinationGroup = try XCTUnwrap(project.dock.group(containing: .files))
+        let destinationGroup = try XCTUnwrap(project.dock.group(containing: .git))
         XCTAssertTrue(project.dock.move(.files, into: sourceGroup.id))
         XCTAssertTrue(project.dock.move(.tab(pane.id), into: destinationGroup.id))
         let tabGroup = try XCTUnwrap(project.dock.group(containing: .tab(pane.id)))
