@@ -250,19 +250,34 @@ final class DelimitedGridInteractionTests: XCTestCase {
         NSAnimationContext.current.duration = 1
         NSAnimationContext.current.allowsImplicitAnimation = true
         defer { NSAnimationContext.endGrouping() }
-        for x in [viewport.width * 4, viewport.width * 0.8, 0] {
+        let scale = window.backingScaleFactor
+        let totalWidth = table.documentColumnRect(columns - 1).maxX
+        for x in [viewport.width * 4, viewport.width * 0.8,
+                  viewport.width * 17 + 0.23, totalWidth - viewport.width,
+                  viewport.width * 0.8 + 0.13, 0] {
             let clip = grid.scrollView.contentView
             clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
             grid.scrollView.reflectScrolledClipView(clip)
             grid.layoutSubtreeIfNeeded()
             let current = table.visibleRect
+            XCTAssertEqual(clip.bounds.minX * scale, (clip.bounds.minX * scale).rounded(), accuracy: 0.0001)
+            XCTAssertEqual(clip.bounds.minX, x, accuracy: 0.5 / scale + 0.0001,
+                           "Native scrolling may only align to the nearest backing pixel")
             table.prepareContent(in: current.union(current.offsetBy(dx: current.width * 0.8, dy: 0)))
+            XCTAssertEqual(table.bounds.width, totalWidth, accuracy: 0.0001,
+                           "Virtual column remapping must preserve the entire document width")
             for column in table.documentColumns(in: table.preparedContentRect) {
                 let field = try XCTUnwrap(table.documentView(atColumn: column, row: 0, makeIfNecessary: false) as? NSTextField)
                 XCTAssertEqual(field.stringValue, "value\(column)", "Reused columns must not display stale-but-populated values")
-                XCTAssertEqual(field.superview?.convert(field.frame, to: table).minX ?? -1,
-                               table.documentCellFrame(atColumn: column, row: 0).minX, accuracy: 1)
+                let cell = table.documentCellFrame(atColumn: column, row: 0)
+                let frame = try XCTUnwrap(field.superview).convert(field.frame, to: table)
+                XCTAssertEqual(frame.minX, cell.minX, accuracy: 0.0001)
+                XCTAssertEqual(frame.width, cell.width, accuracy: 0.0001)
                 let native = try XCTUnwrap(table.nativeColumn(for: column))
+                let slot = try XCTUnwrap(table.tableColumns.firstIndex { $0 === native })
+                let header = try XCTUnwrap(table.headerView).headerRect(ofColumn: slot)
+                XCTAssertEqual(header.minX, cell.minX, accuracy: 0.0001)
+                XCTAssertEqual(header.width, cell.width, accuracy: 0.0001)
                 XCTAssertEqual(native.title, "C\(column)")
                 CATransaction.flush()
                 XCTAssertNil(field.layer?.animation(forKey: "position"), "A remapped identity must not fly in from its previous slot")
