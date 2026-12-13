@@ -818,6 +818,11 @@ private struct BaileyCommands: Commands {
                 .keyboardShortcut(menuShortcut(.commit))
                 .disabled(!actions.enabled(.commit))
 
+                Button(String(localized: "Refresh Git Status", table: "Sidebar")) {
+                    gitForMenu?.refresh()
+                }
+                .disabled(gitForMenu.map { !$0.canRefresh || $0.isBusy || $0.isResolvingInitialStatus } ?? true)
+
                 Divider()
 
                 Button(diffLayoutMenuTitle) {

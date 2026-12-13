@@ -624,16 +624,6 @@
         }
       }
     },
-    "Pop Latest Stash…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "弹出最新储藏…"
-          }
-        }
-      }
-    },
     "Restore Automatic Height" : {
       "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "恢复自动高度"}}}
     },
@@ -3521,16 +3511,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件已移动或删除。请重新打开新位置后再编辑。"
-          }
-        }
-      }
-    },
-    "Open Remote in Browser": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在浏览器中打开远端"
           }
         }
       }

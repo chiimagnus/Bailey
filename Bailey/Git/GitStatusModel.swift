@@ -1491,7 +1491,6 @@ final class GitStatusModel {
     }
 
     nonisolated enum HostedObject: Sendable {
-        case repository
         case commit(String)
         case branch(RecentCommit.Reference, oid: String)
     }
@@ -1560,7 +1559,7 @@ final class GitStatusModel {
     }
 
     private func resolvedHostedRemote(
-        _ remote: String, target: ActionTarget, expectedURL: String?,
+        _ remote: String, target: ActionTarget, expectedURL: String,
         hostProviders: [String: GitHostedRemoteURL.Provider]
     ) async -> GitHostedRemoteURL? {
         guard canBrowse(target), remotes.contains(remote) else { return nil }
@@ -1569,7 +1568,7 @@ final class GitStatusModel {
         )
         guard !Task.isCancelled, canBrowse(target), remotes.contains(remote) else { return nil }
         let raw = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard result.status == 0, expectedURL.map({ $0 == raw }) ?? true,
+        guard result.status == 0, expectedURL == raw,
               let link = GitHostedRemoteURL(remoteURL: raw, hostProviders: hostProviders)
         else {
             failImmediately(String(localized: "This Git remote has no supported web address.", table: "Git"))
@@ -1579,7 +1578,7 @@ final class GitStatusModel {
     }
 
     func resolveHostedObject(
-        _ object: HostedObject, on remote: String, expectedURL: String? = nil,
+        _ object: HostedObject, on remote: String, expectedURL: String,
         hostProviders: [String: GitHostedRemoteURL.Provider] = [:]
     ) async -> URL? {
         let target = actionTarget()
@@ -1587,7 +1586,6 @@ final class GitStatusModel {
                                                     expectedURL: expectedURL, hostProviders: hostProviders)
         else { return nil }
         switch object {
-        case .repository: return link.repositoryURL
         case .commit(let oid):
             guard knownRemotesByCommit[oid]?.contains(remote) == true else { return nil }
             return link.commitURL(oid)
@@ -1600,8 +1598,8 @@ final class GitStatusModel {
     }
 
     func openInBrowser(
-        remote: String, object: HostedObject = .repository, expectedURL: String? = nil,
-        hostProviders: [String: GitHostedRemoteURL.Provider] = [:]
+        remote: String, object: HostedObject, expectedURL: String,
+        hostProviders: [String: GitHostedRemoteURL.Provider]
     ) {
         Task {
             if let url = await resolveHostedObject(object, on: remote, expectedURL: expectedURL,
