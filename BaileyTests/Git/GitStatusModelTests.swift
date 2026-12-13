@@ -304,7 +304,8 @@ final class GitStatusModelTests: XCTestCase {
         }
         let commitPage = await model.resolveHostedObject(.commit(pushed), on: "origin", expectedURL: endpoint)
         XCTAssertEqual(commitPage?.absoluteString, "https://github.com/fork/fixture/commit/\(pushed)")
-        let wrongRemote = await model.resolveHostedObject(.branch(remote, oid: pushed), on: "upstream")
+        let wrongRemote = await model.resolveHostedObject(.branch(remote, oid: pushed), on: "upstream",
+                                                         expectedURL: "https://gitlab.com/team/base.git")
         XCTAssertNil(wrongRemote)
         let unpushed = GitStatusModel.RecentCommit.Reference(kind: .localBranch, name: "local-only")
         XCTAssertNil(model.hostedBranch(unpushed, oid: pushed))

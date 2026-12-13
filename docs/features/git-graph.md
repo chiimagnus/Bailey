@@ -97,11 +97,11 @@ Merge 的两个父分支及历史祖先均按实际提交关系判断，
 
 GitHub、GitLab、Bitbucket、Gitee、GitCode、Codeup、Azure DevOps、Gitea／Forgejo、Codeberg、SourceHut
 等常见远端按各自 URL 规则打开。不能生成可信提交详情 URL 的服务，
-不在提交右键提供错误的仓库主页回退；仓库主页始终由独立的 Git Manager 菜单打开。
+不在提交右键提供错误的仓库主页回退。
 从配置的 Git Remote 地址生成链接，移除认证信息和参数，不调用托管平台 API。
 SSH Remote 的网页地址一般使用 HTTPS；自部署实例的特殊域名可在 Git 设置中映射平台类型。
 
-「⋯ → Open Remote in Browser」打开仓库主页。右键提交打开远端包含的那条提交；
+右键提交打开远端包含的那条提交；
 右键分支徽标打开实际远端分支，本地分支使用 Git 配置的上游，
 无可信远端引用时不显示分支链接。标签菜单仍明确写「打开提交」，不假定本地标签已经推送。
 外链只打开选中的 Git 对象，不额外查找 PR 或 MR。

@@ -226,13 +226,18 @@ final class GitGraphUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         let more = app.descendants(matching: .any)
-            .matching(identifier: "bailey.git.more-actions").firstMatch
+            .matching(identifier: "bailey.git.branch-menu").firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 12))
         more.click()
         XCTAssertFalse(app.menuItems["Manage Remotes…"].exists,
                        "Repository configuration must not create a separate sheet in Git Graph")
-        XCTAssertTrue(app.menuItems["Open Remote in Browser"].exists,
-                      "The existing repository browser action remains available")
+        XCTAssertFalse(app.menuItems["Open Remote in Browser"].exists,
+                       "Remote browsing belongs to the Graph's object menus, not the top branch menu")
+        XCTAssertTrue(app.menuItems["Publish Branch"].exists)
+        XCTAssertFalse(app.menuItems["Sync Changes"].exists, "Publishing already performs the no-upstream sync")
+        XCTAssertFalse(app.menuItems["Reveal Repository in Finder"].exists,
+                       "The same project root already has its own Finder action")
+        XCTAssertFalse(app.menuItems["Pop Latest Stash…"].exists)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         XCTAssertEqual(try fixture.git(["remote", "get-url", "origin"]),

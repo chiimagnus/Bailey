@@ -3,6 +3,17 @@ import XCTest
 
 @MainActor
 final class GitChangesUITests: XCTestCase {
+    private func refreshGit(in app: XCUIApplication) {
+        let file = app.menuBars.menuBarItems["File"]
+        file.click()
+        let git = file.menuItems["Git"]
+        git.hover()
+        let refresh = git.menuItems["Refresh Git Status"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 8))
+        XCTAssertTrue(refresh.isEnabled)
+        refresh.click()
+    }
+
     func testChangesHeadersShowFileCountsThenLineStatisticsAndKeepThemWhenCollapsed() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -43,6 +54,15 @@ final class GitChangesUITests: XCTestCase {
         }
         check("staged", title: "STAGED CHANGES", files: 1, added: 2, removed: 1)
         check("unstaged", title: "CHANGES", files: 2, added: 3, removed: 0)
+        XCTAssertFalse(window.buttons["Filter Changed Files"].exists)
+        XCTAssertFalse(window.textFields["Filter changed files"].exists)
+        XCTAssertFalse(window.buttons["Refresh Git Status"].exists)
+        XCTAssertFalse(window.descendants(matching: .any)["bailey.git.more-actions"].firstMatch.exists)
+        let branch = window.descendants(matching: .any)["bailey.git.branch-menu"].firstMatch
+        XCTAssertTrue(branch.exists, window.debugDescription)
+        let pathLabels = window.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", fixture.root.path, fixture.root.path))
+        XCTAssertFalse(pathLabels.allElementsBoundByIndex.contains { $0.frame.intersects(branch.frame) },
+                       "The Git branch heading must not repeat the project path")
         window.buttons["CHANGES"].firstMatch.click()
         check("unstaged", title: "CHANGES", files: 2, added: 3, removed: 0)
         try Data("new-a\nnew-b\nkeep\nmore\nlast\n".utf8).write(to: file)
@@ -52,6 +72,64 @@ final class GitChangesUITests: XCTestCase {
         }, object: nil)], timeout: 15), .completed)
         check("staged", title: "STAGED CHANGES", files: 1, added: 2, removed: 1)
         check("unstaged", title: "CHANGES", files: 2, added: 4, removed: 0)
+    }
+
+    func testCleanBranchMenuOwnsRemoteActionsWithoutDuplicatingSyncCounts() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file("tracked.txt", text: "initial\n")
+        try fixture.initializeGit()
+        let remote = try WorkspaceUITestFixture(in: self)
+        try fixture.git(["init", "-q", "--bare", "-b", "main", remote.root.path])
+        try fixture.git(["remote", "add", "origin", remote.root.path])
+        try fixture.git(["push", "-q", "-u", "origin", "main"])
+        _ = try fixture.file("outgoing.txt", text: "one outgoing commit\n")
+        try fixture.git(["add", "--", "outgoing.txt"])
+        try fixture.git(["commit", "-qm", "Local outgoing commit"])
+        let expected = try fixture.git(["rev-parse", "HEAD"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let branch = window.descendants(matching: .any)["bailey.git.branch-menu"].firstMatch
+        let tracking = window.descendants(matching: .any)["bailey.git.tracking"].firstMatch
+        let ahead = window.descendants(matching: .any)["bailey.git.tracking.ahead"].firstMatch
+        let sync = window.buttons["Sync Changes"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 20))
+        XCTAssertTrue(tracking.waitForExistence(timeout: 20))
+        XCTAssertTrue(sync.waitForExistence(timeout: 20))
+        XCTAssertEqual(branch.frame.midY, tracking.frame.midY, accuracy: 3)
+        XCTAssertTrue([tracking.label, tracking.value as? String ?? ""].contains("origin/main"), tracking.debugDescription)
+        XCTAssertTrue(ahead.waitForExistence(timeout: 10))
+        XCTAssertEqual(branch.frame.midY, ahead.frame.midY, accuracy: 3)
+        XCTAssertFalse(Set([ahead.label, ahead.value as? String ?? ""]).isDisjoint(with: ["1 outgoing commit", "1 outgoing commits", "↑1"]), ahead.debugDescription)
+        XCTAssertFalse(window.buttons["Sync Changes 1↑"].exists)
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "Compact Git branch and upstream"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        branch.click()
+        for name in ["Fetch", "Pull (Fast-forward Only)", "Push", "Reset…", "Clean…"] {
+            let option = app.menuItems[name]
+            XCTAssertTrue(option.waitForExistence(timeout: 5), name)
+            XCTAssertTrue(option.isEnabled, name)
+        }
+        for name in ["Sync Changes", "Stash…", "Pop Latest Stash…", "Reveal Repository in Finder", "Publish Branch"] {
+            XCTAssertFalse(app.menuItems[name].exists, name)
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        sync.click()
+        let delivered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? fixture.git(["--git-dir", remote.root.path, "rev-parse", "refs/heads/main"])) == expected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [delivered], timeout: 25), .completed)
+        XCTAssertEqual(try fixture.git(["rev-parse", "refs/remotes/origin/main"]), expected)
+        XCTAssertTrue(sync.waitForNonExistence(timeout: 20), window.debugDescription)
+        XCTAssertTrue(ahead.waitForNonExistence(timeout: 10), window.debugDescription)
+        XCTAssertTrue(tracking.exists, window.debugDescription)
+        XCTAssertTrue([tracking.label, tracking.value as? String ?? ""].contains("origin/main"), tracking.debugDescription)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), expected)
+        XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
     }
 
     func testDeliberateScrollingTemporarilyExpandsEachGitRegionAndRestoresTheSplit() throws {
@@ -471,7 +549,7 @@ final class GitChangesUITests: XCTestCase {
         let added = try (0..<18).map { index in
             try fixture.file("incoming/\(index).txt", text: "untracked \(index)\n")
         }
-        window.buttons["Refresh Git Status"].click()
+        refreshGit(in: app)
         let header = window.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "CHANGES, 19 items")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 25), "The real status snapshot must report 19 files.")
@@ -532,21 +610,23 @@ final class GitChangesUITests: XCTestCase {
         )).firstMatch
         let window = app.windows.matching(identifier: projectWindow.identifier).firstMatch
         app.typeKey("g", modifierFlags: [.command, .shift])
-        XCTAssertTrue(window.buttons["Refresh Git Status"].waitForExistence(timeout: 15))
-        let firstRows = window.descendants(matching: .any)
+        XCTAssertTrue(window.descendants(matching: .any)["bailey.git.branch-menu"].firstMatch.waitForExistence(timeout: 15))
+        let viewport = window.scrollViews["bailey.git.changes.scroll"]
+        XCTAssertTrue(viewport.waitForExistence(timeout: 15))
+        let firstRows = viewport.descendants(matching: .any)
             .matching(identifier: "bailey.tree.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", nested/first.txt"))
-        let secondRow = WorkspaceUITestSupport.fileRow(second, in: window, relativeTo: fixture.root)
+        let secondRow = WorkspaceUITestSupport.fileRow(second, in: viewport, relativeTo: fixture.root)
         guard firstRows.element(boundBy: 1).waitForExistence(timeout: 25),
               secondRow.waitForExistence(timeout: 25) else {
             return XCTFail("The real Git snapshot must load before injecting failure:\n\(window.debugDescription)")
         }
         try Data("one-shot core timeout\n".utf8).write(to: failure)
-        window.buttons["Refresh Git Status"].click()
+        refreshGit(in: app)
         let warning = window.staticTexts["Git Status Unavailable"]
         XCTAssertTrue(warning.waitForExistence(timeout: 25), "A real core command timeout is the prerequisite")
         XCTAssertTrue(window.staticTexts["Git did not respond in time."].exists)
-        let changedFolder = window.descendants(matching: .any)
+        let changedFolder = viewport.descendants(matching: .any)
             .matching(identifier: "bailey.tree.folder")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "nested,")).element(boundBy: 1)
         XCTAssertTrue(changedFolder.exists)
@@ -587,21 +667,41 @@ final class GitChangesUITests: XCTestCase {
                            "Expected \(old) → \(new); actual native text: \(window.textViews.allElementsBoundByIndex.compactMap { $0.value as? String })")
         }
 
-        firstRows.element(boundBy: 0).click()
+        // Click the visible native row, including when XCTest cannot resolve
+        // a semantic hit point for a read-only SwiftUI change row.
+        func rowPoint(_ row: XCUIElement) throws -> XCUICoordinate {
+            if !viewport.frame.contains(row.frame) {
+                viewport.scroll(byDeltaX: 0, deltaY: row.frame.midY < viewport.frame.midY ? 8000 : -8000)
+            }
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                row.exists && viewport.frame.contains(row.frame)
+            }, object: nil)
+            guard XCTWaiter.wait(for: [visible], timeout: 8) == .completed else {
+                XCTFail("The requested change row must be reachable in Changes: " + window.debugDescription)
+                throw CocoaError(.fileReadUnknown)
+            }
+            let frame = row.frame
+            let origin = window.frame
+            return window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.minX - origin.minX + frame.width * 0.3,
+                         dy: frame.midY - origin.minY)
+            )
+        }
+        try rowPoint(firstRows.element(boundBy: 0)).click()
         expectSplit(old: "first HEAD\n", new: "first INDEX\n")
-        firstRows.element(boundBy: 1).click()
+        try rowPoint(firstRows.element(boundBy: 1)).click()
         expectSplit(old: "first INDEX\n", new: "first WORKTREE\n", worktree: true)
-        firstRows.element(boundBy: 1).click()
-        secondRow.rightClick()
+        try rowPoint(firstRows.element(boundBy: 1)).click()
+        try rowPoint(secondRow).rightClick()
         let stage = app.menuItems["Stage Changes"]
         XCTAssertTrue(stage.waitForExistence(timeout: 8))
         XCTAssertFalse(stage.isEnabled, "A readable snapshot must not authorize writes")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         expectSplit(old: "first INDEX\n", new: "first WORKTREE\n", worktree: true)
-        secondRow.click()
+        try rowPoint(secondRow).click()
         expectSplit(old: "second HEAD\n", new: "second WORKTREE\n", worktree: true)
-        secondRow.rightClick()
+        try rowPoint(secondRow).rightClick()
         let openHead = app.menuItems["Open HEAD File"]
         XCTAssertTrue(openHead.waitForExistence(timeout: 8))
         openHead.click()
@@ -609,7 +709,7 @@ final class GitChangesUITests: XCTestCase {
             window.textViews.allElementsBoundByIndex.contains { ($0.value as? String) == "second HEAD\n" }
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [historical], timeout: 15), .completed)
-        secondRow.rightClick()
+        try rowPoint(secondRow).rightClick()
         let openFile = app.menuItems["Open File"]
         XCTAssertTrue(openFile.waitForExistence(timeout: 8))
         XCTAssertTrue(openFile.isEnabled)
@@ -628,7 +728,7 @@ final class GitChangesUITests: XCTestCase {
         window.buttons["Retry"].click()
         let recovered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !warning.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [recovered], timeout: 20), .completed)
-        secondRow.rightClick()
+        try rowPoint(secondRow).rightClick()
         XCTAssertTrue(stage.waitForExistence(timeout: 8))
         XCTAssertTrue(stage.isEnabled)
         stage.click()
@@ -1981,7 +2081,7 @@ final class GitChangesUITests: XCTestCase {
         let rowA = WorkspaceUITestSupport.fileRow(firstFile, in: window, relativeTo: first.root)
         let rowB = WorkspaceUITestSupport.fileRow(secondFile, in: window, relativeTo: second.root)
         guard rowA.waitForExistence(timeout: 20) else { return XCTFail("Missing first Git change") }
-        let more = window.descendants(matching: .any).matching(identifier: "bailey.git.more-actions").firstMatch
+        let more = window.descendants(matching: .any).matching(identifier: "bailey.git.branch-menu").firstMatch
         guard more.waitForExistence(timeout: 10) else { return XCTFail("Missing Git transfer menu") }
         let fileMenu = app.menuBars.menuBarItems["File"]
         let stageAll = fileMenu.menuItems["Git"].menuItems["Stage All Changes"]

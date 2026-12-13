@@ -26,7 +26,6 @@ struct GitPanel: View {
 
     private enum OperationTrigger: Equatable {
         case branchMenu
-        case moreMenu
         case primaryAction
         case commitMenu
         case syncButton
@@ -198,7 +197,6 @@ struct GitPanel: View {
                         } else if let detailError = model.detailError {
                             statusWarning(detailError, isDetail: true)
                         }
-                        trackingBar
                         repositoryOperationBanner
                         commitBox
                         changeList
@@ -257,12 +255,13 @@ struct GitPanel: View {
     private var header: some View {
         HStack(spacing: 6) {
             if model.isRepo {
-                branchMenu.disabled(!model.canUseCurrentStatus)
+                branchMenu
+                trackingSummary
             } else {
                 Image(systemName: "arrow.triangle.branch")
                     .panelFont(size: 11, weight: .medium)
                     .foregroundStyle(themeAccent)
-                PanelHeader(title: String(localized: "Git Manager", table: "Sidebar"), subtitle: model.rootPath)
+                headerTitle(String(localized: "Git Manager", table: "Sidebar"))
             }
             // User operations surface progress in their initiating control.
             // Keep repository discovery here because it has no trigger button.
@@ -278,19 +277,16 @@ struct GitPanel: View {
                     .controlSize(.small)
                     .accessibilityLabel(String(localized: "Verifying remote files", table: "Sidebar"))
             }
-            if model.isRepo {
-                headerButton(
-                    "arrow.clockwise",
-                    help: String(localized: "Refresh Git Status", table: "Sidebar"),
-                    disabled: model.isBusy || model.isResolvingInitialStatus
-                ) {
-                    model.refresh()
-                }
-                moreMenu
-            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private func headerTitle(_ title: String) -> some View {
+        Text(title)
+            .panelFont(size: 12, weight: .semibold)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var branchMenu: some View {
@@ -307,14 +303,15 @@ struct GitPanel: View {
                             Text(branch)
                         }
                     }
-                    .disabled(branch == model.branch || model.isBusy)
+                    .disabled(branch == model.branch || model.isBusy || !model.canUseCurrentReferences)
                 }
                 Divider()
             }
             Button(String(localized: "Create New Branch…", table: "Sidebar")) {
                 presentCreateBranchDialog()
             }
-            .disabled(model.isBusy)
+            .disabled(model.isBusy || !model.canUseCurrentReferences)
+            repositoryMenuActions
         } label: {
             HStack(spacing: 6) {
                 ZStack {
@@ -326,154 +323,107 @@ struct GitPanel: View {
                         operationProgressView()
                     }
                 }
-                PanelHeader(
-                    title: model.branch ?? String(localized: "Detached HEAD", table: "Sidebar"),
-                    subtitle: model.rootPath
-                )
+                headerTitle(model.branch ?? String(localized: "Detached HEAD", table: "Sidebar"))
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .pointerStyle(model.canUseCurrentReferences ? .link : .default)
+        .pointerStyle(model.canUseCurrentStatus ? .link : .default)
         .tooltip(String(localized: "Switch or Create Branch", table: "Sidebar"))
-        .disabled(!model.canUseCurrentReferences)
+        .disabled(!model.canUseCurrentStatus)
+        .accessibilityIdentifier("bailey.git.branch-menu")
         .accessibilityLabel(
             String(localized: "Current branch, \(model.branch ?? String(localized: "detached HEAD", table: "Sidebar"))", table: "Sidebar")
         )
     }
 
-    private var moreMenu: some View {
-        Menu {
-            Button(String(localized: "Fetch", table: "Sidebar")) {
-                performOperation(.moreMenu, model.fetch)
+    @ViewBuilder
+    private var repositoryMenuActions: some View {
+        let canUseRefs = !model.isBusy && model.canUseCurrentReferences
+        if !model.remotes.isEmpty || model.hasUpstream {
+            Divider()
+            if !model.remotes.isEmpty {
+                Button(String(localized: "Fetch", table: "Sidebar")) {
+                    performOperation(.branchMenu, model.fetch)
+                }
+                .disabled(!canUseRefs)
             }
-                .disabled(model.isBusy || !model.canUseCurrentReferences || model.remotes.isEmpty)
-            Button(String(localized: "Pull (Fast-forward Only)", table: "Sidebar")) { performOperation(.moreMenu, model.pull) }
-                .disabled(model.isBusy || !model.canUseCurrentReferences || !model.hasUpstream)
             if model.hasUpstream {
-                Button(String(localized: "Push", table: "Sidebar")) { performOperation(.moreMenu, model.push) }
-                    .disabled(model.isBusy || !model.canUseCurrentReferences)
-            } else if model.remotes.count > 1 {
-                Menu(String(localized: "Publish Branch to", table: "Sidebar")) {
-                    ForEach(model.remotes, id: \.self) { remote in
-                        Button(remote) {
-                            performOperation(.moreMenu) { model.publish(to: remote) }
+                Button(String(localized: "Pull (Fast-forward Only)", table: "Sidebar")) {
+                    performOperation(.branchMenu, model.pull)
+                }
+                .disabled(!canUseRefs)
+                Button(String(localized: "Push", table: "Sidebar")) {
+                    performOperation(.branchMenu, model.push)
+                }
+                .disabled(!canUseRefs)
+                if !model.remotes.isEmpty, !showSyncButton {
+                    Button(String(localized: "Sync Changes", table: "Sidebar")) {
+                        performOperation(.branchMenu, model.syncChanges)
+                    }
+                    .disabled(!canUseRefs || model.branch == "detached HEAD")
+                }
+            } else if model.branch != "detached HEAD" {
+                if model.remotes.count > 1 {
+                    Menu(String(localized: "Publish Branch to", table: "Sidebar")) {
+                        ForEach(model.remotes, id: \.self) { remote in
+                            Button(remote) {
+                                performOperation(.branchMenu) { model.publish(to: remote) }
+                            }
                         }
                     }
+                    .disabled(!canUseRefs)
+                } else if !model.remotes.isEmpty {
+                    Button(String(localized: "Publish Branch", table: "Sidebar")) {
+                        performOperation(.branchMenu, model.push)
+                    }
+                    .disabled(!canUseRefs)
                 }
-                .disabled(model.isBusy || !model.canUseCurrentReferences || model.branch == "detached HEAD")
-            } else {
-                Button(String(localized: "Publish Branch", table: "Sidebar")) { performOperation(.moreMenu, model.push) }
-                    .disabled(model.isBusy || !model.canUseCurrentReferences
-                    || model.remotes.isEmpty || model.branch == "detached HEAD")
             }
-            Button(String(localized: "Sync Changes", table: "Sidebar")) { performOperation(.moreMenu, model.syncChanges) }
-                .disabled(
-                    model.isBusy || !model.canUseCurrentReferences || model.remotes.isEmpty
-                        || (!model.hasUpstream && model.remotes.count != 1)
-                        || model.branch == "detached HEAD"
-                )
+        }
+        // The project root already has a Finder action in Files.
+        if remoteName == nil, model.repoRoot != model.rootPath {
+            Divider()
+            Button(String(localized: "Reveal Repository in Finder", table: "Sidebar")) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.repoRoot)])
+            }
+        }
+        if model.totalChangeCount == 0 {
             Divider()
             ForEach(uncommittedMenuActions) { action in
                 Button(action.title, action: action.perform).disabled(action.disabled)
             }
-            if let latest = model.stashes.first {
-                Button(String(localized: "Pop Latest Stash…", table: "Git")) {
-                    presentStashDialog(latest, action: .pop)
-                }.disabled(model.isBusy || !model.canUseCurrentStashes)
-            }
-            if !model.remotes.isEmpty || remoteName == nil { Divider() }
-            if !model.remotes.isEmpty {
-                Menu(String(localized: "Open Remote in Browser", table: "Git")) {
-                    ForEach(model.remotes, id: \.self) { remote in
-                        let link = remoteURLs[remote].flatMap {
-                            GitHostedRemoteURL(remoteURL: $0,
-                                               hostProviders: settings.gitHostProviders)
-                        }
-                        Button(link.map { "\($0.provider.title) · \(remote)" } ?? remote) {
-                            model.openInBrowser(remote: remote, expectedURL: remoteURLs[remote],
-                                                hostProviders: settings.gitHostProviders)
-                        }
-                    }
-                }
-            }
-            // Finder can only show a path on this Mac.
-            if remoteName == nil {
-                Button(String(localized: "Reveal Repository in Finder", table: "Sidebar")) {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.repoRoot)])
-                }
-            }
-        } label: {
-            ZStack {
-                Image(systemName: "ellipsis")
-                    .panelFont(size: 10, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .opacity(operationIsLoading(.moreMenu) ? 0 : 1)
-                if operationIsLoading(.moreMenu) {
-                    operationProgressView()
-                }
-            }
-            .frame(width: 18, height: 18)
-            .contentShape(RoundedRectangle(cornerRadius: 4))
         }
-        .buttonStyle(.plain)
-        .pointerStyle(model.canUseCurrentStatus ? .link : .default)
-        .tooltip(String(localized: "More Actions…", table: "Sidebar"))
-        .disabled(!model.canUseCurrentStatus)
-        .accessibilityLabel(String(localized: "More Git Actions", table: "Sidebar"))
-        .accessibilityIdentifier("bailey.git.more-actions")
-    }
-
-    private func headerButton(
-        _ systemImage: String, help: String, disabled: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .panelFont(size: 10, weight: .medium)
-                .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
-                .contentShape(RoundedRectangle(cornerRadius: 4))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .pointerStyle(disabled ? .default : .link)
-        .opacity(disabled ? 0.4 : 1)
-        .tooltip(help)
-        .accessibilityLabel(help)
     }
 
     @ViewBuilder
-    private var trackingBar: some View {
-        if let branch = model.branch {
-            HStack(spacing: 5) {
-                Image(systemName: model.hasUpstream ? "arrow.triangle.2.circlepath" : "icloud.slash")
-                    .panelFont(size: 9, weight: .medium)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: model.upstream ?? (branch == "detached HEAD"
-                    ? String(localized: "Detached HEAD", table: "Sidebar")
-                    : String(localized: "Unpublished branch", table: "Sidebar")))
+    private var trackingSummary: some View {
+        if let upstream = model.upstream {
+            HStack(spacing: 4) {
+                Text(verbatim: upstream)
                     .panelFont(size: 9.5)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer(minLength: 0)
+                    .layoutPriority(-1)
+                    .accessibilityIdentifier("bailey.git.tracking")
                 if model.behind > 0 {
                     badge(
                         "↓\(model.behind)",
                         label: String(localized: "\(model.behind) incoming commits", table: "Sidebar")
                     )
+                    .fixedSize()
+                    .accessibilityIdentifier("bailey.git.tracking.behind")
                 }
                 if model.ahead > 0 {
                     badge(
                         "↑\(model.ahead)",
                         label: String(localized: "\(model.ahead) outgoing commits", table: "Sidebar")
                     )
+                    .fixedSize()
+                    .accessibilityIdentifier("bailey.git.tracking.ahead")
                 }
             }
-            .frame(height: 17)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
-            .accessibilityElement(children: .combine)
         }
     }
 
@@ -966,7 +916,7 @@ struct GitPanel: View {
                 actionTitle: String(localized: "Remove Worktree", table: "Git")
             ) {
                 guard isCurrent() else { return }
-                performOperation(.moreMenu) {
+                performOperation(.branchMenu) {
                     model.removeWorktree(location, target: target, isCurrentTarget: {
                         isCurrent() && !manager.application.isWorktreeInUse(
                             path: location.path, scope: target.scope
@@ -1551,7 +1501,7 @@ struct GitPanel: View {
             if showSyncButton {
                 actionButton(
                     icon: "arrow.triangle.2.circlepath",
-                    title: syncButtonTitle,
+                    title: String(localized: "Sync Changes", table: "Sidebar"),
                     enabled: !model.isBusy && model.canUseCurrentReferences,
                     isLoading: operationIsLoading(.syncButton),
                     help: String(localized: "Pull remote commits, then push local ones", table: "Sidebar"),
@@ -1646,13 +1596,6 @@ struct GitPanel: View {
 
     private var showSyncButton: Bool {
         model.totalChangeCount == 0 && (model.ahead > 0 || model.behind > 0)
-    }
-
-    private var syncButtonTitle: String {
-        var title = String(localized: "Sync Changes", table: "Sidebar")
-        if model.behind > 0 { title += " \(model.behind)↓" }
-        if model.ahead > 0 { title += " \(model.ahead)↑" }
-        return title
     }
 
     private var commitButtonTitle: String {
@@ -2665,14 +2608,18 @@ struct GitPanel: View {
     }
 
     private var uncommittedMenuActions: [PanelSectionHeader.MenuAction] {
-        [
-            .init(title: String(localized: "Stash…", table: "Git"),
-                  disabled: model.isBusy || !model.canUseCurrentStatus || model.totalChangeCount == 0) { presentUncommittedDialog(.stash) },
+        var actions: [PanelSectionHeader.MenuAction] = []
+        if model.totalChangeCount > 0 {
+            actions.append(.init(title: String(localized: "Stash…", table: "Git"),
+                                 disabled: model.isBusy || !model.canUseCurrentStatus) { presentUncommittedDialog(.stash) })
+        }
+        actions += [
             .init(title: String(localized: "Reset…", table: "Git"),
                   disabled: model.isBusy || !model.canUseCurrentStatus || !model.hasHead) { presentUncommittedDialog(.reset) },
             .init(title: String(localized: "Clean…", table: "Git"),
                   disabled: model.isBusy || !model.canUseCurrentStatus) { presentUncommittedDialog(.clean) },
         ]
+        return actions
     }
 
     func presentStashDialog(_ stash: GitStatusModel.Stash, action: GitStatusModel.StashAction) {
@@ -2693,7 +2640,7 @@ struct GitPanel: View {
         let dialog = GitStashDialog(action: action, stash: stash, target: target)
         presentGitForm(dialog.view) {
             guard isCurrent() else { return }
-            performOperation(.moreMenu) {
+            performOperation(.branchMenu) {
                 model.actOnStash(stash, action: action, reinstateIndex: dialog.reinstateIndex,
                     branchName: dialog.name, target: target,
                     expectedStashes: selectedStashes, prepare: {
@@ -2734,7 +2681,7 @@ struct GitPanel: View {
             let completion: @MainActor (Bool) -> Void = { _ in
                 manager.application.reloadAfterGitAction(repository: target.repository, scope: target.scope)
             }
-            performOperation(.moreMenu) {
+            performOperation(.branchMenu) {
                 switch action {
                 case .stash:
                     model.stash(message: dialog.message,

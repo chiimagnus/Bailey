@@ -18,8 +18,6 @@ final class RemotePaneHeaderView: NSView {
         static let lamp: CGFloat = 6
         static let gap: CGFloat = 5
         static let titleSize: CGFloat = 12
-        static let subtitleSize: CGFloat = 10
-        static let titleToSubtitle: CGFloat = 1
         /// Matches the top padding the panel headings below use, so the first
         /// line of the heading sits where a local session's first line does
         /// instead of riding up against the tab strip.
@@ -28,27 +26,10 @@ final class RemotePaneHeaderView: NSView {
 
     private let lamp = NSView(frame: .zero)
     private let label = NSTextField(labelWithString: "")
-    private let subtitle = NSTextField(labelWithString: "")
     private lazy var lampWidth = lamp.widthAnchor.constraint(equalToConstant: 0)
     private lazy var lampHeight = lamp.heightAnchor.constraint(equalToConstant: Metrics.lamp)
     private lazy var labelGap = label.leadingAnchor.constraint(equalTo: lamp.trailingAnchor, constant: Metrics.gap)
     private lazy var topInset = label.topAnchor.constraint(equalTo: topAnchor, constant: Metrics.topInset)
-    private lazy var subtitleGap = subtitle.topAnchor.constraint(equalTo: label.bottomAnchor, constant: Metrics.titleToSubtitle)
-    /// Hiding a view does not take it out of the layout, so the path's row is
-    /// collapsed explicitly; otherwise a heading with no path still reserves
-    /// one and the panel below it starts lower than it should.
-    private lazy var subtitleHeight = subtitle.heightAnchor.constraint(equalToConstant: 0)
-
-    /// The directory the remote session is in, shown under the destination the
-    /// way the panel headings show their path. Hidden while it is unknown,
-    /// which it is until the working-directory probe has answered once.
-    var workingDirectory: String? {
-        didSet {
-            guard workingDirectory != oldValue else { return }
-            applyWorkingDirectory()
-        }
-    }
-
     /// Matches the sidebar's font scaling, so this heading grows with the
     /// panel titles beneath it rather than staying a fixed size.
     var fontScale: CGFloat = 1 {
@@ -73,16 +54,8 @@ final class RemotePaneHeaderView: NSView {
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        subtitle.translatesAutoresizingMaskIntoConstraints = false
-        subtitle.textColor = .secondaryLabelColor
-        // Truncating the head keeps the leaf directory visible, which is the
-        // part that changes as the session moves around.
-        subtitle.lineBreakMode = .byTruncatingHead
-        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
         addSubview(lamp)
         addSubview(label)
-        addSubview(subtitle)
 
         NSLayoutConstraint.activate([
             lamp.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -95,17 +68,11 @@ final class RemotePaneHeaderView: NSView {
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
                                             constant: -label.alignmentRectInsets.right),
             topInset,
-
-            subtitle.leadingAnchor.constraint(equalTo: label.leadingAnchor),
-            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
-                                               constant: -subtitle.alignmentRectInsets.right),
-            subtitleGap,
-            subtitle.bottomAnchor.constraint(equalTo: bottomAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         applyFont()
         apply(state: .local)
-        applyWorkingDirectory()
     }
 
     @available(*, unavailable)
@@ -131,7 +98,6 @@ final class RemotePaneHeaderView: NSView {
         lamp.isHidden = !showsLamp
         lamp.layer?.backgroundColor = NSColor.systemGreen.cgColor
         lampWidth.constant = showsLamp ? Metrics.lamp * fontScale : 0
-        applyWorkingDirectory()
     }
 
     // MARK: - Wording
@@ -178,28 +144,15 @@ final class RemotePaneHeaderView: NSView {
         return false
     }
 
-    /// Only meaningful next to a destination, so it goes away with the states
-    /// that have no directory to speak of.
-    private func applyWorkingDirectory() {
-        let path = workingDirectory ?? ""
-        subtitle.stringValue = path
-        let hidden = path.isEmpty || !Self.isProminent(state)
-        subtitle.isHidden = hidden
-        subtitleHeight.isActive = hidden
-        subtitleGap.constant = hidden ? 0 : Metrics.titleToSubtitle * fontScale
-    }
-
     private func applyFont() {
         label.font = .systemFont(
             ofSize: Metrics.titleSize * fontScale, weight: .semibold
         )
-        subtitle.font = .systemFont(ofSize: Metrics.subtitleSize * fontScale)
         let diameter = Metrics.lamp * fontScale
         lampWidth.constant = Self.isProminent(state) ? diameter : 0
         lampHeight.constant = diameter
         lamp.layer?.cornerRadius = diameter / 2
         labelGap.constant = Metrics.gap * fontScale
         topInset.constant = Metrics.topInset * fontScale
-        subtitleGap.constant = subtitle.isHidden ? 0 : Metrics.titleToSubtitle * fontScale
     }
 }

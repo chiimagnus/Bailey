@@ -568,7 +568,7 @@ final class GitGraphGeometryUITests: XCTestCase {
         XCTAssertFalse(remoteRow.exists, "An upstream push is not already present in the local DAG")
         XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "refs/remotes/origin/main"]), base)
 
-        let more = app.descendants(matching: .any).matching(identifier: "bailey.git.more-actions").firstMatch
+        let more = app.descendants(matching: .any).matching(identifier: "bailey.git.branch-menu").firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 12))
         more.click()
         let fetch = app.menuItems["Fetch"]

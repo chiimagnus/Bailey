@@ -1209,26 +1209,6 @@
         }
       }
     },
-    "More Actions…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更多操作…"
-          }
-        }
-      }
-    },
-    "More Git Actions" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更多 Git 操作"
-          }
-        }
-      }
-    },
     "Move to Trash" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1615,16 +1595,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要撤销此次重命名吗？%@ 将移到废纸篓，并恢复 %@。"
-          }
-        }
-      }
-    },
-    "Unpublished branch" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未发布的分支"
           }
         }
       }

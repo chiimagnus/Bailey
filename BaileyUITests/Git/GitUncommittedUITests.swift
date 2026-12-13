@@ -212,9 +212,10 @@ final class GitUncommittedUITests: XCTestCase {
     }
 
     private func presentDialog(named titles: [String], app: XCUIApplication) throws -> XCUIElement {
-        let more = app.menuButtons.matching(identifier: "bailey.git.more-actions").firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 15), "Git Manager's More menu is required")
-        more.click()
+        let window = app.windows.firstMatch
+        let changes = window.buttons.matching(NSPredicate(format: "label IN %@", ["CHANGES", "更改", "STAGED CHANGES", "已暂存的更改", "MERGE CHANGES", "合并更改"])).firstMatch
+        XCTAssertTrue(changes.waitForExistence(timeout: 15), "A real Changes section is required")
+        changes.rightClick()
         let option = app.menuItems.matching(NSPredicate(format: "title IN %@", titles)).firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 8))
         option.click()
