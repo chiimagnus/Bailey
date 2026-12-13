@@ -113,28 +113,8 @@ nonisolated enum ImageAnnotationSidecar {
                     throw WorkspaceError.changedExternally
                 }
                 try await backend.write(path: target, data: data, ifUnchanged: previous)
-            } else if let local = backend as? LocalWorkspaceBackend {
-                try await local.writeNewFile(path: target, data: data)
-            } else if let remote = backend as? SSHWorkspaceBackend {
-                try await remote.writeNewFile(path: target, data: data)
             } else {
-                // The backend's exclusive copy is the publication boundary.
-                // A random private sibling owns the only temporary bytes.
-                let parent = (target as NSString).deletingLastPathComponent
-                let stage = (parent as NSString).appendingPathComponent(".bailey-annotations-" + UUID().uuidString)
-                try await backend.createDirectory(path: stage)
-                do {
-                    let item = (stage as NSString).appendingPathComponent("item")
-                    try await backend.write(path: item, data: data)
-                    try await verifySource(image, backend: backend, version: version)
-                    try Task.checkCancellation()
-                    try await backend.copy(from: item, to: target)
-                } catch {
-                    // Cleanup uses the same machine; it must never delete the destination.
-                    _ = await Task.detached { try? await backend.delete(paths: [stage]) }.value
-                    throw error
-                }
-                _ = await Task.detached { try? await backend.delete(paths: [stage]) }.value
+                try await backend.writeNewFile(path: target, data: data)
             }
             // A different source must not make this revision look saved.
             try await verifySource(image, backend: backend, version: version)

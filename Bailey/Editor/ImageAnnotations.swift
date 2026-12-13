@@ -99,17 +99,12 @@ nonisolated enum ImageAnnotationColor: RawRepresentable, Codable, CaseIterable, 
     }
 }
 
-nonisolated enum ImageAnnotationTextStyle: String, Codable, Sendable {
+nonisolated enum ImageAnnotationTextStyle: String, Codable, CaseIterable, Sendable {
     case standard, rounded, outline, mono, box, monoBox, roundedBox
-    // 已有旁车的值只保留读回与原样渲染，不再作为新样式入口。
-    case plain, bold, monospaced, outlined, darkLabel, lightLabel, colorLabel
-
-    static let choices: [Self] = [.standard, .rounded, .outline, .mono, .box, .monoBox, .roundedBox]
-
     func inset(for fontSize: CGFloat) -> CGSize {
         switch self {
         case .outline: CGSize(width: ceil(fontSize * 0.06), height: ceil(fontSize * 0.06))
-        case .box, .monoBox, .darkLabel, .lightLabel, .colorLabel: CGSize(width: 5, height: 5)
+        case .box, .monoBox: CGSize(width: 5, height: 5)
         case .roundedBox: CGSize(width: fontSize / 2, height: fontSize / 5)
         default: .zero
         }
@@ -118,10 +113,6 @@ nonisolated enum ImageAnnotationTextStyle: String, Codable, Sendable {
 
 nonisolated enum ImageAnnotationArrowDirection: String, Codable, CaseIterable, Sendable {
     case start, end, both
-}
-
-nonisolated enum ImageAnnotationArrowStyle: String, Codable, CaseIterable, Sendable {
-    case standard, fancy, curved, double
 }
 
 nonisolated enum ImageAnnotationSpotlightShape: String, Codable, CaseIterable, Sendable {
@@ -198,11 +189,11 @@ nonisolated struct ImageAnnotationCounterSettings: Codable, Equatable, Sendable 
 nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Sendable {
     enum Kind: String, Codable, Sendable {
         case pen, arrow, rectangle, ellipse, text, number, blur, pixelate
-        case line, filledRectangle, highlight, spotlight, blackout, openArrow, doubleArrow, curvedArrow, freehandHighlighter
+        case line, filledRectangle, highlight, spotlight, blackout, freehandHighlighter
 
         var isFreehand: Bool { self == .pen || self == .freehandHighlighter }
         var strokeWidthScale: CGFloat { self == .freehandHighlighter ? 2 : 1 }
-        var isArrow: Bool { self == .arrow || self == .openArrow || self == .doubleArrow || self == .curvedArrow }
+        var isArrow: Bool { self == .arrow }
         var hasEndpoints: Bool { self == .line || isArrow }
 
         var filtersPixels: Bool { self == .blur || self == .pixelate }
@@ -220,6 +211,7 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     }
 
     static let maximumStrokePoints = 2_048
+    static let redactionStrengthRange: ClosedRange<CGFloat> = 3...30
 
     private(set) var id: UUID
     var kind: Kind
@@ -230,14 +222,13 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     var text: String
     private(set) var via: [CGPoint]
     var textStyle: ImageAnnotationTextStyle?
-    var arrowStyle: ImageAnnotationArrowStyle?
     var arrowDirection: ImageAnnotationArrowDirection?
     var curveOffset: CGPoint?
     var spotlightShape: ImageAnnotationSpotlightShape?
 
     init(id: UUID = UUID(), kind: Kind, start: CGPoint, end: CGPoint,
          color: ImageAnnotationColor, strokeWidth: CGFloat, text: String = "", via: [CGPoint] = [],
-         textStyle: ImageAnnotationTextStyle? = nil, arrowStyle: ImageAnnotationArrowStyle? = nil,
+         textStyle: ImageAnnotationTextStyle? = nil,
          arrowDirection: ImageAnnotationArrowDirection? = nil, curveOffset: CGPoint? = nil, spotlightShape: ImageAnnotationSpotlightShape? = nil) {
         self.id = id
         self.kind = kind
@@ -247,20 +238,19 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
         self.strokeWidth = strokeWidth
         self.text = text
         self.via = via
-        self.textStyle = textStyle
-        self.arrowStyle = arrowStyle
-        self.arrowDirection = arrowDirection
+        self.textStyle = kind == .text ? textStyle ?? .standard : textStyle
+        self.arrowDirection = kind == .arrow ? arrowDirection ?? .end : arrowDirection
         self.curveOffset = curveOffset
-        self.spotlightShape = spotlightShape
+        self.spotlightShape = kind == .spotlight ? spotlightShape ?? .rectangle : spotlightShape
     }
 
     var spotlightPath: CGPath? {
-        kind == .spotlight ? (spotlightShape ?? .rectangle).path(in: bounds) : nil
+        kind == .spotlight ? spotlightShape?.path(in: bounds) : nil
     }
 
     var strokePointCount: Int { kind.isFreehand ? 2 + via.count : 0 }
     var fontSize: CGFloat { max(8, strokeWidth * 5) }
-    // Preserve the rendered strength of existing masks without a second saved value.
+    // Filter strength and stroke width share the layer’s single stored value.
     var redactionStrength: CGFloat { strokeWidth * kind.redactionStrengthScale }
 
     var highlighterInkPath: CGPath? {
@@ -302,7 +292,7 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     var hitBounds: CGRect {
         if let nativeArrowPath { return nativeArrowPath.boundingBoxOfPath }
         let padding = switch kind {
-        case .arrow, .openArrow, .doubleArrow, .curvedArrow: strokeWidth * 2
+        case .arrow: strokeWidth * 2
         case .line, .pen, .freehandHighlighter: strokeWidth * kind.strokeWidthScale / 2
         default: CGFloat.zero
         }
@@ -312,9 +302,10 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     func hit(_ point: CGPoint, tolerance: CGFloat) -> Bool {
         if kind == .spotlight {
             let rect = bounds.insetBy(dx: -max(0, tolerance), dy: -max(0, tolerance))
-            return rect.contains(point) && (spotlightShape ?? .rectangle).path(in: rect).contains(point)
+            return rect.contains(point) && spotlightShape?.path(in: rect).contains(point) == true
         }
-        if let nativeArrowPath {
+        if kind == .arrow {
+            guard let nativeArrowPath else { return false }
             return nativeArrowPath.contains(point) || (tolerance > 0 && nativeArrowPath.copy(
                 strokingWithWidth: tolerance * 2, lineCap: .round, lineJoin: .round, miterLimit: 2).contains(point))
         }
@@ -327,18 +318,6 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
                 strokingWithWidth: padding * 2, lineCap: .round, lineJoin: .round, miterLimit: 2).contains(point))
         }
         let tolerance = max(0, tolerance) + strokeWidth / 2
-        if kind == .curvedArrow {
-            let control = curveControl, tip = legacyCurveShaftEnd
-            var previous = start
-            for step in 1...20 {
-                let t = CGFloat(step) / 20, u = 1 - t
-                let next = CGPoint(x: u * u * start.x + 2 * u * t * control.x + t * t * tip.x,
-                                   y: u * u * start.y + 2 * u * t * control.y + t * t * tip.y)
-                if Self.hitsSegment(point, from: previous, to: next, tolerance: tolerance) { return true }
-                previous = next
-            }
-            return false
-        }
         if kind == .pen || kind.hasEndpoints {
             var previous = start
             for next in via {
@@ -349,7 +328,7 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
         }
         let rect = bounds.insetBy(dx: -tolerance, dy: -tolerance)
         guard rect.contains(point) else { return false }
-        if kind == .ellipse || kind == .number {
+        if kind == .ellipse {
             let x = (point.x - rect.midX) / (rect.width / 2)
             let y = (point.y - rect.midY) / (rect.height / 2)
             return x * x + y * y <= 1
@@ -363,24 +342,8 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
 
     var arrowCurvePoint: CGPoint {
         let midpoint = arrowChordMidpoint
-        if kind == .curvedArrow {
-            let control = curveControl, tip = legacyCurveShaftEnd
-            return CGPoint(x: (start.x + tip.x) / 4 + control.x / 2,
-                           y: (start.y + tip.y) / 4 + control.y / 2)
-        }
         return CGPoint(x: midpoint.x + (curveOffset?.x ?? 0),
                        y: midpoint.y + (curveOffset?.y ?? 0))
-    }
-
-    var effectiveArrowDirection: ImageAnnotationArrowDirection {
-        arrowDirection ?? (kind == .doubleArrow || arrowStyle == .double ? .both : .end)
-    }
-
-    mutating func updateArrow(direction: ImageAnnotationArrowDirection, midpoint: CGPoint) {
-        kind = .arrow
-        arrowStyle = nil
-        arrowDirection = direction
-        updateArrowCurvePoint(midpoint)
     }
 
     mutating func updateArrowCurvePoint(_ point: CGPoint) {
@@ -390,7 +353,7 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     }
 
     var placementBounds: CGRect {
-        guard arrowDirection != nil else { return bounds }
+        guard kind == .arrow else { return bounds }
         let bend = arrowCurvePoint
         let x = min(start.x, end.x, bend.x), y = min(start.y, end.y, bend.y)
         return CGRect(x: x, y: y, width: max(start.x, end.x, bend.x) - x,
@@ -398,68 +361,8 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     }
 
     var nativeArrowPath: CGPath? {
-        guard kind == .arrow else { return nil }
-        if let arrowDirection { return unifiedArrowPath(arrowDirection) }
-        guard let arrowStyle else { return nil }
-        let dx = end.x - start.x, dy = end.y - start.y, length = hypot(dx, dy)
-        guard length >= 1 else { return nil }
-        let ux = dx / length, uy = dy / length
-        if arrowStyle == .standard || arrowStyle == .fancy {
-            let fancy = arrowStyle == .fancy
-            let head = min(length * 0.45, max(8, strokeWidth * (fancy ? 6 : 4.5)))
-            let half = head / 2
-            let neck = min(half * 0.4, strokeWidth * (fancy ? 1 : 0.7))
-            let x = length - head * (fancy ? 0.7 : 1)
-            let tail = fancy ? 0 : min(neck * 0.4, strokeWidth * 0.2)
-            let local = [CGPoint(x: 0, y: -tail), CGPoint(x: x, y: -neck),
-                CGPoint(x: length - head, y: -half), CGPoint(x: length, y: 0),
-                CGPoint(x: length - head, y: half), CGPoint(x: x, y: neck), CGPoint(x: 0, y: tail)]
-            let points = local.map { CGPoint(x: start.x + ux * $0.x - uy * $0.y,
-                                              y: start.y + uy * $0.x + ux * $0.y) }
-            let path = CGMutablePath()
-            if fancy {
-                path.addLines(between: points)
-            } else {
-                for index in points.indices {
-                    let point = points[index], previous = points[(index + points.count - 1) % points.count]
-                    let next = points[(index + 1) % points.count]
-                    let before = hypot(previous.x - point.x, previous.y - point.y)
-                    let after = hypot(next.x - point.x, next.y - point.y)
-                    let radius = min(strokeWidth * 0.2, before / 2, after / 2)
-                    let entry = CGPoint(x: point.x + (previous.x - point.x) * radius / before,
-                                        y: point.y + (previous.y - point.y) * radius / before)
-                    let exit = CGPoint(x: point.x + (next.x - point.x) * radius / after,
-                                       y: point.y + (next.y - point.y) * radius / after)
-                    if index == 0 { path.move(to: entry) }
-                    else { path.addLine(to: entry) }
-                    path.addQuadCurve(to: exit, control: point)
-                }
-            }
-            path.closeSubpath()
-            return path
-        }
-        let control = CGPoint(x: arrowCurvePoint.x * 2 - (start.x + end.x) / 2,
-                              y: arrowCurvePoint.y * 2 - (start.y + end.y) / 2)
-        let center = CGMutablePath()
-        center.move(to: start)
-        if arrowStyle == .curved { center.addQuadCurve(to: end, control: control) }
-        else { center.addLine(to: end) }
-        let path = CGMutablePath()
-        path.addPath(center.copy(strokingWithWidth: strokeWidth, lineCap: .round, lineJoin: .round, miterLimit: 2))
-        func head(at tip: CGPoint, from previous: CGPoint) {
-            let dx = tip.x - previous.x, dy = tip.y - previous.y, distance = hypot(dx, dy)
-            guard distance > 0 else { return }
-            let head = min(length * 0.4, max(6, strokeWidth * 1.5))
-            let x = dx / distance, y = dy / distance
-            let line = CGMutablePath()
-            line.move(to: CGPoint(x: tip.x - x * head - y * head, y: tip.y - y * head + x * head))
-            line.addLine(to: tip)
-            line.addLine(to: CGPoint(x: tip.x - x * head + y * head, y: tip.y - y * head - x * head))
-            path.addPath(line.copy(strokingWithWidth: strokeWidth, lineCap: .round, lineJoin: .round, miterLimit: 2))
-        }
-        head(at: end, from: arrowStyle == .curved ? control : start)
-        if arrowStyle == .double { head(at: start, from: end) }
-        return path
+        guard kind == .arrow, let arrowDirection else { return nil }
+        return unifiedArrowPath(arrowDirection)
     }
 
     private func unifiedArrowPath(_ direction: ImageAnnotationArrowDirection) -> CGPath? {
@@ -527,33 +430,6 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
         return shaft.union(heads, using: .winding)
     }
 
-    struct LegacyArrowHead {
-        let base: CGPoint
-        let left: CGPoint
-        let right: CGPoint
-
-        init?(at tip: CGPoint, from previous: CGPoint, width: CGFloat) {
-            let dx = tip.x - previous.x, dy = tip.y - previous.y
-            let length = hypot(dx, dy)
-            guard length > 0 else { return nil }
-            let head = min(length * 0.45, max(8, width * 4))
-            base = CGPoint(x: tip.x - dx / length * head, y: tip.y - dy / length * head)
-            let half = head * 0.42
-            left = CGPoint(x: base.x - dy / length * half, y: base.y + dx / length * half)
-            right = CGPoint(x: base.x + dy / length * half, y: base.y - dx / length * half)
-        }
-    }
-
-    private var legacyCurveShaftEnd: CGPoint {
-        LegacyArrowHead(at: end, from: curveControl, width: strokeWidth)?.base ?? end
-    }
-
-    var curveControl: CGPoint {
-        let dx = end.x - start.x, dy = end.y - start.y
-        return CGPoint(x: (start.x + end.x) / 2 - dy * 0.35,
-                       y: (start.y + end.y) / 2 + dx * 0.35)
-    }
-
     private static func hitsSegment(_ point: CGPoint, from start: CGPoint, to end: CGPoint,
                                     tolerance: CGFloat) -> Bool {
         let dx = end.x - start.x, dy = end.y - start.y
@@ -599,7 +475,6 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
     static let maximumTextUnits = 4_096
     static let maximumStrokePoints = 65_536
     static let spotlightOpacityRange: ClosedRange<CGFloat> = 0.05...0.9
-    static let legacySpotlightOpacity: CGFloat = 0.48
 
     var layers: [ImageAnnotationLayer] = []
     var crop: CGRect?
@@ -611,14 +486,9 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
     var strokePointCount: Int { layers.reduce(0) { $0 + $1.strokePointCount } }
 
     mutating func recountCounters() {
-        guard counterSettings != nil else { return }
         var ordinal = 0
         for index in layers.indices where layers[index].kind == .number {
             ordinal += 1
-            let bounds = layers[index].bounds
-            let center = CGPoint(x: bounds.midX, y: bounds.midY)
-            layers[index].start = center
-            layers[index].end = center
             layers[index].text = String(ordinal)
         }
     }
@@ -637,8 +507,10 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
         }
         var counterOrdinal = 0
         for layer in layers {
-            guard valid(layer.start), valid(layer.end), layer.strokeWidth.isFinite,
-                  layer.strokeWidth > 0, layer.strokeWidth <= 128,
+            let validWidth = layer.kind.isRedaction
+                ? ImageAnnotationLayer.redactionStrengthRange.contains(layer.redactionStrength)
+                : layer.strokeWidth > 0 && layer.strokeWidth <= 128
+            guard valid(layer.start), valid(layer.end), validWidth,
                   layer.text.utf16.count <= Self.maximumTextUnits,
                   !layer.text.utf16.contains(0) else { throw CocoaError(.fileReadCorruptFile) }
             guard layer.kind.isFreehand || layer.via.isEmpty,
@@ -650,9 +522,9 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
                 guard layer.start != layer.end || layer.via.contains(where: { $0 != layer.start }) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-            case .number where counterSettings != nil:
+            case .number:
                 counterOrdinal += 1
-                guard layer.start == layer.end, layer.text == String(counterOrdinal) else {
+                guard counterSettings != nil, layer.start == layer.end, layer.text == String(counterOrdinal) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
             case _ where layer.kind.hasEndpoints:
@@ -666,26 +538,21 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
             } else if !layer.text.isEmpty {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            guard layer.textStyle == nil || layer.kind == .text,
-                  layer.arrowStyle == nil || layer.kind == .arrow,
-                  layer.arrowDirection == nil || (layer.kind == .arrow && layer.arrowStyle == nil),
-                  layer.spotlightShape == nil || layer.kind == .spotlight else {
+            guard (layer.textStyle != nil) == (layer.kind == .text),
+                  (layer.arrowDirection != nil) == (layer.kind == .arrow),
+                  (layer.spotlightShape != nil) == (layer.kind == .spotlight),
+                  layer.kind != .spotlight || spotlightOpacity != nil else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            if layer.arrowStyle != nil || layer.arrowDirection != nil {
+            if layer.kind == .arrow {
                 guard hypot(layer.end.x - layer.start.x, layer.end.y - layer.start.y) >= 1 else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
             }
             if let offset = layer.curveOffset {
-                guard layer.arrowStyle == .curved || layer.arrowDirection != nil,
+                guard layer.kind == .arrow,
                       offset.x.isFinite, offset.y.isFinite,
                       abs(offset.x) <= size.width, abs(offset.y) <= size.height else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-            }
-            if layer.kind == .number {
-                guard let number = Int(layer.text), number > 0, number <= Self.maximumLayers else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
             }
@@ -884,8 +751,7 @@ final class ImageAnnotationDocument {
         }
     }
     var textStyle: ImageAnnotationTextStyle {
-        if let selectedLayer, selectedLayer.kind == .text { return selectedLayer.textStyle ?? .plain }
-        return drawingTextStyle
+        selectedLayer?.textStyle ?? drawingTextStyle
     }
     private var usesSelectionStyles: Bool {
         tool == .select || ((tool.isFreehand || tool.redactionKind != nil) && !canvasSelection.isEmpty)
@@ -903,8 +769,6 @@ final class ImageAnnotationDocument {
     var canEditRedactionStyle: Bool { !styleKinds.isEmpty && styleKinds.allSatisfy(\.isRedaction) }
     var canEditRedactionStrength: Bool { !styleKinds.isEmpty && styleKinds.allSatisfy(\.filtersPixels) }
 
-    static let redactionStrengthRange: ClosedRange<CGFloat> = 3...30
-
     var redactionStyle: ImageAnnotationTool? {
         let kinds = styleKinds
         guard let kind = kinds.first, kind.isRedaction, kinds.allSatisfy({ $0 == kind }) else { return nil }
@@ -920,7 +784,7 @@ final class ImageAnnotationDocument {
             // A style change must never expose a different, unselected opaque mask.
             updateSelection { layer in
                 guard layer.kind.isRedaction, layer.kind != kind else { return }
-                let strength = Self.boundedRedactionStrength(layer.redactionStrength)
+                let strength = layer.redactionStrength
                 layer.kind = kind
                 layer.strokeWidth = strength / kind.redactionStrengthScale
                 if kind == .blackout { layer.color = .black }
@@ -933,18 +797,15 @@ final class ImageAnnotationDocument {
         }
     }
 
-    private static func boundedRedactionStrength(_ strength: CGFloat) -> CGFloat {
-        min(redactionStrengthRange.upperBound, max(redactionStrengthRange.lowerBound, strength))
-    }
-
     var redactionStrength: CGFloat {
         if case .changed(let value) = redactionStrengthEdit { return value }
-        return Self.boundedRedactionStrength(selectedLayer?.redactionStrength ?? drawingRedactionStrength)
+        return selectedLayer?.redactionStrength ?? drawingRedactionStrength
     }
 
     func setRedactionStrength(_ strength: CGFloat) {
         guard canMutate, isEditing, canEditRedactionStrength, strength.isFinite else { return }
-        let value = Self.boundedRedactionStrength(strength)
+        let range = ImageAnnotationLayer.redactionStrengthRange
+        let value = min(range.upperBound, max(range.lowerBound, strength))
         if redactionStrengthEdit != nil {
             redactionStrengthEdit = .changed(value)
         } else {
@@ -991,28 +852,26 @@ final class ImageAnnotationDocument {
         guard state.layers.contains(where: { $0.kind == .number }) else { return }
         var next = state
         next.counterSettings = settings
-        if state.counterSettings == nil { next.recountCounters() }
         replace(with: next)
     }
 
     private var hasSpotlights: Bool { state.layers.contains { $0.kind == .spotlight } }
     var canEditSpotlightOpacity: Bool { tool == .spotlight && hasSpotlights }
     var spotlightShape: ImageAnnotationSpotlightShape {
-        if let layer = selectedLayer, layer.kind == .spotlight { return layer.spotlightShape ?? .rectangle }
-        return drawingSpotlightShape
+        selectedLayer?.spotlightShape ?? drawingSpotlightShape
     }
 
     func setSpotlightShape(_ shape: ImageAnnotationSpotlightShape) {
         drawingSpotlightShape = shape
         guard selectsLayers else { return }
         updateSelection { layer in
-            guard layer.kind == .spotlight, (layer.spotlightShape ?? .rectangle) != shape else { return }
+            guard layer.kind == .spotlight, layer.spotlightShape != shape else { return }
             layer.spotlightShape = shape
         }
     }
 
     private var committedSpotlightOpacity: CGFloat {
-        state.spotlightOpacity ?? (hasSpotlights ? ImageAnnotationState.legacySpotlightOpacity : 0.45)
+        state.spotlightOpacity ?? 0.45
     }
     var spotlightOpacity: CGFloat { spotlightOpacityDraft ?? committedSpotlightOpacity }
 
@@ -1043,7 +902,7 @@ final class ImageAnnotationDocument {
     var arrowDirection: ImageAnnotationArrowDirection? {
         guard usesSelectionStyles else { return drawingArrowDirection }
         let ids = selection
-        let directions = state.layers.lazy.filter { ids.contains($0.id) }.map(\.effectiveArrowDirection)
+        let directions = state.layers.lazy.filter { ids.contains($0.id) }.compactMap(\.arrowDirection)
         guard let first = directions.first, directions.allSatisfy({ $0 == first }) else { return nil }
         return first
     }
@@ -1052,8 +911,8 @@ final class ImageAnnotationDocument {
         guard canMutate, canEditArrowDirection else { return }
         if usesSelectionStyles {
             updateSelection { layer in
-                guard layer.kind.isArrow, layer.effectiveArrowDirection != direction else { return }
-                layer.updateArrow(direction: direction, midpoint: layer.arrowCurvePoint)
+                guard layer.kind.isArrow else { return }
+                layer.arrowDirection = direction
             }
         } else {
             drawingArrowDirection = direction
@@ -1083,7 +942,7 @@ final class ImageAnnotationDocument {
 
     var defaultStrokeWidth: CGFloat { min(24, max(2, min(size.width, size.height) * 0.004)) }
     var strokeWidth: CGFloat {
-        if canEditCounterSettings, state.counterSettings != nil || selectedLayer == nil {
+        if canEditCounterSettings {
             return counterSettings.size.strokeWidth
         }
         return selectedLayer?.strokeWidth ?? drawingWidth ?? defaultStrokeWidth
@@ -1121,9 +980,9 @@ final class ImageAnnotationDocument {
         drawingFontSize = size
         guard usesSelectionStyles else { return }
         updateSelection { layer in
-            guard layer.kind == .text,
+            guard let style = layer.textStyle,
                   let next = fittedText(layer.text, anchor: CGPoint(x: layer.bounds.minX, y: layer.bounds.maxY),
-                    fontSize: size, color: layer.color, style: layer.textStyle ?? .plain, id: layer.id) else { return }
+                    fontSize: size, color: layer.color, style: style, id: layer.id) else { return }
             layer = next
         }
     }
@@ -1185,8 +1044,9 @@ final class ImageAnnotationDocument {
 
     func selectableLayer(at point: CGPoint, tolerance: CGFloat) -> ImageAnnotationLayer? {
         func hits(_ layer: ImageAnnotationLayer) -> Bool {
-            if layer.kind == .number, let settings = state.counterSettings {
-                guard abs(point.y - layer.start.y) <= settings.size.diameter / 2 + tolerance else { return false }
+            if layer.kind == .number {
+                guard let settings = state.counterSettings,
+                      abs(point.y - layer.start.y) <= settings.size.diameter / 2 + tolerance else { return false }
                 return ImageAnnotationDrawing.counterPath(layer, settings: settings, padding: tolerance)?.contains(point) == true
             }
             return layer.hit(point, tolerance: tolerance)
@@ -1198,11 +1058,8 @@ final class ImageAnnotationDocument {
         if tool.redactionKind != nil {
             return state.layers.last { $0.kind.isRedaction && hits($0) }
         }
-        if state.spotlightOpacity != nil {
-            return state.layers.last { $0.kind != .spotlight && hits($0) } ??
-                state.layers.last { $0.kind == .spotlight && hits($0) }
-        }
-        return state.layers.last(where: hits)
+        return state.layers.last { $0.kind != .spotlight && hits($0) } ??
+            state.layers.last { $0.kind == .spotlight && hits($0) }
     }
 
     func select(at point: CGPoint, tolerance: CGFloat, extending: Bool) {
@@ -1288,7 +1145,6 @@ final class ImageAnnotationDocument {
             kind = .number
             if result.counterSettings == nil {
                 result.counterSettings = drawingCounterSettings
-                result.recountCounters()
             }
             text = String(result.layers.lazy.filter { $0.kind == .number }.count + 1)
             start = b
@@ -1345,7 +1201,7 @@ final class ImageAnnotationDocument {
         let existing = index.map { result.layers[$0] }
         let size = existing?.fontSize ?? drawingFontSize
         guard let layer = fittedText(text, anchor: edit.point, fontSize: size, color: existing?.color ?? color,
-                                     style: existing.map { $0.textStyle ?? .plain } ?? drawingTextStyle, id: existing?.id ?? UUID()) else {
+                                     style: existing?.textStyle ?? drawingTextStyle, id: existing?.id ?? UUID()) else {
             textError = String(localized: "The annotation text does not fit on this image.", table: "Editor")
             return
         }
@@ -1367,7 +1223,7 @@ final class ImageAnnotationDocument {
         guard let edit = textEdit else { return nil }
         let existing = edit.id.flatMap { id in state.layers.first { $0.id == id } }
         let fontSize = existing?.fontSize ?? drawingFontSize
-        let style = existing.map { $0.textStyle ?? .plain } ?? drawingTextStyle
+        let style = existing?.textStyle ?? drawingTextStyle
         // Reserve a place for the first character; thereafter the measured text sets the width.
         let sample = edit.text.isEmpty ? "MMMM" : String(edit.text.prefix(ImageAnnotationState.maximumTextUnits))
         let rect = textRect(sample, anchor: edit.point, fontSize: fontSize, style: style)
@@ -1389,7 +1245,7 @@ final class ImageAnnotationDocument {
         guard rect.height <= size.height else { return nil }
         return ImageAnnotationLayer(id: id, kind: .text, start: rect.origin,
             end: CGPoint(x: rect.maxX, y: rect.maxY),
-            color: color, strokeWidth: fontSize / 5, text: text, textStyle: style == .plain ? nil : style)
+            color: color, strokeWidth: fontSize / 5, text: text, textStyle: style)
     }
 
     private func updateSelection(_ update: (inout ImageAnnotationLayer) -> Void) {
@@ -1472,12 +1328,7 @@ final class ImageAnnotationDocument {
                 let midpoint = next.layers[index].arrowCurvePoint
                 let reachable = clamped(midpoint)
                 if reachable != midpoint {
-                    if layer.kind == .curvedArrow {
-                        // This legacy curve derives its bend from its endpoints.
-                        next.layers[index].updateArrow(direction: layer.effectiveArrowDirection, midpoint: reachable)
-                    } else {
-                        next.layers[index].updateArrowCurvePoint(reachable)
-                    }
+                    next.layers[index].updateArrowCurvePoint(reachable)
                 }
             }
         case .curve(let id):
@@ -1493,7 +1344,7 @@ final class ImageAnnotationDocument {
                 target = layer.arrowChordMidpoint
             }
             guard target != layer.arrowCurvePoint else { return next }
-            next.layers[index].updateArrow(direction: layer.effectiveArrowDirection, midpoint: target)
+            next.layers[index].updateArrowCurvePoint(target)
         case .rectangle(let drag):
             guard drag.rect == layer.bounds else { return next }
             let ratio = constrained ? layer.bounds.width / layer.bounds.height : nil
