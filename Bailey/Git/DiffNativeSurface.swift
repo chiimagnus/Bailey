@@ -522,8 +522,16 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         let editing = showsEditor
         let folds = editing && !diff.showsCanonicalComparison ? diff.editFolds : []
         let split = diff.preferences.diffStyle == .split
+        let plain = diff.source.isPlainRevision
+        let canonical = editing && diff.showsCanonicalComparison && diff.display?.review != nil
+        let editableSplit = editing && split && !diff.showsCanonicalComparison && diff.editableBaseline != nil
+        let reviewSplit = !editing && split && !plain
 
-        if diff.source.isPlainRevision {
+        if !editableSplit { editPane?.onScroll = nil }
+        if !reviewSplit { rightPane?.onScroll = nil }
+        if !editableSplit && !reviewSplit { leftPane?.onScroll = nil }
+
+        if plain {
             // A historical revision is an actual read-only document, not a diff
             // whose every line should be colored as an insertion.
             let pane = editPane ?? makeEditPane()
@@ -552,7 +560,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
                       longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 _ = ensureDivider()
             }
-            if split, !diff.showsCanonicalComparison, let baseline = diff.editableBaseline {
+            if editableSplit, let baseline = diff.editableBaseline {
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 apply(baseline.document,
                       id: baseline.id, to: left, font: font, style: style, palette: palette,
@@ -562,7 +570,6 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
                 pane.onScroll = { [weak left] offset in left?.setScrollOffset(offset) }
                 left.setScrollOffset(pane.scrollOffset)
             }
-            if !split || diff.showsCanonicalComparison { pane.onScroll = nil }
             if let anchor = pendingAnchor, let line = anchor.newLine {
                 pendingAnchor = nil
                 didRevealInitialChange = true
@@ -580,6 +587,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             if split {
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 let right = rightPane ?? makeSplitPane(side: .newOnly)
+                _ = ensureDivider()
                 apply(review.splitLeft,
                       id: display.id, to: left, font: font, style: style, palette: palette,
                       longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
@@ -599,9 +607,6 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             }
         }
 
-        let plain = diff.source.isPlainRevision
-        let canonical = editing && diff.showsCanonicalComparison && diff.display?.review != nil
-        let editableSplit = editing && split && diff.editableBaseline != nil && !canonical
         unifiedPane?.isHidden = editing ? !canonical : split || plain
         leftPane?.isHidden = editing ? !editableSplit : !split || plain
         rightPane?.isHidden = editing || !split || plain
@@ -771,15 +776,6 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             leftPane = pane
         } else {
             rightPane = pane
-        }
-        if let leftPane, let rightPane {
-            _ = ensureDivider()
-            leftPane.onScroll = { [weak rightPane] origin in
-                rightPane?.setScrollOffset(origin)
-            }
-            rightPane.onScroll = { [weak leftPane] origin in
-                leftPane?.setScrollOffset(origin)
-            }
         }
         return pane
     }

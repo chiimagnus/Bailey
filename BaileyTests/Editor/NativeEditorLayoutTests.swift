@@ -623,7 +623,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         let editor = NativeCodeTextView()
         editor.font = font
         editor.string = text
-        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: width, height: viewportHeight))
+        let scroll = NativeEditorScrollView(frame: CGRect(x: 0, y: 0, width: width, height: viewportHeight))
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets()
         scroll.hasHorizontalScroller = true

@@ -10439,6 +10439,76 @@ final class NativeDiffTabTests: XCTestCase {
                      "Project changes must invalidate the former Diff menu target")
     }
 
+    func testOverviewFollowsNativeScrollerAcrossRetainedDiffLayoutChanges() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("overview.txt")
+        let old = (0..<160).map { "old \($0)\n" }.joined()
+        let new = (0..<160).map { "new \($0)\n" }.joined()
+        try Data(old.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+        XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "base"], in: root.path).status, 0)
+        try Data(new.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+        try Data((0..<160).map { "worktree \($0)\n" }.joined().utf8).write(to: file)
+        let preferences = try isolatedPreferences()
+        for source: DiffTab.Source in [.worktree, .staged] {
+            preferences.diffStyle = .unified
+            let diff = DiffTab(repoRoot: root.path, path: "overview.txt", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+            try await wait { diff.canPresentNativeContent }
+            let surface = diff.mountNativeSurface()
+            let window = NSWindow(contentRect: NSRect(x: -1000, y: -1000, width: 900, height: 360),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = surface
+            window.orderFront(nil)
+            defer { diff.retireContent(); window.contentView = nil; window.close() }
+            for style: DiffLayoutStyle in [.unified, .split, .unified, .split, .unified] {
+                diff.setDiffStyle(style)
+                if source == .worktree && style == .split {
+                    try await wait { diff.editableBaseline != nil }
+                }
+                surface.render()
+                surface.layoutSubtreeIfNeeded()
+                let allPanes = surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                let panes = allPanes.filter { !$0.isHidden }
+                XCTAssertEqual(panes.count, style == .split ? 2 : 1)
+                if style == .unified, let visible = panes.first {
+                    let origin = visible.scrollOffset
+                    for hidden in allPanes where hidden.isHidden {
+                        let previous = hidden.scrollOffset.y
+                        let target: CGFloat = previous > 100 ? 0 : 300
+                        hidden.scrollView.contentView.scroll(to: NSPoint(x: 0, y: target))
+                        XCTAssertNotEqual(hidden.scrollOffset.y, previous, "The retained hidden pane must actually scroll")
+                        XCTAssertEqual(visible.scrollOffset.y, origin.y, accuracy: 0.5,
+                                       "A hidden split pane must not drive the visible document")
+                        XCTAssertNil(hidden.onScroll, "Hidden panes must release their former split binding")
+                    }
+                }
+                for scrollerStyle: NSScroller.Style in [.overlay, .legacy, .overlay] {
+                    for pane in panes { pane.scrollView.scrollerStyle = scrollerStyle }
+                    for width: CGFloat in [900, 540, 1040] {
+                        window.setContentSize(NSSize(width: width, height: 360))
+                        surface.layoutSubtreeIfNeeded()
+                        for pane in panes {
+                            let scroll = pane.scrollView
+                            let bar = try XCTUnwrap(scroll.verticalScroller)
+                            let ruler = try XCTUnwrap(pane.textView.overviewRuler)
+                            let knob = bar.rect(for: .knob)
+                            let slot = knob.isEmpty ? bar.rect(for: .knobSlot) : knob
+                            let edge = pane.convert(slot, from: bar).maxX
+                            XCTAssertLessThan(abs(pane.bounds.maxX - edge), 20, "Native scroller may not stay at the previous column edge")
+                            XCTAssertEqual(ruler.frame.maxX, edge, accuracy: 0.5, "\(source), \(style), \(scrollerStyle), width \(width)")
+                            XCTAssertEqual(ruler.frame.width, 3, accuracy: 0.5)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testNativeDiffSplitLayoutPreservesPaneIdentity() async throws {
         let domain = "bailey-native-layout-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
