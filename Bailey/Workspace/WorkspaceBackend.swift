@@ -132,6 +132,8 @@ nonisolated protocol WorkspaceBackend: Sendable {
     /// Document save: compare the accepted raw bytes before atomically publishing.
     /// No default fallback to unconditional write is permitted.
     func write(path: String, data: Data, ifUnchanged version: WorkspaceFileVersion) async throws
+    /// Publish complete bytes at a new path without replacing an existing entry.
+    func writeNewFile(path: String, data: Data) async throws
     func createFile(path: String) async throws
     func createDirectory(path: String) async throws
     /// Copy one file system entry without replacing an existing destination.
