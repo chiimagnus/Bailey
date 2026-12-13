@@ -646,6 +646,71 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(note.label, "Closes its projects.")
     }
 
+    func testSpaceOverviewPreviewsReorderingBeforeRelease() throws {
+        continueAfterFailure = false
+        try WorkspaceUITestSupport.requirePhysicalKeyboardAccess()
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let spaces = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(spaces.waitForExistence(timeout: 8))
+        spaces.click()
+        let addSpace = settings.buttons["bailey.settings.addSpace"]
+        XCTAssertTrue(addSpace.waitForExistence(timeout: 8))
+        let rows = settings.buttons.matching(identifier: "bailey.settings.spaceRow")
+        let original = rows.firstMatch.label
+        let originalRow = rows.matching(NSPredicate(format: "label == %@", original)).firstMatch
+        addSpace.click()
+        let name = settings.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Preview Space")
+        app.typeKey(.return, modifierFlags: [])
+        settings.buttons["bailey.settings.back"].click()
+
+        let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Preview Space")).firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 8))
+        let grip = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceGrip")
+            .matching(NSPredicate(format: "label == %@", "Reorder Preview Space")).firstMatch
+        XCTAssertTrue(grip.isHittable)
+        XCTAssertGreaterThan(created.frame.midY, originalRow.frame.midY)
+        let start = CGPoint(x: grip.frame.midX, y: grip.frame.midY)
+        let target = CGPoint(x: originalRow.frame.midX, y: originalRow.frame.midY)
+        let outside = CGPoint(x: settings.frame.minX + 64, y: target.y)
+        let pid = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "chiimagnus.bailey.dev")
+            .first?.processIdentifier)
+        XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.processIdentifier, pid)
+        func post(_ type: CGEventType, at point: CGPoint) throws {
+            let event = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: type,
+                                             mouseCursorPosition: point, mouseButton: .left))
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.post(tap: .cghidEventTap)
+        }
+        try post(.mouseMoved, at: start)
+        try post(.leftMouseDown, at: start)
+        var held = true
+        defer { if held { try? post(.leftMouseUp, at: outside) } }
+        try post(.leftMouseDragged, at: CGPoint(x: start.x, y: start.y - 8))
+        try post(.leftMouseDragged, at: target)
+        let preview = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            created.frame.midY < originalRow.frame.midY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [preview], timeout: 5), .completed,
+                       "The original Space rows must animate into their preview positions while the pointer is held")
+        try post(.leftMouseDragged, at: outside)
+        try post(.leftMouseUp, at: outside)
+        held = false
+        let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            created.frame.midY > originalRow.frame.midY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [cancelled], timeout: 5), .completed,
+                       "Releasing outside the Space rows must restore the original order")
+    }
+
     func testSpaceProjectDragOnlyReordersWhenReleasedInTheProjectList() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

@@ -112,19 +112,6 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(detail.icon, SettingsPage.spaces.icon)
     }
 
-    func testSpaceOverviewDropAcceptsExactlyOneDifferentItemFromTheSameWindow() throws {
-        let window = UUID()
-        let target = SpaceReorderItem(window: window, id: UUID())
-        let source = SpaceReorderItem(window: window, id: UUID())
-        let decoded = try JSONDecoder().decode(SpaceReorderItem.self, from: JSONEncoder().encode(source))
-
-        XCTAssertEqual(target.sourceID(from: [decoded]), source.id)
-        XCTAssertNil(target.sourceID(from: []))
-        XCTAssertNil(target.sourceID(from: [target]))
-        XCTAssertNil(target.sourceID(from: [source, source]))
-        XCTAssertNil(target.sourceID(from: [.init(window: UUID(), id: source.id)]))
-    }
-
     func testLanguageSelectionIsPendingUntilNextLaunchAndCanBeReverted() throws {
         let suite = "bailey-language-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

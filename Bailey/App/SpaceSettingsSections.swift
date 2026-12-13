@@ -1,7 +1,5 @@
 import AppKit
-import CoreTransferable
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Views of the window-owned model, not a second set of Space preferences.
 struct SettingsSpaceSections: View {
@@ -14,7 +12,7 @@ struct SettingsSpaceSections: View {
     let openSSHProject: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     @State private var windows: [WorkspaceWindowModel] = []
     @State private var selectedWindow: UUID?
-    @State private var reorder = ProjectRowReorder()
+    @State private var reorder = RowReorder()
 
     private var owner: WorkspaceWindowModel? {
         windows.first { $0.settingsIdentity == (detail?.window ?? selectedWindow) }
@@ -49,6 +47,7 @@ struct SettingsSpaceSections: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             refreshWindows(excluding: note.object as? NSWindow)
         }
+        .onChange(of: owner?.settingsIdentity) { _, _ in reorder.cancel() }
         .onChange(of: detail, initial: true) { previous, target in
             if let target { selectedWindow = target.window }
             if previous != target { reorder.cancel() }
@@ -75,19 +74,20 @@ struct SettingsSpaceSections: View {
                 .accessibilityIdentifier("bailey.settings.spaceWindow")
             }
         }
+        let ids = owner.spaces.map(\.id)
+        let previewOffsets = reorder.previewOffsets(ids)
         Section {
-            ForEach(owner.spaces) { space in
+            ForEach(Array(owner.spaces.enumerated()), id: \.element.id) { slot, space in
                 let target = WorkspaceApplication.SpaceSettingsTarget(window: owner.settingsIdentity, space: space.id)
-                SpaceReorderRow(
-                    item: .init(window: owner.settingsIdentity, id: space.id),
-                    name: space.displayName, canReorder: owner.spaces.count > 1,
-                    moveFrom: { owner.moveSpace($0, to: space.id) },
-                    moveBy: { offset in
+                let drag = RowReorderDrag(reorder: $reorder, id: space.id, enabled: ids.count > 1,
+                    ids: { owner.spaces.map(\.id) }, move: { owner.moveSpace(space.id, to: $0) })
+                HStack(spacing: 8) {
+                    SpaceReorderGrip(name: space.displayName, canReorder: ids.count > 1) { offset in
                         guard let index = owner.spaces.firstIndex(where: { $0.id == space.id }),
                               owner.spaces.indices.contains(index + offset) else { return }
                         owner.moveSpace(space.id, to: owner.spaces[index + offset].id)
                     }
-                ) {
+                    .modifier(drag)
                     Button {
                         openSpace(target)
                     } label: {
@@ -112,7 +112,10 @@ struct SettingsSpaceSections: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("bailey.settings.spaceRow")
                 }
-
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .opacity(drag.opacity)
+                .reorderRowLayout(space.id, slot: slot, previewOffset: previewOffsets[space.id, default: 0], reorder: $reorder)
             }
             Button {
                 if let target = owner.addSpaceForSettings() { openSpace(target) }
@@ -121,7 +124,7 @@ struct SettingsSpaceSections: View {
                     Image(systemName: "plus")
                         .frame(width: 32, height: 32)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.leading, SpaceReorderRow<Text>.leadingInset)
+                        .padding(.leading, SpaceReorderGrip.width + 8)
                         .accessibilityHidden(true)
                     Text(String(localized: "Add Space", table: "Settings"))
                     Spacer()
@@ -139,7 +142,7 @@ struct SettingsSpaceSections: View {
     @ViewBuilder
     private func spaceDetails(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
         let projects = owner.projects(inSpace: space.id)
-        let previewOffsets = reorder.previewOffsets(projects)
+        let previewOffsets = reorder.previewOffsets(projects.map(\.id))
         Section {
             SpaceIdentityRow(owner: owner, space: space)
                 .id(detail)
@@ -148,12 +151,12 @@ struct SettingsSpaceSections: View {
             ForEach(Array(projects.enumerated()), id: \.element.id) { slot, project in
                 SpaceProjectSettingsRow(owner: owner, space: space.id, project: project,
                                         canReorder: projects.count > 1) { enabled in
-                    ProjectRowDrag(reorder: $reorder, id: project.id, enabled: enabled,
+                    RowReorderDrag(reorder: $reorder, id: project.id, enabled: enabled,
                         ids: { owner.projects(inSpace: space.id).map(\.id) },
                         move: { owner.moveProject(project.id, to: $0, inSpace: space.id) }
                     )
                 }
-                .projectRowLayout(project.id, slot: slot, previewOffset: previewOffsets[project.id, default: 0], reorder: $reorder)
+                .reorderRowLayout(project.id, slot: slot, previewOffset: previewOffsets[project.id, default: 0], reorder: $reorder)
             }
             Menu {
                 Button(String(localized: "Add Local Folder…", table: "Settings")) {
@@ -252,12 +255,13 @@ private struct SpaceProjectSettingsRow: View {
     let space: UUID
     let project: Project
     let canReorder: Bool
-    let drag: (Bool) -> ProjectRowDrag
+    let drag: (Bool) -> RowReorderDrag
     @State private var renaming = false
     @State private var name = ""
     @FocusState private var nameFocused: Bool
 
     var body: some View {
+        let drag = self.drag(canReorder && !renaming)
         HStack(spacing: 8) {
             SpaceReorderGrip(name: project.name, canReorder: canReorder, moveBy: move)
             Image(systemName: project.sshHost == nil ? "folder" : "network")
@@ -293,7 +297,8 @@ private struct SpaceProjectSettingsRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .modifier(drag(canReorder && !renaming))
+        .modifier(drag)
+        .opacity(drag.opacity)
         .contextMenu {
             Button(String(localized: "Rename Project…", table: "Settings")) {
                 name = project.customName ?? project.name
@@ -363,58 +368,6 @@ private struct SpaceIdentityRow: View {
         if !trimmed.isEmpty { owner.updateSpace(space.id, name: trimmed) }
         name = owner.space(withID: space.id)?.name ?? space.name
     }
-}
-
-nonisolated struct SpaceReorderItem: Codable, Transferable {
-    let window: UUID
-    let id: UUID
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "chiimagnus.bailey.settings-order", conformingTo: .data))
-            .visibility(.ownProcess)
-    }
-
-    func sourceID(from items: [Self]) -> UUID? {
-        guard items.count == 1, let source = items.first, source.window == window,
-              source.id != id else { return nil }
-        return source.id
-    }
-}
-
-private struct SpaceReorderRow<Content: View>: View {
-    static var leadingInset: CGFloat { SpaceReorderGrip.width + 8 }
-
-    let item: SpaceReorderItem
-    let name: String
-    let canReorder: Bool
-    let moveFrom: (UUID) -> Bool
-    let moveBy: (Int) -> Void
-    @ViewBuilder let content: () -> Content
-    @State private var isDropTarget = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            let grip = SpaceReorderGrip(name: name, canReorder: canReorder, moveBy: moveBy)
-            if canReorder {
-                grip.draggable(item) { Text(name).padding(6) }
-            } else {
-                grip
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if isDropTarget && canReorder {
-                RoundedRectangle(cornerRadius: 6).fill(.tint.opacity(0.12))
-            }
-        }
-        .contentShape(Rectangle())
-        .dropDestination(for: SpaceReorderItem.self) { items, _ in
-            guard canReorder, let source = item.sourceID(from: items) else { return false }
-            return moveFrom(source)
-        } isTargeted: { isDropTarget = $0 }
-    }
-
 }
 
 private struct SpaceReorderGrip: View {

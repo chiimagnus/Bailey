@@ -101,7 +101,7 @@ struct ProjectFilesPanel: View {
     let git: GitStatusModel
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
-    @State private var reorder = ProjectRowReorder()
+    @State private var reorder = RowReorder()
     @State private var contextProjectID: UUID?
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var keyboardFocused = false
@@ -142,7 +142,7 @@ struct ProjectFilesPanel: View {
         let _ = themeChanges.revision
         let displayedProjects = manager.displayedProjects
         let ids = displayedProjects.map(\.id)
-        let previewOffsets = reorder.previewOffsets(displayedProjects)
+        let previewOffsets = reorder.previewOffsets(ids)
         let listActive = isListActive
         let destinations = settings.spacesEnabled
             ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : []
@@ -182,7 +182,7 @@ struct ProjectFilesPanel: View {
                                             projects: displayedProjects.filter { rootSelection.contextIDs(for: project.id).contains($0.id) },
                                             spaceDestinations: destinations)
                                     },
-                                    drag: ProjectRowDrag(reorder: $reorder, id: project.id, enabled: ids.count > 1,
+                                    drag: RowReorderDrag(reorder: $reorder, id: project.id, enabled: ids.count > 1,
                                         ids: { manager.displayedProjects.map(\.id) },
                                         move: { manager.moveDisplayedProject(project.id, to: $0) }
                                     ),
@@ -200,7 +200,7 @@ struct ProjectFilesPanel: View {
                                             focus: { focusFile(project) }))
                                 }
                             }
-                            .projectRowLayout(project.id, slot: index, previewOffset: previewOffset, reorder: $reorder)
+                            .reorderRowLayout(project.id, slot: index, previewOffset: previewOffset, reorder: $reorder)
                         }
                     }
                     .padding(.horizontal, 4)
@@ -698,7 +698,7 @@ private struct SidebarProjectRow<MenuContent: View>: View {
     let onMenuClosed: () -> Void
     let select: () -> Void
     @ViewBuilder let menuContent: () -> MenuContent
-    let drag: ProjectRowDrag
+    let drag: RowReorderDrag
     let fontSize: Double
 
     @State private var isRootDropTarget = false
@@ -747,6 +747,7 @@ private struct SidebarProjectRow<MenuContent: View>: View {
             .modifier(layout)
         }
         .modifier(drag)
+        .opacity(drag.opacity)
         .background {
             let target = ProjectFilesTarget(manager: manager, project: project, git: git)
             let context = target.context
