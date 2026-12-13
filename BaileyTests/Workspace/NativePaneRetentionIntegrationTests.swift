@@ -2758,28 +2758,26 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
     func testPanelRefreshKeyOnlyChangesForProjectOrCommandCompletion() {
         let project = Project(customDirectory: "/fixture/repo", layout: .init())
         let other = Project(customDirectory: "/fixture/repo", layout: .init())
-        let original = project.panelRefreshKey()
-        let withoutCommands = project.panelRefreshKey(includingCommands: false)
-        let otherOriginal = other.panelRefreshKey()
+        let original = project.panelRefreshKey
+        let otherOriginal = other.panelRefreshKey
         let terminal = project.newSession(launchCommand: "exec /bin/sh -i")
         defer { project.terminateAll(); other.terminateAll() }
-        XCTAssertEqual(project.panelRefreshKey(), original, "Opening a terminal does not complete a command")
+        XCTAssertEqual(project.panelRefreshKey, original, "Opening a terminal does not complete a command")
 
         let second = project.newSession(launchCommand: "exec /bin/sh -i")
-        XCTAssertEqual(project.panelRefreshKey(), original)
+        XCTAssertEqual(project.panelRefreshKey, original)
         terminal.surface.terminalDidFinishCommand(exitCode: 0, durationNanos: 1_000_000)
-        let finished = project.panelRefreshKey()
+        let finished = project.panelRefreshKey
         XCTAssertNotEqual(finished, original, "A background terminal must refresh its own project")
-        XCTAssertEqual(project.panelRefreshKey(includingCommands: false), withoutCommands)
-        XCTAssertEqual(other.panelRefreshKey(), otherOriginal)
+        XCTAssertEqual(other.panelRefreshKey, otherOriginal)
         XCTAssertNotEqual(finished, otherOriginal, "Same directory does not mean same project")
 
         project.closeContent(.session(second))
-        XCTAssertEqual(project.panelRefreshKey(), finished, "Closing another terminal is not a command")
+        XCTAssertEqual(project.panelRefreshKey, finished, "Closing another terminal is not a command")
         project.closeContent(.session(terminal))
-        XCTAssertEqual(project.panelRefreshKey(), finished, "Closing the last terminal is not a command")
+        XCTAssertEqual(project.panelRefreshKey, finished, "Closing the last terminal is not a command")
         terminal.surface.terminalDidFinishCommand(exitCode: 0, durationNanos: 1_000_000)
-        XCTAssertEqual(project.panelRefreshKey(), finished, "Retired terminal callbacks must not refresh")
+        XCTAssertEqual(project.panelRefreshKey, finished, "Retired terminal callbacks must not refresh")
     }
 
     func testRepeatedTerminalFindSeedsNewNativeSelection() async throws {

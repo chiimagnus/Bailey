@@ -705,6 +705,21 @@ final class PanelContextTests: XCTestCase {
         await backend.releaseList()
         try await wait { completed.count == 2 }
         XCTAssertEqual(completed, ["first", "latest"])
+        queue.run(for: target) { completed.append("after completion") }
+        try await wait { completed.count == 3 }
+        XCTAssertEqual(completed, ["first", "latest", "after completion"])
+    }
+
+    func testPanelSyncQueueDiscardsCancelledWorkBeforeItStarts() async throws {
+        let queue = PanelSyncQueue()
+        let target = PanelContext.Identity(project: UUID(), workspace: nil, directory: "/root")
+        var completed: [String] = []
+        queue.run(for: target) { completed.append("cancelled") }
+        queue.run(for: target) { completed.append("pending") }
+        queue.cancel()
+        queue.run(for: target) { completed.append("new") }
+        try await wait { !completed.isEmpty }
+        XCTAssertEqual(completed, ["new"])
     }
 
     func testOldTraversalCannotPublishAfterSwitchingRootOnSameBackend() async throws {

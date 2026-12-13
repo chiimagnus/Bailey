@@ -51,9 +51,12 @@ struct ProjectRowReorder {
     private var drag: Drag?
     var source: UUID? { drag?.source }
 
-    func preview(_ projects: [Project]) -> [Project] {
-        guard let drag, let slot = drag.slot, projects.map(\.id) == drag.originalIDs else { return projects }
-        return WorkspaceWindowModel.projectsMoving(drag.source, to: slot, in: projects) ?? projects
+    func previewOffsets(_ projects: [Project]) -> [UUID: CGFloat] {
+        guard let drag, let slot = drag.slot, projects.map(\.id) == drag.originalIDs,
+              let preview = WorkspaceWindowModel.projectsMoving(drag.source, to: slot, in: projects) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: preview.enumerated().map { index, project in
+            (project.id, offset(project.id, to: index))
+        })
     }
 
     mutating func update(_ source: UUID, at point: CGPoint, ids: [UUID]) {
@@ -77,7 +80,7 @@ struct ProjectRowReorder {
         if source == nil || drag?.source == source { drag = nil }
     }
 
-    func offset(_ id: UUID, to slot: Int) -> CGFloat {
+    private func offset(_ id: UUID, to slot: Int) -> CGFloat {
         guard drag != nil, let start = frames[id], start.slot != slot,
               let target = frames.values.first(where: { $0.slot == slot }) else { return 0 }
         guard let source = drag?.source, let sourceFrame = frames[source] else { return 0 }
@@ -102,14 +105,12 @@ nonisolated struct ProjectRowFrame: Equatable, Sendable {
     let slot: Int
     let top: CGFloat
     let bounds: CGRect
-    var extent: CGFloat? = nil
-    var height: CGFloat { extent ?? bounds.height }
+    let height: CGFloat
 }
 
 extension View {
-    func projectRowLayout(_ id: UUID, slot: Int, preview: [Project], reorder: Binding<ProjectRowReorder>) -> some View {
-        let target = preview.firstIndex { $0.id == id } ?? slot
-        return offset(y: reorder.wrappedValue.offset(id, to: target))
+    func projectRowLayout(_ id: UUID, slot: Int, previewOffset: CGFloat, reorder: Binding<ProjectRowReorder>) -> some View {
+        offset(y: previewOffset)
             .zIndex(reorder.wrappedValue.source == id ? 1 : 0)
             // Keep the row and hit geometry in their original layout slots during preview.
             .background {
@@ -119,7 +120,7 @@ extension View {
                     let visible = viewport.map { rect.intersection($0) } ?? rect
                     let origin = geometry.frame(in: .global).origin
                     return ProjectRowFrame(slot: slot, top: origin.y,
-                        bounds: visible.offsetBy(dx: origin.x, dy: origin.y), extent: rect.height)
+                        bounds: visible.offsetBy(dx: origin.x, dy: origin.y), height: rect.height)
                 } action: { frame in
                     reorder.wrappedValue.frames[id] = frame
                 }

@@ -139,7 +139,7 @@ struct SettingsSpaceSections: View {
     @ViewBuilder
     private func spaceDetails(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
         let projects = owner.projects(inSpace: space.id)
-        let preview = reorder.preview(projects)
+        let previewOffsets = reorder.previewOffsets(projects)
         Section {
             SpaceIdentityRow(owner: owner, space: space)
                 .id(detail)
@@ -153,7 +153,7 @@ struct SettingsSpaceSections: View {
                         move: { owner.moveProject(project.id, to: $0, inSpace: space.id) }
                     )
                 }
-                .projectRowLayout(project.id, slot: slot, preview: preview, reorder: $reorder)
+                .projectRowLayout(project.id, slot: slot, previewOffset: previewOffsets[project.id, default: 0], reorder: $reorder)
             }
             Menu {
                 Button(String(localized: "Add Local Folder…", table: "Settings")) {

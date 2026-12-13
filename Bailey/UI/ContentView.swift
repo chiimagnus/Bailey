@@ -104,7 +104,7 @@ private struct WorkspaceGitRefresh: View {
                 git.setLocalFileEventsForeground(NSApp.isActive)
                 syncGit()
             }
-            .onChange(of: manager.selectedProject?.panelRefreshKey()) { syncGit() }
+            .onChange(of: manager.selectedProject?.panelRefreshKey) { syncGit() }
     }
 
     private func syncGit() {
