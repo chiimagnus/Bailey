@@ -84,6 +84,15 @@
         }
       }
     },
+    "History" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "历史"}}}
+    },
+    "Merge…" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "合并…"}}}
+    },
+    "Rebase…" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "变基…"}}}
+    },
     "Cherry Pick…" : {
       "localizations": {
         "zh-Hans": {
@@ -1673,7 +1682,7 @@
         }
       }
     },
-    "Create Branch at Commit…" : {
+    "Create Branch…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1693,7 +1702,7 @@
         }
       }
     },
-    "Create Tag at Commit…" : {
+    "Create Tag…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

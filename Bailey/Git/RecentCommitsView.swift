@@ -1479,18 +1479,43 @@ struct RecentCommitsView: View {
             stashActions(stash)
         } else if commit.worktree == nil {
             hostedCommitMenu(commit)
-            Button(String(localized: "Create Branch at Commit…", table: "Git")) {
+            Button(String(localized: "Create Branch…", table: "Git")) {
                 createBranch(commit)
             }
             .disabled(!canSwitchBranch)
-            Button(String(localized: "Create Tag at Commit…", table: "Git")) {
+            Button(String(localized: "Create Tag…", table: "Git")) {
                 addTag(commit)
             }
             .disabled(!canSwitchBranch)
             Divider()
-            ForEach(GitStatusModel.CommitAction.allCases, id: \.self) { action in
-                Button(action.title) { commitAction(commit, action) }
-                    .disabled(!canActOnCommit || (action == .drop && !canDropCommit(commit)))
+            Button(String(localized: "Cherry Pick…", table: "Git")) {
+                commitAction(commit, .cherryPick)
+            }
+            .disabled(!canActOnCommit)
+            Button(String(localized: "Revert…", table: "Git")) {
+                commitAction(commit, .revert)
+            }
+            .disabled(!canActOnCommit)
+            if canActOnCommit {
+                Menu(String(localized: "History", table: "Git")) {
+                    Button(GitStatusModel.CommitAction.checkout.title) {
+                        commitAction(commit, .checkout)
+                    }
+                    Button(String(localized: "Merge…", table: "Git")) {
+                        commitAction(commit, .merge)
+                    }
+                    Button(String(localized: "Rebase…", table: "Git")) {
+                        commitAction(commit, .rebase)
+                    }
+                    Button(String(localized: "Reset…", table: "Git")) {
+                        commitAction(commit, .reset)
+                    }
+                    if canDropCommit(commit) {
+                        Button(String(localized: "Drop…", table: "Git")) {
+                            commitAction(commit, .drop)
+                        }
+                    }
+                }
             }
             Divider()
             Button(String(localized: "Copy Commit Hash", table: "Git")) {

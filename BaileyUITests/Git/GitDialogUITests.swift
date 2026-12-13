@@ -98,7 +98,7 @@ final class GitDialogUITests: XCTestCase {
         func present() -> XCUIElement {
             openCommitMenu("E2E fixture history", in: app)
             let option = app.menuItems.matching(NSPredicate(format: "title IN %@",
-                ["Create Branch at Commit…", "在此创建分支…"])).firstMatch
+                ["Create Branch…", "在此创建分支…"])).firstMatch
             XCTAssertTrue(option.waitForExistence(timeout: 10))
             option.click()
             let sheet = app.windows.firstMatch.sheets.firstMatch
@@ -406,8 +406,8 @@ final class GitDialogUITests: XCTestCase {
             let ref = (isTag ? "refs/tags/" : "refs/heads/") + name
             openCommitMenu("E2E fixture history", in: app)
             let createMenu = isTag
-                ? ["Create Tag at Commit…", "在此创建标签…"]
-                : ["Create Branch at Commit…", "在此创建分支…"]
+                ? ["Create Tag…", "在此创建标签…"]
+                : ["Create Branch…", "在此创建分支…"]
             let menu = app.menuItems.matching(NSPredicate(
                 format: "title IN %@", createMenu)).firstMatch
             XCTAssertTrue(menu.waitForExistence(timeout: 8))
@@ -490,7 +490,7 @@ final class GitDialogUITests: XCTestCase {
 
         func presentCreate() -> XCUIElement {
             openCommitMenu("E2E fixture history", in: app)
-            let item = app.menuItems["Create Tag at Commit…"]
+            let item = app.menuItems["Create Tag…"]
             XCTAssertTrue(item.waitForExistence(timeout: 8))
             item.click()
             let sheet = app.windows.firstMatch.sheets.firstMatch
@@ -573,7 +573,7 @@ final class GitDialogUITests: XCTestCase {
         func presentCreate() -> XCUIElement {
             openCommitMenu("E2E fixture history", in: app)
             let item = app.menuItems.matching(NSPredicate(format: "title IN %@",
-                ["Create Branch at Commit…", "在此创建分支…"])).firstMatch
+                ["Create Branch…", "在此创建分支…"])).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 8))
             item.click()
             let sheet = app.windows.firstMatch.sheets.firstMatch
@@ -665,21 +665,21 @@ final class GitDialogUITests: XCTestCase {
         let head = try fixture.git(["rev-parse", "HEAD"])
         let app = try launchGit(fixture)
         func present() -> XCUIElement {
-            openCommitMenu("middle to drop", in: app)
+            openCommitMenu("middle to drop", in: app, history: true)
             let item = app.menuItems.matching(NSPredicate(format: "title IN %@",
-                ["Drop Commit…", "删除提交…"])).firstMatch
+                ["Drop…", "删除提交…"])).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 8))
             item.click()
             let sheet = app.windows.firstMatch.sheets.firstMatch
             XCTAssertTrue(sheet.waitForExistence(timeout: 15))
-            let drop = sheet.buttons.matching(NSPredicate(format: "title IN %@",
+            let drop = sheet.buttons.matching(NSPredicate(format: "label IN %@",
                 ["Yes, Drop", "是，删除"])).firstMatch
             XCTAssertTrue(drop.waitForExistence(timeout: 8))
             XCTAssertTrue(drop.isEnabled)
             return sheet
         }
         let initial = present()
-        let cancel = initial.buttons.matching(NSPredicate(format: "title IN %@",
+        let cancel = initial.buttons.matching(NSPredicate(format: "label IN %@",
             ["Cancel", "取消"])).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
         cancel.click()
@@ -688,7 +688,7 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD^"]), selected)
         XCTAssertEqual(try Data(contentsOf: middle), Data("remove this\n".utf8))
         let confirmed = present()
-        let drop = confirmed.buttons.matching(NSPredicate(format: "title IN %@",
+        let drop = confirmed.buttons.matching(NSPredicate(format: "label IN %@",
             ["Yes, Drop", "是，删除"])).firstMatch
         drop.click()
         let rewritten = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -832,9 +832,9 @@ final class GitDialogUITests: XCTestCase {
         let editor = "/bin/sh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
         try fixture.git(["config", "sequence.editor", editor])
         let app = try launchGit(fixture)
-        openCommitMenu("side for interactive rebase", in: app)
+        openCommitMenu("side for interactive rebase", in: app, history: true)
         let option = app.menuItems.matching(NSPredicate(format: "title IN %@",
-            ["Rebase Worktree onto Commit…", "将工作树变基到提交…"])).firstMatch
+            ["Rebase…", "变基…"])).firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 8))
         option.click()
         let sheet = app.windows.firstMatch.sheets.firstMatch
@@ -897,7 +897,7 @@ final class GitDialogUITests: XCTestCase {
             let gitDock = original.buttons.matching(identifier: "bailey.dock.git").firstMatch
             XCTAssertTrue(gitDock.waitForExistence(timeout: 8))
             gitDock.click()
-            openCommitMenu("E2E fixture history", in: app)
+            openCommitMenu("E2E fixture history", in: app, history: true)
             let option = app.menuItems.matching(NSPredicate(format: "title IN %@",
                 ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
             XCTAssertTrue(option.waitForExistence(timeout: 8))
@@ -964,8 +964,8 @@ final class GitDialogUITests: XCTestCase {
         let head = try fixture.git(["rev-parse", "HEAD"])
         let app = try launchGit(fixture, language: "en")
 
-        func present(_ names: [String], confirm: [String]) -> XCUIElement {
-            openCommitMenu("merge target", in: app)
+        func present(_ names: [String], confirm: [String], history: Bool = false) -> XCUIElement {
+            openCommitMenu("merge target", in: app, history: history)
             let item = app.menuItems.matching(NSPredicate(format: "title IN %@", names)).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 8))
             item.click()
@@ -983,7 +983,7 @@ final class GitDialogUITests: XCTestCase {
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
         }
 
-        let cherry = present(["Cherry Pick Commit…", "拣选提交…"],
+        let cherry = present(["Cherry Pick…", "拣选…"],
                              confirm: ["Yes, Cherry Pick", "是，拣选"])
         let mainline = cherry.popUpButtons.firstMatch
         XCTAssertTrue(mainline.waitForExistence(timeout: 8))
@@ -996,20 +996,20 @@ final class GitDialogUITests: XCTestCase {
                       "The native merge-parent selector must route to the chosen parent")
         cancel(cherry)
 
-        let revert = present(["Revert Commit…", "撤销提交…"],
+        let revert = present(["Revert…", "撤销…"],
                              confirm: ["Yes, Revert", "是，撤销"])
         cancel(revert)
 
-        let merging = present(["Merge Commit into Worktree…", "将提交合并到工作树…"],
-                              confirm: ["Yes, Merge", "是，合并"])
+        let merging = present(["Merge…", "合并…"],
+                              confirm: ["Yes, Merge", "是，合并"], history: true)
         cancel(merging)
 
-        let rebase = present(["Rebase Worktree onto Commit…", "将工作树变基到提交…"],
-                             confirm: ["Yes, Rebase", "是，变基"])
+        let rebase = present(["Rebase…", "变基…"],
+                             confirm: ["Yes, Rebase", "是，变基"], history: true)
         cancel(rebase)
 
-        let reset = present(["Reset Worktree to Commit…", "将工作树重置到提交…"],
-                            confirm: ["Yes, Reset", "是，重置"])
+        let reset = present(["Reset…", "复位…"],
+                            confirm: ["Yes, Reset", "是，重置"], history: true)
         let mode = reset.popUpButtons.firstMatch
         XCTAssertTrue(mode.waitForExistence(timeout: 8))
         mode.click()
@@ -1028,7 +1028,7 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent("after.txt")),
                        Data("after\n".utf8))
 
-        openCommitMenu("merge target", in: app)
+        openCommitMenu("merge target", in: app, history: true)
         let directCheckout = app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
         XCTAssertTrue(directCheckout.waitForExistence(timeout: 8))
@@ -1611,7 +1611,7 @@ final class GitDialogUITests: XCTestCase {
 
     private func openTagCreation(in app: XCUIApplication) -> XCUIElement {
         openCommitMenu("E2E fixture history", in: app)
-        let option = app.menuItems["Create Tag at Commit…"]
+        let option = app.menuItems["Create Tag…"]
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.click()
         let sheet = app.windows.firstMatch.sheets.firstMatch
@@ -1631,11 +1631,18 @@ final class GitDialogUITests: XCTestCase {
         return app
     }
 
-    private func openCommitMenu(_ subject: String, in app: XCUIApplication) {
+    private func openCommitMenu(_ subject: String, in app: XCUIApplication, history: Bool = false) {
         let node = app.buttons.matching(NSPredicate(
             format: "label ENDSWITH %@", ": " + subject)).firstMatch
         XCTAssertTrue(node.waitForExistence(timeout: 25))
         XCTAssertTrue(node.isHittable)
         node.rightClick()
+        if history {
+            let submenu = app.windows.firstMatch.menuItems.matching(NSPredicate(
+                format: "title IN %@", ["History", "历史"])).firstMatch
+            XCTAssertTrue(submenu.waitForExistence(timeout: 8))
+            XCTAssertTrue(submenu.isEnabled)
+            submenu.click()
+        }
     }
 }

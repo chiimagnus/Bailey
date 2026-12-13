@@ -352,7 +352,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(current.isSelected, "Left arrow collapse must preserve Selection")
         XCTAssertFalse(earlier.isSelected)
         earlier.rightClick()
-        XCTAssertTrue(app.menuItems["Create Branch at Commit…"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.menuItems["Create Branch…"].waitForExistence(timeout: 10))
         XCTAssertFalse(earlier.isSelected, "Context Target must not become Selection")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(current.isSelected, "Dismissing a menu must preserve Selection")
@@ -695,6 +695,79 @@ final class GitGraphUITests: XCTestCase {
                        Data("shared three\nshared two\n".utf8))
     }
 
+    func testCommitHistoryMenuAdaptsToTopologyAndRepositoryOperation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("conflict.txt", text: "base\n")
+        try fixture.initializeGit()
+        try fixture.git(["switch", "-qc", "side"])
+        try "side\n".write(to: file, atomically: true, encoding: .utf8)
+        try fixture.git(["commit", "-qam", "side revision"])
+        try fixture.git(["switch", "main"])
+        try "main\n".write(to: file, atomically: true, encoding: .utf8)
+        try fixture.git(["commit", "-qam", "main revision"])
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        let app = try launchGraph(fixture, language: "en")
+        let window = app.windows.firstMatch
+        let root = app.buttons["E2E fixture history"]
+        let main = app.buttons["main revision"]
+        let side = app.buttons["side revision"]
+        let history = window.menuItems["History"]
+        XCTAssertTrue(root.waitForExistence(timeout: 25))
+        XCTAssertTrue(main.waitForExistence(timeout: 25))
+        XCTAssertTrue(side.waitForExistence(timeout: 25))
+
+        func checkHistory(_ row: XCUIElement, drop: Bool) {
+            row.rightClick()
+            XCTAssertTrue(history.waitForExistence(timeout: 8))
+            XCTAssertTrue(history.isEnabled)
+            for name in ["Create Branch…", "Create Tag…", "Cherry Pick…", "Revert…",
+                         "Copy Commit Hash", "Copy Commit Subject"] {
+                XCTAssertTrue(window.menuItems[name].exists, name)
+            }
+            history.click()
+            for name in ["Checkout (Detached)", "Merge…", "Rebase…", "Reset…"] {
+                let action = history.descendants(matching: .menuItem)[name]
+                XCTAssertTrue(action.waitForExistence(timeout: 8), name)
+                XCTAssertTrue(action.isEnabled, name)
+            }
+            let dropAction = history.descendants(matching: .menuItem)["Drop…"]
+            XCTAssertEqual(dropAction.exists, drop)
+            if drop { XCTAssertTrue(dropAction.isEnabled) }
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeKey(.escape, modifierFlags: [])
+        }
+
+        checkHistory(root, drop: false)
+        checkHistory(side, drop: false)
+        checkHistory(main, drop: true)
+
+        // A real conflict disables history mutations without hiding copy actions.
+        XCTAssertThrowsError(try fixture.git(["merge", "--no-ff", "side"]))
+        XCTAssertFalse(try fixture.git(["ls-files", "-u"]).isEmpty)
+        let conflict = window.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "MERGE CHANGES")).firstMatch
+        XCTAssertTrue(conflict.waitForExistence(timeout: 20))
+        main.rightClick()
+        let cherryPick = window.menuItems["Cherry Pick…"]
+        let revert = window.menuItems["Revert…"]
+        XCTAssertTrue(cherryPick.waitForExistence(timeout: 8))
+        XCTAssertTrue(revert.exists)
+        XCTAssertFalse(cherryPick.isEnabled)
+        XCTAssertFalse(revert.isEnabled)
+        XCTAssertFalse(history.exists)
+        let copy = window.menuItems["Copy Commit Hash"]
+        XCTAssertTrue(copy.isEnabled)
+        copy.click()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string),
+                       String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+
+        try fixture.git(["merge", "--abort"])
+        XCTAssertTrue(conflict.waitForNonExistence(timeout: 20))
+        checkHistory(main, drop: true)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertTrue(try fixture.git(["status", "--porcelain"]).isEmpty)
+    }
+
     func testGraphMultiSelectionUsesDedicatedCopyAndHistoryActionMenu() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("root.txt", text: "root\n")
@@ -725,8 +798,8 @@ final class GitGraphUITests: XCTestCase {
         newest.rightClick()
         let copy = app.menuItems["Copy Hashes"]
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.menuItems["Checkout (Detached)"].exists)
-        XCTAssertFalse(app.menuItems["Create Branch at Commit…"].exists)
+        XCTAssertFalse(app.menuItems["History"].exists)
+        XCTAssertFalse(app.menuItems["Create Branch…"].exists)
         XCTAssertTrue(app.menuItems["Cherry Pick…"].exists)
         XCTAssertTrue(app.menuItems["Revert…"].exists)
         XCTAssertTrue(app.menuItems["Drop…"].exists)
@@ -747,7 +820,7 @@ final class GitGraphUITests: XCTestCase {
                        expected[0] + " batch third\n" + expected[1] + " batch second")
 
         outside.rightClick()
-        XCTAssertTrue(app.menuItems["Checkout (Detached)"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["History"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Copy Hashes"].exists)
         XCTAssertTrue(app.menuItems["Copy Commit Subject"].exists)
         let copyCommitHash = app.menuItems["Copy Commit Hash"]
@@ -969,7 +1042,7 @@ final class GitGraphUITests: XCTestCase {
         secondCommit.click()
 
         firstCommit.rightClick()
-        XCTAssertTrue(app.menuItems["Create Branch at Commit…"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.menuItems["Create Branch…"].waitForExistence(timeout: 10))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         let earlierFile = historicalFile("first-commit.txt", in: app)
         XCTAssertFalse(earlierFile.exists, "Context click must not expand a commit")
@@ -1027,7 +1100,7 @@ final class GitGraphUITests: XCTestCase {
         node.hover()
         node.rightClick()
         let create = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Create Branch at Commit…", "在此创建分支…"])).firstMatch
+            format: "title IN %@", ["Create Branch…", "在此创建分支…"])).firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Delete Remote Branch…", "删除远端分支…"])).firstMatch.exists)
@@ -1204,7 +1277,7 @@ final class GitGraphUITests: XCTestCase {
         let copyOID = app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Copy Stash Hash", "复制储藏哈希"])).firstMatch
         let unsafe = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
+            format: "title IN %@", ["History", "历史"])).firstMatch
         XCTAssertTrue(pop.waitForExistence(timeout: 8))
         XCTAssertTrue(copyOID.waitForExistence(timeout: 8))
         XCTAssertFalse(unsafe.exists,
@@ -1296,7 +1369,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(pasteboard.setString("No worktree path", forType: .string))
         node.rightClick()
         let unsafe = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
+            format: "title IN %@", ["History", "历史"])).firstMatch
         app.typeKey("c", modifierFlags: [.command, .option])
         XCTAssertEqual(pasteboard.string(forType: .string), "No worktree path",
                        "The worktree graph node must not copy a filesystem path")
@@ -1466,7 +1539,7 @@ final class GitGraphUITests: XCTestCase {
         let delete = app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Delete Tag…", "删除标签…"])).firstMatch
         let unsafe = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
+            format: "title IN %@", ["History", "历史"])).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
         XCTAssertTrue(delete.waitForExistence(timeout: 8))
         XCTAssertFalse(unsafe.exists, "Tag badge context menu must not expose commit actions")
