@@ -45,6 +45,9 @@ final class Project: nonisolated Identifiable {
     let fileTree = FileTreeModel()
     /// nil until the project is first selected or its root is explicitly opened.
     var filesRootExpanded: Bool?
+    /// Manual Git section disclosure survives panel remounts while this project is open.
+    var gitCollapsedSections: Set<GitStatusModel.ChangeSection> = []
+    var gitGraphCollapsed = false
     @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
     let dock: DockWorkspaceModel
     private var storedTabs: [PaneTab] = []

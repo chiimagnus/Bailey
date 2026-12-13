@@ -57,10 +57,6 @@ struct GitPanel: View {
     @State private var dialogActionAfterDismissal: (@MainActor () -> Void)?
     @State private var gitNotice: GitNotice?
     @State private var remoteDiscardPreparation: Task<Void, Never>?
-    @State private var mergeCollapsed = false
-    @State private var stagedCollapsed = false
-    @State private var changesCollapsed = false
-    @State private var historyCollapsed = false
     @State private var scrollFocus = GitScrollFocus()
     @State private var changesContentHeight: CGFloat?
     @State private var changesViewportFraction: CGFloat?
@@ -137,12 +133,23 @@ struct GitPanel: View {
     private typealias VisibleChange = GitStatusModel.ChangeItem
 
     private var changesDisplay: GitStatusModel.ChangeDisplay {
-        var closed = Set<GitStatusModel.ChangeSection>()
-        if mergeCollapsed { closed.insert(.merge) }
-        if stagedCollapsed { closed.insert(.staged) }
-        if changesCollapsed { closed.insert(.unstaged) }
-        return model.displayChanges(mode: settings.gitViewMode, closed: closed)
+        model.displayChanges(mode: settings.gitViewMode, closed: project?.gitCollapsedSections ?? [])
     }
+
+    private func sectionDisclosure(_ section: GitStatusModel.ChangeSection) -> Binding<Bool> {
+        Binding(
+            get: { project?.gitCollapsedSections.contains(section) ?? false },
+            set: { collapsed in
+                if collapsed {
+                    project?.gitCollapsedSections.insert(section)
+                } else {
+                    project?.gitCollapsedSections.remove(section)
+                }
+            }
+        )
+    }
+
+    private var graphCollapsed: Bool { project?.gitGraphCollapsed ?? false }
 
     private var isGitActive: Bool {
         guard let project, manager.selectedProject === project,
@@ -228,7 +235,7 @@ struct GitPanel: View {
             clearGitPresentation()
         }
         .onChange(of: model.repositoryIdentity) {
-            resetRepositoryDrafts()
+            resetRepositoryPresentation()
         }
         .onChange(of: model.currentScope) {
             clearGitPresentation()
@@ -1663,7 +1670,7 @@ struct GitPanel: View {
         )
         let graphCommits = model.graphCommits
         let showsGraph = model.hasHead || !graphCommits.isEmpty
-        let graphExpanded = showsGraph && !historyCollapsed
+        let graphExpanded = showsGraph && !graphCollapsed
         return GeometryReader { geometry in
             let headerHeight = PanelSectionHeader.viewportHeight(panelFontScale)
             let available = max(0, geometry.size.height - headerHeight)
@@ -1716,12 +1723,12 @@ struct GitPanel: View {
                         title: String(localized: "GIT GRAPH", table: "Git"),
                         count: graphCommits.count,
                         isCollapsed: Binding(
-                            get: { historyCollapsed || graphHidden },
+                            get: { graphCollapsed || graphHidden },
                             set: { collapsed in
                                 if scrollFocus.reading != nil {
                                     restoreReadingSpace()
                                 } else {
-                                    historyCollapsed = collapsed
+                                    project?.gitGraphCollapsed = collapsed
                                 }
                             }
                         ),
@@ -1825,12 +1832,12 @@ struct GitPanel: View {
                         PanelSectionHeader(
                             title: String(localized: "MERGE CHANGES", table: "Sidebar"),
                             count: changes.mergeCount,
-                            isCollapsed: $mergeCollapsed,
+                            isCollapsed: sectionDisclosure(.merge),
                             actions: [],
                             actionsDisabled: model.isBusy,
                             menuActions: uncommittedMenuActions
                         )
-                        if !mergeCollapsed {
+                        if !changes.mergeRows.isEmpty {
                             changedFileRows(changes.mergeRows,
                                             allowsBatchMutation: allowsBatchMutation)
                         }
@@ -1839,7 +1846,7 @@ struct GitPanel: View {
                         PanelSectionHeader(
                             title: String(localized: "STAGED CHANGES", table: "Sidebar"),
                             count: changes.stagedCount,
-                            isCollapsed: $stagedCollapsed,
+                            isCollapsed: sectionDisclosure(.staged),
                             actions: [
                                 .init(
                                     systemImage: "minus",
@@ -1854,7 +1861,7 @@ struct GitPanel: View {
                             lineCounts: model.changeLineCounts(in: .staged),
                             lineCountsIdentifier: "bailey.git.changes.staged"
                         )
-                        if !stagedCollapsed {
+                        if !changes.stagedRows.isEmpty {
                             changedFileRows(changes.stagedRows,
                                             allowsBatchMutation: allowsBatchMutation)
                         }
@@ -1863,14 +1870,14 @@ struct GitPanel: View {
                         PanelSectionHeader(
                             title: String(localized: "CHANGES", table: "Sidebar"),
                             count: changes.changedCount,
-                            isCollapsed: $changesCollapsed,
+                            isCollapsed: sectionDisclosure(.unstaged),
                             actions: changeHeaderActions,
                             actionsDisabled: model.isBusy,
                             menuActions: uncommittedMenuActions,
                             lineCounts: model.changeLineCounts(in: .unstaged),
                             lineCountsIdentifier: "bailey.git.changes.unstaged"
                         )
-                        if !changesCollapsed {
+                        if !changes.changedRows.isEmpty {
                             changedFileRows(changes.changedRows,
                                             allowsBatchMutation: allowsBatchMutation)
                         }
@@ -2164,7 +2171,7 @@ struct GitPanel: View {
         if !visible.isEmpty, selectedChange.map({ visible.contains($0) }) != true {
             selectedChange = visible.first
         }
-        let prefersGraph = !historyCollapsed && (
+        let prefersGraph = !graphCollapsed && (
             scrollFocus.reading?.region == .graph
                 || (scrollFocus.reading == nil && (lastKeyboardRegion == .graph || visible.isEmpty))
         )
@@ -3193,14 +3200,10 @@ struct GitPanel: View {
             .accessibilityLabel(label)
     }
 
-    private func resetRepositoryDrafts() {
+    private func resetRepositoryPresentation() {
         operationExpanded = false
         operationTrigger = nil
         clearGitPresentation()
-        mergeCollapsed = false
-        stagedCollapsed = false
-        changesCollapsed = false
-        historyCollapsed = false
     }
 }
 

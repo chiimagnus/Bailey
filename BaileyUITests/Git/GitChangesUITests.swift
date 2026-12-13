@@ -14,6 +14,102 @@ final class GitChangesUITests: XCTestCase {
         refresh.click()
     }
 
+    func testSectionDisclosureSurvivesProjectSwitchAndGitPanelRemount() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let conflict = try fixture.file("conflicted.txt", text: "base\n")
+        let nested = try fixture.file("subproject/anchor.txt", text: "same repository\n")
+            .deletingLastPathComponent()
+        try fixture.initializeGit()
+        try fixture.git(["switch", "-c", "topic"])
+        try Data("topic\n".utf8).write(to: conflict)
+        try fixture.git(["commit", "-qam", "topic"])
+        try fixture.git(["switch", "main"])
+        try Data("main\n".utf8).write(to: conflict)
+        try fixture.git(["commit", "-qam", "main"])
+        XCTAssertThrowsError(try fixture.git(["merge", "--no-commit", "topic"]))
+        let stages = try fixture.git(["ls-files", "-u"])
+        XCTAssertEqual(String(decoding: stages, as: UTF8.self).split(separator: "\n").count, 3)
+        let staged = try fixture.file("staged.txt", text: "index\n")
+        try fixture.git(["add", "--", "staged.txt"])
+        let changed = try fixture.file("changed.txt", text: "worktree\n")
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        let status = try fixture.git(["status", "--porcelain=v1"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let titles = ["MERGE CHANGES", "STAGED CHANGES", "CHANGES", "GIT GRAPH"]
+        func header(_ title: String) -> XCUIElement { window.buttons[title].firstMatch }
+        func check(_ title: String, collapsed: Bool) {
+            let item = header(title)
+            let state = collapsed ? "Collapsed" : "Expanded"
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                item.exists && item.value as? String == state
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 15), .completed,
+                           "\(title) should be \(state): " + window.debugDescription)
+        }
+        func toggle(_ title: String, collapsed: Bool) {
+            check(title, collapsed: !collapsed)
+            header(title).click()
+            check(title, collapsed: collapsed)
+        }
+        func projectRow(_ path: URL) -> XCUIElement {
+            window.descendants(matching: .any).matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "value == %@", path.path)).firstMatch
+        }
+        func select(_ path: URL) {
+            let row = projectRow(path)
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.click()
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                row.exists && row.isSelected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+            app.typeKey("g", modifierFlags: [.command, .shift])
+        }
+
+        for title in titles { toggle(title, collapsed: true) }
+        app.typeKey("a", modifierFlags: [.command, .shift])
+        try WorkspaceUITestSupport.choose(nested, in: app)
+        select(nested)
+        // A second project in the same repository starts independently.
+        for title in titles { check(title, collapsed: false) }
+        toggle("CHANGES", collapsed: true)
+
+        select(fixture.root)
+        for title in titles { check(title, collapsed: true) }
+        select(nested)
+        for title in titles { check(title, collapsed: title == "CHANGES") }
+        select(fixture.root)
+        for title in titles { check(title, collapsed: true) }
+
+        // Hiding/remounting Git must not erase manual section choices.
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).waitForExistence(timeout: 15))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        for title in titles { check(title, collapsed: true) }
+
+        // A group that vanishes and later returns retains its project choice.
+        try FileManager.default.removeItem(at: changed)
+        XCTAssertTrue(header("CHANGES").waitForNonExistence(timeout: 25))
+        try Data("worktree\n".utf8).write(to: changed)
+        check("CHANGES", collapsed: true)
+        refreshGit(in: app)
+        for title in titles { check(title, collapsed: true) }
+
+        // Reopening each group still reveals its real content.
+        for title in titles { toggle(title, collapsed: false) }
+        for file in [conflict, staged, changed] {
+            XCTAssertTrue(WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+                .waitForExistence(timeout: 15))
+        }
+        XCTAssertTrue(window.scrollViews["bailey.git.graph.scroll"].waitForExistence(timeout: 15))
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try fixture.git(["ls-files", "-u"]), stages)
+        XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), status)
+    }
+
     func testChangesHeadersShowFileCountsThenLineStatisticsAndKeepThemWhenCollapsed() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

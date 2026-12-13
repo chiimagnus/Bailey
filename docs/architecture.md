@@ -71,7 +71,7 @@ Bailey 复用 SwiftUI Observation、AppKit、现有 Dock/Tab 与后端，不机�
 | 应用 | `BaileyApp`、`BaileyApplicationDelegate.workspace: WorkspaceApplication` | 唯一注册已存在的窗口、协调 Finder 路由、快照认领、保存与退出；不复制项目状态 |
 | 窗口 | `WindowRootView` 的 `WorkspaceWindowModel` | 每窗独立拥有布局、项目与动作、原生宿主；菜单不能操作后台窗口 |
 | Git 面板展示 | `ContentView` 持有 `GitStatusModel` | 跟随当前项目与机器身份，不因一次失败丢弃有效展示 |
-| 项目 | `Project` | 持有标签、文件树和组内排列／选择；视图重建不更换项目 |
+| 项目 | `Project` | 持有标签、文件树、Git 手动分组折叠和组内排列／选择；视图重建不更换项目 |
 | 标签内容 | `PaneTab` 及其 `TerminalSession`、`FileTab`、`DiffTab`、`BrowserTab` | 每个标签只有一份内容，原生对象随内容生存 |
 | 设置与主题 | `AppSettings`、`Theme` | 应用级共享状态是唯一来源；[设置页面](features/settings.md#设置界面)按职责装配，不再缓存另一份偏好 |
 | 长期隧道 | `TunnelManager` | 独立于某个终端或浏览器标签 |
