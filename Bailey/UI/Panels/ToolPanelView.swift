@@ -54,7 +54,6 @@ final class PanelSyncQueue {
 /// The native heading owns its intrinsic height; SwiftUI proposes its width.
 struct RemotePaneHeaderHost: NSViewRepresentable {
     let state: RemotePaneHeaderState
-    let directory: String?
     let fontScale: CGFloat
 
     func makeNSView(context: Context) -> RemotePaneHeaderView {
@@ -66,7 +65,6 @@ struct RemotePaneHeaderHost: NSViewRepresentable {
     func updateNSView(_ view: RemotePaneHeaderView, context: Context) {
         view.fontScale = fontScale
         if view.state != state { view.apply(state: state) }
-        view.workingDirectory = directory
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: RemotePaneHeaderView, context: Context) -> CGSize? {
@@ -100,8 +98,7 @@ struct ToolPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             if remoteHeaderState != .local {
-                RemotePaneHeaderHost(state: remoteHeaderState,
-                    directory: manager.selectedProject?.customDirectory, fontScale: panelFontScale)
+                RemotePaneHeaderHost(state: remoteHeaderState, fontScale: panelFontScale)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
             }

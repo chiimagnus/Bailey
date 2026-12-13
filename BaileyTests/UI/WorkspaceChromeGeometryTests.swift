@@ -9,8 +9,7 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
         let header = RemotePaneHeaderView(frame: .zero)
         let lamp = try XCTUnwrap(header.subviews.first)
         let labels = header.subviews.compactMap { $0 as? NSTextField }
-        XCTAssertEqual(labels.count, 2)
-        header.workingDirectory = "/fixture/long/project/path"
+        XCTAssertEqual(labels.count, 1)
         for scale in [CGFloat(1), 2, 0.75, 1] {
             header.fontScale = scale
             let states: [RemotePaneHeaderState] = [.connecting(destination: "user@host"), .connected(destination: "user@host"), .disconnected(destination: "user@host")]
@@ -21,7 +20,8 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
                 let connected = state == .connected(destination: "user@host")
                 XCTAssertEqual(lamp.isHidden, !connected)
                 XCTAssertEqual(labels[0].font?.pointSize ?? 0, 12 * scale, accuracy: 0.1)
-                XCTAssertEqual(labels[1].isHidden, !connected)
+                XCTAssertFalse(labels[0].stringValue.isEmpty)
+                XCTAssertTrue(labels[0].stringValue.contains("user@host"))
                 if connected {
                     XCTAssertEqual(lamp.frame.width, 6 * scale, accuracy: 0.5)
                     XCTAssertEqual(lamp.frame.height, 6 * scale, accuracy: 0.5)
@@ -48,11 +48,10 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
         }
     }
 
-    func testMountedRemoteHeadingMeasuresCurrentFontAndDirectory() async throws {
+    func testMountedRemoteHeadingMeasuresCurrentFontAndConnectionState() async throws {
         let destination = "user@host"
         let state = RemotePaneHeaderState.connected(destination: destination)
-        let directory = "/fixture/long/path/" + String(repeating: "directory/", count: 12)
-        let host = NSHostingView(rootView: RemoteHeadingFixture(state: state, directory: directory, scale: 1))
+        let host = NSHostingView(rootView: RemoteHeadingFixture(state: state, scale: 1))
         host.sizingOptions = []
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 320, height: 220),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -79,7 +78,7 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
         for scale in scales {
             for width in [CGFloat(120), 320, 720] {
                 window.setContentSize(CGSize(width: width, height: 220))
-                host.rootView = RemoteHeadingFixture(state: state, directory: directory, scale: scale)
+                host.rootView = RemoteHeadingFixture(state: state, scale: scale)
                 try await settle()
                 XCTAssertTrue(heading(host) === header)
                 XCTAssertEqual(header.bounds.height, header.fittingSize.height, accuracy: 1)
@@ -96,17 +95,18 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
                     }
                 }
                 let connectedHeight = header.bounds.height
-                host.rootView = RemoteHeadingFixture(state: state, directory: nil, scale: scale)
-                try await settle()
-                XCTAssertTrue(heading(host) === header)
-                XCTAssertLessThan(header.bounds.height, connectedHeight)
-                host.rootView = RemoteHeadingFixture(state: .disconnected(destination: destination), directory: directory, scale: scale)
-                try await settle()
-                XCTAssertTrue(heading(host) === header)
-                XCTAssertLessThan(header.bounds.height, connectedHeight)
+                for connectionState in [RemotePaneHeaderState.connecting(destination: destination), .disconnected(destination: destination)] {
+                    host.rootView = RemoteHeadingFixture(state: connectionState, scale: scale)
+                    try await settle()
+                    XCTAssertTrue(heading(host) === header)
+                    XCTAssertEqual(header.bounds.height, connectedHeight, accuracy: 1)
+                    let labels = header.subviews.compactMap { $0 as? NSTextField }
+                    XCTAssertEqual(labels.count, 1)
+                    XCTAssertTrue(labels[0].stringValue.contains(destination))
+                }
             }
         }
-        host.rootView = RemoteHeadingFixture(state: state, directory: directory, scale: 1)
+        host.rootView = RemoteHeadingFixture(state: state, scale: 1)
         try await settle()
         XCTAssertEqual(header.bounds.height, standard, accuracy: 1)
     }
@@ -139,12 +139,11 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
 
 private struct RemoteHeadingFixture: View {
     let state: RemotePaneHeaderState
-    let directory: String?
     let scale: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
-            RemotePaneHeaderHost(state: state, directory: directory, fontScale: scale)
+            RemotePaneHeaderHost(state: state, fontScale: scale)
             Color.clear.frame(maxHeight: .infinity)
         }
     }

@@ -262,7 +262,7 @@ struct GitPanel: View {
                 Image(systemName: "arrow.triangle.branch")
                     .panelFont(size: 11, weight: .medium)
                     .foregroundStyle(themeAccent)
-                PanelHeader(title: String(localized: "Git Manager", table: "Sidebar"), subtitle: model.rootPath)
+                headerTitle(String(localized: "Git Manager", table: "Sidebar"))
             }
             // User operations surface progress in their initiating control.
             // Keep repository discovery here because it has no trigger button.
@@ -291,6 +291,13 @@ struct GitPanel: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private func headerTitle(_ title: String) -> some View {
+        Text(title)
+            .panelFont(size: 12, weight: .semibold)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var branchMenu: some View {
@@ -326,10 +333,7 @@ struct GitPanel: View {
                         operationProgressView()
                     }
                 }
-                PanelHeader(
-                    title: model.branch ?? String(localized: "Detached HEAD", table: "Sidebar"),
-                    subtitle: model.rootPath
-                )
+                headerTitle(model.branch ?? String(localized: "Detached HEAD", table: "Sidebar"))
             }
             .contentShape(Rectangle())
         }
