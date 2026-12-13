@@ -504,9 +504,12 @@ private struct EmptyDockGroup: View {
                 else { Color.clear }
                 if showsAddProject {
                     WorkspaceEmptyState(
-                        subject: .workspace(AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil),
-                        action: manager.chooseFolders
-                    )
+                        subject: .workspace(AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil)
+                    ) {
+                        Button(String(localized: "Add Projects…", table: "Interface"), action: manager.chooseFolders)
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("bailey.emptyState.addFolder")
+                    }
                 }
             }
         }
@@ -515,7 +518,7 @@ private struct EmptyDockGroup: View {
     }
 }
 
-private struct WorkspaceEmptyState: View {
+private struct WorkspaceEmptyState<Action: View>: View {
     enum Subject {
         case workspace(WorkspaceWindowModel.Space?)
         case project(name: String, isRemote: Bool)
@@ -530,33 +533,13 @@ private struct WorkspaceEmptyState: View {
         var hint: String {
             switch self {
             case .workspace: String(localized: "Drop a folder here to add it as a project.", table: "Interface")
-            case .project: String(localized: "Drag a Tab Here or Add a Tab", table: "Interface")
-            }
-        }
-
-        var buttonTitle: String {
-            switch self {
-            case .workspace: String(localized: "Add Projects…", table: "Interface")
-            case .project: String(localized: "Add Tab", table: "Interface")
-            }
-        }
-
-        var buttonID: String {
-            switch self {
-            case .workspace: "bailey.emptyState.addFolder"
-            case .project: "bailey.emptyState.addTab"
+            case .project: String(localized: "Drag a Tab Here or Open a New Tab", table: "Interface")
             }
         }
     }
 
     let subject: Subject
-    let action: () -> Void
-
-    private var addButton: some View {
-        Button(subject.buttonTitle, action: action)
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier(subject.buttonID)
-    }
+    @ViewBuilder let action: () -> Action
 
     var body: some View {
         ViewThatFits(in: .vertical) {
@@ -588,11 +571,11 @@ private struct WorkspaceEmptyState: View {
                         .foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
-                addButton
+                action()
             }
             .frame(maxWidth: 280)
             .fixedSize(horizontal: false, vertical: true)
-            addButton
+            action()
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -610,8 +593,7 @@ struct DockTabGroupView: View {
     var leadingInset = DockMetrics.standard.itemSpacing
     var trailingInset = DockMetrics.standard.itemSpacing
     var showsProjectIdentity = false
-    @State private var showingPanelPicker = false
-    @FocusState private var panelPickerFocus: Bool
+    @State private var isNewTabHovered = false
     @State private var isGroupHovered = false
     @FocusState private var focusedHeaderAction: HeaderAction?
     @State private var tabKeyboard = TreeKeyboardOwner()
@@ -625,7 +607,7 @@ struct DockTabGroupView: View {
     @GestureState private var isTabDragging = false
     @Environment(\.controlActiveState) private var controlActiveState
 
-    private enum HeaderAction: Hashable { case addPanel, diffLayout }
+    private enum HeaderAction: Hashable { case newTab, diffLayout }
 
     private nonisolated struct TabFrame: Equatable, Sendable {
         let projectID: UUID
@@ -635,8 +617,7 @@ struct DockTabGroupView: View {
     private var active: DockItem? { group.selected }
 
     private var showsHeaderActions: Bool {
-        showingPanelPicker
-            || (isProjectActive && (isFocused || isGroupHovered || tabKeyboardFocused || focusedHeaderAction != nil))
+        isProjectActive && (isFocused || isGroupHovered || tabKeyboardFocused || focusedHeaderAction != nil)
     }
     // Appearance follows reactive window and Dock state; commands revalidate
     // their current target, while canFocusGroup grants native input separately.
@@ -716,7 +697,6 @@ struct DockTabGroupView: View {
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
         .onChange(of: project.id) {
-            showingPanelPicker = false
             focusedHeaderAction = nil
             markdownOutlineTab = nil
             dragGestureItem = nil
@@ -735,12 +715,20 @@ struct DockTabGroupView: View {
             let fitsAdd = available >= minimumTabWidth + buttonSlot
             let fitsDiff = comparison != nil && available >= minimumTabWidth + 2 * buttonSlot
             let actionsWidth = (fitsAdd ? buttonSlot : 0) + (fitsDiff ? buttonSlot : 0)
-            HStack(spacing: spacing) {
-                tabStrip(maxWidth: available - actionsWidth)
-                if fitsDiff, let (tabID, diff) = comparison {
-                    headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
+            let maxTabWidth = available - actionsWidth
+            let tabWidth = group.items.isEmpty ? 0
+                : tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
+            HStack(spacing: 0) {
+                HStack(spacing: spacing) {
+                    tabStrip(maxWidth: tabWidth)
+                    if fitsAdd { headerAction(.newTab) { headerNewTabMenu } }
+                    if fitsDiff, let (tabID, diff) = comparison {
+                        headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
+                    }
                 }
-                if fitsAdd { headerAction(.addPanel) { panelAddButton } }
+                WindowDragArea()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: metrics.headerHeight)
             }
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
@@ -789,110 +777,90 @@ struct DockTabGroupView: View {
         .accessibilityIdentifier("bailey.diff.layout")
     }
 
-    private var panelAddButton: some View {
-        ChromeIconButton(
-            systemImage: "plus",
-            tooltip: String(localized: "Add Tab", table: "Interface"),
-            fontSize: 10, fontWeight: .semibold
-        ) { showingPanelPicker.toggle() }
-        .accessibilityLabel(String(localized: "Add Tab", table: "Interface"))
-        .accessibilityIdentifier("bailey.dock.addPanel")
-        .popover(isPresented: $showingPanelPicker, arrowEdge: .bottom) {
-            VStack(spacing: 2) {
-                openFileButton
-                newItemButton(isDirectory: false)
-                newItemButton(isDirectory: true)
-                Button {
-                    showingPanelPicker = false
-                    project.newSession(inGroup: group.id)
-                } label: {
-                    HStack {
-                        Label(String(localized: "New Terminal", table: "Interface"), systemImage: "terminal")
-                        Spacer(minLength: 0)
-                        if let binding = AppSettings.shared.shortcutBinding(for: .newTerminal) {
-                            Text(verbatim: binding.displayText).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(7)
-                    .contentShape(Rectangle())
+    private var headerNewTabMenu: some View {
+        newTabMenu {
+            Image(systemName: "plus")
+                .font(.system(size: 10 * metrics.scale, weight: .semibold))
+                .foregroundStyle(isNewTabHovered ? .primary : .secondary)
+                .frame(width: metrics.itemHeight, height: metrics.itemHeight)
+                .background {
+                    RoundedRectangle(cornerRadius: 6 * metrics.scale)
+                        .fill(isNewTabHovered ? Color.primary.opacity(0.08) : .clear)
                 }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                let tools = manager.dockLayout.availableTools
-                if !tools.isEmpty { Divider() }
-                ForEach(tools, id: \.self) { item in
-                    Button {
-                        showingPanelPicker = false
-                        project.dock.place(item, in: group.id)
-                    } label: {
-                        HStack {
-                            Label(item.label(project: project), systemImage: item.symbol)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(7)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                }
-            }
-            .padding(6)
-            .frame(width: 170)
-            .background {
-                Color.clear
-                    .focusable()
-                    .focusEffectDisabled()
-                    .focused($panelPickerFocus)
-            }
-            .defaultFocus($panelPickerFocus, true)
-            .onExitCommand { showingPanelPicker = false }
-        }
-    }
-
-    private var openFileButton: some View {
-        Button {
-            showingPanelPicker = false
-            manager.chooseFiles(inGroup: (projectID: project.id, groupID: group.id))
-        } label: {
-            HStack {
-                Label(String(localized: "Open File…", table: "Interface"), systemImage: "doc")
-                Spacer(minLength: 0)
-                if let binding = AppSettings.shared.shortcutBinding(for: .openFile) {
-                    Text(verbatim: binding.displayText).foregroundStyle(.secondary)
-                }
-            }
-            .padding(7)
-            .contentShape(Rectangle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
+        .onHover { isNewTabHovered = $0 }
+        .tooltip(String(localized: "New Tab", table: "Interface"))
+        .accessibilityLabel(String(localized: "New Tab", table: "Interface"))
+        .accessibilityIdentifier("bailey.dock.newTab")
+    }
+
+    private var canUseNewTabMenu: Bool {
+        manager.acceptsDockDestination((projectID: project.id, groupID: group.id))
+            && !project.dock.hiddenGroupIDs.contains(group.id)
+    }
+
+    private func newTabMenu<LabelContent: View>(@ViewBuilder label: () -> LabelContent) -> some View {
+        let settings = AppSettings.shared
+        return Menu {
+            Button {
+                guard canUseNewTabMenu else { return }
+                manager.chooseFiles(inGroup: (projectID: project.id, groupID: group.id))
+            } label: {
+                Label(String(localized: "Open File…", table: "Interface"), systemImage: "doc")
+            }
+            .keyboardShortcut(settings.shortcut(for: .openFile))
+            newItemButton(isDirectory: false)
+            newItemButton(isDirectory: true)
+            Button {
+                guard canUseNewTabMenu else { return }
+                project.newSession(inGroup: group.id)
+            } label: {
+                Label(String(localized: "New Terminal", table: "Interface"), systemImage: "terminal")
+            }
+            .keyboardShortcut(settings.shortcut(for: .newTerminal))
+            let tools = manager.dockLayout.availableTools
+            if !tools.isEmpty { Divider() }
+            ForEach(tools, id: \.self) { item in
+                Button {
+                    guard canUseNewTabMenu, manager.dockLayout.availableTools.contains(item) else { return }
+                    project.dock.place(item, in: group.id)
+                } label: {
+                    Label(item.label(project: project), systemImage: item.symbol)
+                }
+            }
+        } label: {
+            label()
+        }
+        .menuIndicator(.hidden)
+        .menuOrder(.fixed)
     }
 
     private func newItemButton(isDirectory: Bool) -> some View {
         Button {
-            showingPanelPicker = false
             Task {
-                guard manager.selectedProjectID == project.id else { return }
+                guard canUseNewTabMenu else { return }
                 if isDirectory { await manager.newFolder() }
                 else { await manager.newFile() }
             }
         } label: {
-            HStack {
-                Label(
-                    isDirectory ? String(localized: "New Folder…", table: "Sidebar")
-                        : String(localized: "New File…", table: "Sidebar"),
-                    systemImage: isDirectory ? "folder.badge.plus" : "doc.badge.plus"
-                )
-                Spacer(minLength: 0)
-                if let binding = AppSettings.shared.shortcutBinding(for: isDirectory ? .newFolder : .newFile) {
-                    Text(verbatim: binding.displayText).foregroundStyle(.secondary)
-                }
-            }
-            .padding(7)
-            .contentShape(Rectangle())
+            Label(
+                isDirectory ? String(localized: "New Folder…", table: "Sidebar")
+                    : String(localized: "New File…", table: "Sidebar"),
+                systemImage: isDirectory ? "folder.badge.plus" : "doc.badge.plus"
+            )
         }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
+        .keyboardShortcut(AppSettings.shared.shortcut(for: isDirectory ? .newFolder : .newFile))
+    }
+
+    private var emptyNewTabMenu: some View {
+        newTabMenu {
+            Text(String(localized: "New Tab", table: "Interface"))
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("bailey.emptyState.newTab")
     }
 
     private struct TabReference {
@@ -982,12 +950,6 @@ struct DockTabGroupView: View {
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .frame(width: maxWidth, alignment: .leading)
             .clipped()
-            .overlay(alignment: .trailing) {
-                let contentWidth = group.items.isEmpty ? 0 : tabStripContentWidth
-                if (group.items.isEmpty || contentWidth > 0) && contentWidth < maxWidth {
-                    WindowDragArea().frame(width: maxWidth - contentWidth, height: metrics.headerHeight)
-                }
-            }
             .background(TreeKeyboardHost(
                 owner: tabKeyboard, onKeyDown: handleTabKey,
                 onFocusChanged: { focused in
@@ -1385,15 +1347,13 @@ struct DockTabGroupView: View {
         Group {
             if showsProjectIdentity {
                 WorkspaceEmptyState(subject: .project(name: project.name, isRemote: project.sshHost != nil)) {
-                    showingPanelPicker = true
+                    emptyNewTabMenu
                 }
             } else {
                 VStack(spacing: 10) {
-                    Text(String(localized: "Drag a Tab Here or Add a Tab", table: "Interface"))
+                    Text(String(localized: "Drag a Tab Here or Open a New Tab", table: "Interface"))
                         .foregroundStyle(.secondary)
-                    Button(String(localized: "Add Tab", table: "Interface")) {
-                        showingPanelPicker = true
-                    }
+                    emptyNewTabMenu
                 }
                 .font(.system(size: 12 * metrics.scale))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

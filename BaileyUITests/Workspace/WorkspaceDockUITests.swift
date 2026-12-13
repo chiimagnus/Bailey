@@ -461,7 +461,7 @@ final class WorkspaceDockUITests: XCTestCase {
         ))
         func expectEmptyAction(_ visible: Bool) {
             let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                (WorkspaceUITestSupport.dockAddButton(in: window, within: emptyRange) != nil) == visible
+                (WorkspaceUITestSupport.dockNewTabMenu(in: window, within: emptyRange) != nil) == visible
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 5), .completed)
         }
@@ -482,7 +482,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 12))
         editor.click()
         let rightRange = files.frame.minX..<window.frame.maxX
-        XCTAssertNil(WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange))
+        XCTAssertNil(WorkspaceUITestSupport.dockNewTabMenu(in: window, within: rightRange))
         let rightEdge = window.otherElements.matching(identifier: "bailey.dock.divider")
             .allElementsBoundByIndex.map(\.frame.midX).max()
         let edge = try XCTUnwrap(rightEdge)
@@ -491,26 +491,26 @@ final class WorkspaceDockUITests: XCTestCase {
             dy: window.frame.height * 0.65
         )).hover()
         let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange) != nil
+            WorkspaceUITestSupport.dockNewTabMenu(in: window, within: rightRange) != nil
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed,
-                       "Hovering the pane body, not just its header, must reveal Add Tab")
+                       "Hovering the pane body, not just its header, must reveal New Tab")
         app.typeKey("a", modifierFlags: .command)
         app.typeText("editor kept focus\n")
         XCTAssertEqual(editor.value as? String, "editor kept focus\n",
                        "Hover must leave real keyboard input in the editor")
         editor.hover()
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange) == nil
+            WorkspaceUITestSupport.dockNewTabMenu(in: window, within: rightRange) == nil
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
         XCTAssertEqual(try Data(contentsOf: file), Data("let initial = 1\n".utf8))
     }
 
-    func testAddPanelHintsDoNotDependOnTheClickedGroupsContentFocus() throws {
+    func testNewTabMenuUsesNativeActionsWithoutChangingEditorFocusOnCancel() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let file = try fixture.file("popover.swift", text: "let value = 1\n")
+        let file = try fixture.file("new-tab-menu.swift", text: "let value = 1\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
             project: fixture.root, clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
@@ -524,26 +524,34 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 12))
         editor.click()
         files.hover()
-        let addControl = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
-            in: window, within: files.frame.minX..<window.frame.maxX
+        let boundary = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.map(\.frame.midX).min())
+        let addControl = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabMenu(
+            in: window, within: window.frame.minX..<boundary
         ))
+        XCTAssertEqual(addControl.label, "New Tab")
+        XCTAssertEqual(addControl.frame.minX - files.frame.maxX, 4, accuracy: 2)
         addControl.click()
-        let popup = app.popovers.firstMatch
-        XCTAssertTrue(popup.waitForExistence(timeout: 8))
-        let labels = popup.buttons.allElementsBoundByIndex.map(\.label)
-        for (title, shortcut) in [("Open File", "⌘O"), ("New File", "⌘N"),
-                                  ("New Folder", "⌥⌘N"), ("New Terminal", "⌘T")] {
-            XCTAssertTrue(labels.contains { $0.hasPrefix(title) && $0.contains(shortcut) },
-                          "Missing hint for \(title): \(labels)")
+        let terminalAction = app.menuItems["New Terminal"].firstMatch
+        XCTAssertTrue(terminalAction.waitForExistence(timeout: 8))
+        for title in ["Open File…", "New File…", "New Folder…"] {
+            XCTAssertTrue(app.menuItems[title].firstMatch.exists, "Missing native menu item: \(title)")
         }
-        let pointerOpened = XCTAttachment(screenshot: popup.screenshot())
-        pointerOpened.name = "Add Tab opened by pointer, without artificial first-row focus"
-        pointerOpened.lifetime = .keepAlways
-        add(pointerOpened)
-        app.typeKey(.tab, modifierFlags: [])
+        XCTAssertFalse(app.popovers.firstMatch.exists)
+        app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(terminalAction.waitForNonExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, "let value = 1\n")
+        // Closed menus in hovered panes must not override the active group's system shortcut.
+        let editorRange = editor.frame.minX..<editor.frame.maxX
+        files.hover()
+        app.typeKey("t", modifierFlags: .command)
+        let terminal = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
+        XCTAssertTrue(terminal.waitForExistence(timeout: 12))
+        XCTAssertTrue(editorRange.contains(terminal.frame.midX),
+                      "The system New Terminal shortcut must target the active editor group")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(terminal.waitForNonExistence(timeout: 10))
         XCTAssertEqual(try Data(contentsOf: file), Data("let value = 1\n".utf8))
     }
 
@@ -565,14 +573,14 @@ final class WorkspaceDockUITests: XCTestCase {
             .map { $0.0..<$0.1 }
 
         func action(in column: Int) -> XCUIElement? {
-            WorkspaceUITestSupport.dockAddButton(in: window, within: ranges[column])
+            WorkspaceUITestSupport.dockNewTabMenu(in: window, within: ranges[column])
         }
         func expectAction(in column: Int, visible: Bool) throws -> XCUIElement? {
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 (action(in: column) != nil) == visible
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 6), .completed,
-                           "Incorrect Add Tab visibility in column \(column)")
+                           "Incorrect New Tab visibility in column \(column)")
             return action(in: column)
         }
 
@@ -583,7 +591,7 @@ final class WorkspaceDockUITests: XCTestCase {
             dy: window.frame.height * 0.6
         )).hover()
         let empty = try XCTUnwrap(try expectAction(in: 1, visible: true),
-                                  "An unfocused empty split reveals Add Tab only while hovered")
+                                  "An unfocused empty split reveals New Tab only while hovered")
         let emptyControlY = empty.frame.midY
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 12))
@@ -605,11 +613,10 @@ final class WorkspaceDockUITests: XCTestCase {
         let rightFrame = right.frame
         _ = try expectAction(in: 0, visible: false)
         right.click()
-        let terminal = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal")).firstMatch
+        let terminal = app.menuItems["New Terminal"].firstMatch
         XCTAssertTrue(terminal.waitForExistence(timeout: 8))
         terminal.hover()
-        XCTAssertTrue(terminal.isHittable, "Moving into the popover must keep it usable")
-        _ = try expectAction(in: 2, visible: true)
+        XCTAssertTrue(terminal.isHittable, "Moving into the native menu must keep it usable")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(terminal.waitForNonExistence(timeout: 8))
         editor.click()
@@ -767,18 +774,18 @@ final class WorkspaceDockUITests: XCTestCase {
         expectResize(from: initial, label: "Middle")
         let expanded = window.frame
 
-        // Hover the pane before reading the stable Add Tab slot.
+        // Hover the pane before reading the stable New Tab slot.
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         git.hover()
         let rightBoundary = try XCTUnwrap(try dividers().last).frame.midX
-        let rightPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+        let rightPlus = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabMenu(
             in: window, within: rightBoundary..<expanded.maxX
         ))
-        let rightTabEnd = git.frame.maxX
-        let rightGap = rightPlus.frame.minX - rightTabEnd
-        XCTAssertGreaterThan(rightGap, 0, "The right group must retain a hittable blank header")
-        doubleClickBlank(at: rightTabEnd + rightGap / 2)
+        XCTAssertEqual(rightPlus.frame.minX - git.frame.maxX, 4, accuracy: 2)
+        let rightGap = expanded.maxX - rightPlus.frame.maxX
+        XCTAssertGreaterThan(rightGap, 8, "The right group must retain a hittable blank header")
+        doubleClickBlank(at: rightPlus.frame.maxX + rightGap / 2)
         expectResize(from: expanded, label: "Right")
         let restored = window.frame
         let restoredDividers = try dividers()
@@ -789,12 +796,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let projects = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         projects.hover()
         let leftBoundary = try XCTUnwrap(try dividers().first).frame.midX
-        let leftPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+        let leftPlus = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabMenu(
             in: window, within: expandedAgain.minX..<leftBoundary
         ))
-        let leftGap = leftPlus.frame.minX - projects.frame.maxX
-        XCTAssertGreaterThan(leftGap, 0, "The left group must retain a hittable blank header")
-        doubleClickBlank(at: projects.frame.maxX + leftGap / 2)
+        XCTAssertEqual(leftPlus.frame.minX - projects.frame.maxX, 4, accuracy: 2)
+        let leftGap = leftBoundary - leftPlus.frame.maxX
+        XCTAssertGreaterThan(leftGap, 8, "The left group must retain a hittable blank header")
+        doubleClickBlank(at: leftPlus.frame.maxX + leftGap / 2)
         expectResize(from: expandedAgain, label: "Left")
     }
 
@@ -2169,7 +2177,7 @@ final class WorkspaceDockUITests: XCTestCase {
             clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         let title = window.staticTexts["bailey.emptyState.title"]
-        let add = window.buttons["bailey.emptyState.addTab"]
+        let add = window.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch
         func expectEmpty(_ name: String) {
             XCTAssertTrue(title.waitForExistence(timeout: 10), window.debugDescription)
             XCTAssertEqual(title.label, name)
@@ -2208,8 +2216,8 @@ final class WorkspaceDockUITests: XCTestCase {
         expectEmpty("Alpha")
         XCTAssertFalse(other.exists)
         add.click()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal"))
-            .firstMatch.waitForExistence(timeout: 5), "The empty project must retain the Add Tab action")
+        XCTAssertTrue(app.menuItems["New Terminal"].firstMatch.waitForExistence(timeout: 5),
+                      "The empty project must retain the New Tab menu")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "alpha")
         XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "beta")
@@ -2946,18 +2954,10 @@ final class WorkspaceDockUITests: XCTestCase {
         return Data(rgb)
     }
 
-    func testRetiredLayoutSettingsDoNotChangeDefaultWindowAndAddPanelActions() throws {
+    func testNewTabMenuOpensTerminalAndRestoresMissingTool() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
-        workspace.groups = ["projects,files,git"]
-        workspace.selected = ["projects"]
-        workspace.weights = [1]
-        workspace.add-actions = ["projects", "session"]
-        workspace.edge-threshold = 0.4
-        """)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
-            configurationHome: fixture.root, project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let window = app.windows.firstMatch
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
         XCTAssertTrue(window.waitForExistence(timeout: 15))
@@ -2965,14 +2965,14 @@ final class WorkspaceDockUITests: XCTestCase {
         func middlePlus() throws -> XCUIElement {
             let boundaries = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
             XCTAssertEqual(boundaries.count, 2)
-            return try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+            return try XCTUnwrap(WorkspaceUITestSupport.dockNewTabMenu(
                 in: window, within: boundaries[0]..<boundaries[1]
             ))
         }
         try middlePlus().click()
-        let terminalAction = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal")).firstMatch
+        let terminalAction = app.menuItems["New Terminal"].firstMatch
         XCTAssertTrue(terminalAction.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open File")).firstMatch.exists)
+        XCTAssertTrue(app.menuItems["Open File…"].firstMatch.exists)
         terminalAction.click()
         let terminal = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
@@ -2985,7 +2985,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(git.waitForNonExistence(timeout: 10))
         terminal.hover()
         try middlePlus().click()
-        let addGit = app.buttons["Git Manager"]
+        let addGit = app.menuItems["Git Manager"].firstMatch
         XCTAssertTrue(addGit.waitForExistence(timeout: 10))
         addGit.click()
         XCTAssertTrue(git.waitForExistence(timeout: 10))

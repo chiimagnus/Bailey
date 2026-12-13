@@ -1345,7 +1345,8 @@ final class GitPanelVisibilityTests: XCTestCase {
         window.displayIfNeeded()
         let scrolling = try XCTUnwrap(graphViewport(in: host))
         let initialHistoryCount = model.recentCommits.count
-        while (scrolling.documentView?.frame.height ?? 0) < CGFloat(initialHistoryCount) * 38,
+        let rowHeight = RecentCommitsView.commitRowHeight(CGFloat(PanelTypography.scale(for: AppSettings.shared.panelFontSize)))
+        while (scrolling.documentView?.frame.height ?? 0) < CGFloat(initialHistoryCount) * rowHeight,
               Date() < historyDeadline {
             try await Task.sleep(for: .milliseconds(20))
             host.layoutSubtreeIfNeeded()
@@ -1376,9 +1377,9 @@ final class GitPanelVisibilityTests: XCTestCase {
             }
             let pageDeadline = Date().addingTimeInterval(15)
             while model.recentCommits.count <= priorCount || model.isLoadingMoreCommits
-                    || (scrolling.documentView?.frame.height ?? 0) < CGFloat(model.recentCommits.count) * 38 {
+                    || (scrolling.documentView?.frame.height ?? 0) < CGFloat(model.recentCommits.count) * rowHeight {
                 guard Date() < pageDeadline else {
-                    XCTFail("Real Git Graph pagination did not finish page \(page)")
+                    XCTFail("Real Git Graph pagination did not finish page \(page): count=\(model.recentCommits.count), loading=\(model.isLoadingMoreCommits), refreshing=\(model.isRefreshing), more=\(model.hasMoreRecentCommits), offset=\(scrolling.contentView.bounds.minY), visible=\(scrolling.contentView.bounds.height), document=\(scrolling.documentView?.frame.height ?? 0)")
                     return
                 }
                 try await Task.sleep(for: .milliseconds(40))
@@ -1431,9 +1432,20 @@ final class GitPanelVisibilityTests: XCTestCase {
         )?.usingColorSpace(.deviceRGB))
         let sx = CGFloat(bitmap.pixelsWide) / host.bounds.width
         let sy = CGFloat(bitmap.pixelsHigh) / host.bounds.height
+        let clip = liveScroll.contentView
+        let rect = host.convert(clip.bounds, from: clip)
+        let top = host.isFlipped ? rect.minY - host.bounds.minY : host.bounds.maxY - rect.maxY
+        let firstY = max(0, Int((top * sy).rounded(.up)))
+        let lastY = min(bitmap.pixelsHigh, Int(((top + min(rowHeight, rect.height)) * sy).rounded(.down)))
+        let firstX = max(0, Int((rect.minX - host.bounds.minX + 20) * sx))
+        let lastX = min(bitmap.pixelsWide, Int((rect.maxX - host.bounds.minX - 10) * sx))
+        guard firstY < lastY, firstX < lastX else {
+            XCTFail("The real Dock Graph has no visible commit-row region")
+            return
+        }
         var commitPixels = 0
-        for y in Int(290 * sy)..<Int(360 * sy) {
-            for x in Int(705 * sx)..<Int(890 * sx) {
+        for y in firstY..<lastY {
+            for x in firstX..<lastX {
                 guard let rgb = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
                 else { continue }
                 if max(abs(rgb.redComponent - background.redComponent),

@@ -522,6 +522,10 @@ final class AppIdentityTests: XCTestCase {
         let commit = try XCTUnwrap(git.items.first {
             $0.keyEquivalent == "\r" && $0.keyEquivalentModifierMask == .command
         })
+        let refresh = try XCTUnwrap(git.items.first {
+            $0.title == String(localized: "Refresh Git Status", table: "Sidebar")
+        })
+        XCTAssertTrue(refresh.keyEquivalent.isEmpty)
         let layout = try XCTUnwrap(git.items.first {
             $0.title == String(localized: "Diff Layout", table: "Git")
         })
@@ -536,9 +540,10 @@ final class AppIdentityTests: XCTestCase {
                     && $0.keyEquivalentModifierMask == action.keyEquivalentModifierMask
             }.count, 1)
         }
-        XCTAssertEqual(git.items.filter { !$0.isSeparatorItem }.count, 3)
+        let gitTitles = [stageAll.title, commit.title, refresh.title, layout.title]
+        XCTAssertEqual(git.items.filter { !$0.isSeparatorItem }.map(\.title), gitTitles)
         XCTAssertFalse(main.items.contains { $0.title == "Git" })
-        XCTAssertFalse(file.items.contains { [stageAll.title, commit.title, layout.title].contains($0.title) })
+        XCTAssertFalse(file.items.contains { gitTitles.contains($0.title) })
         XCTAssertFalse(items.contains {
             ["1", "2"].contains($0.keyEquivalent)
                 && $0.keyEquivalentModifierMask == [.command, .option]
