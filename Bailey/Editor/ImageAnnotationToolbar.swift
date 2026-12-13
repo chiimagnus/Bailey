@@ -204,7 +204,7 @@ struct ImageAnnotationToolbar: View {
                 .accessibilityIdentifier("bailey.annotation.fontSize")
                 .disabled(document.textEdit != nil)
                 Menu {
-                    ForEach(ImageAnnotationTextStyle.choices, id: \.self) { style in
+                    ForEach(ImageAnnotationTextStyle.allCases, id: \.self) { style in
                         Button {
                             document.setTextStyle(style)
                             focusCanvas()
@@ -323,7 +323,7 @@ struct ImageAnnotationToolbar: View {
             }
             if document.canEditRedactionStrength {
                 Slider(value: Binding(get: { document.redactionStrength }, set: document.setRedactionStrength),
-                       in: ImageAnnotationDocument.redactionStrengthRange, onEditingChanged: { editing in
+                       in: ImageAnnotationLayer.redactionStrengthRange, onEditingChanged: { editing in
                     document.editRedactionStrength(editing)
                     if !editing { focusCanvas() }
                 }) {
@@ -579,13 +579,6 @@ private extension ImageAnnotationTextStyle {
         case .box: String(localized: "Box", table: "Editor")
         case .monoBox: String(localized: "Mono Box", table: "Editor")
         case .roundedBox: String(localized: "Rounded Box", table: "Editor")
-        case .plain: String(localized: "Plain Text", table: "Editor")
-        case .bold: String(localized: "Bold Text", table: "Editor")
-        case .monospaced: String(localized: "Monospaced Text", table: "Editor")
-        case .outlined: String(localized: "Outlined Text", table: "Editor")
-        case .darkLabel: String(localized: "Dark Label", table: "Editor")
-        case .lightLabel: String(localized: "Light Label", table: "Editor")
-        case .colorLabel: String(localized: "Color Label", table: "Editor")
         }
     }
 }

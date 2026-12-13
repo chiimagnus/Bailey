@@ -731,20 +731,10 @@ private struct ImageAnnotationTextEntry: View {
         }
     }
 
-    private var foreground: Color {
-        switch draft.style {
-        case .darkLabel: .white
-        case .lightLabel: .black
-        case .colorLabel: draft.color == .white || draft.color == .yellow ? .black : .white
-        default: Color(cgColor: draft.color.cgColor)
-        }
-    }
+    private var foreground: Color { Color(cgColor: draft.color.cgColor) }
 
     private var background: Color {
         switch draft.style {
-        case .darkLabel: .black
-        case .lightLabel: .white
-        case .colorLabel: Color(cgColor: draft.color.cgColor)
         case .box, .monoBox, .roundedBox: draft.color == .white ? .black : .white
         default: .clear
         }
