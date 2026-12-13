@@ -110,6 +110,7 @@ struct ToolPanelView: View {
                 manager: manager,
                 project: manager.selectedProject,
                 sshHost: manager.selectedProject?.sshHost,
+                lineStatisticsEnabled: applicationIsActive,
                 openFile: { manager.openFile($0) },
                 openDiff: { entry, staged in
                     manager.openDiff(

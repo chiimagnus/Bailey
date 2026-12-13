@@ -79,6 +79,67 @@ final class GitStatusModelTests: XCTestCase {
         }
     }
 
+    func testVisibleChangeLineCountsKeepIndexAndWorktreeSeparateAndRefreshSamePaths() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func git(_ args: [String]) throws {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(name))
+        }
+        try git(["init", "-q", "-b", "main"])
+        try git(["config", "user.name", "Stats fixture"])
+        try git(["config", "user.email", "stats@invalid"])
+        try git(["config", "commit.gpgsign", "false"])
+        try write("dual.swift", "base\nold\nkeep\n")
+        try write("deleted.txt", "first\nsecond\n")
+        try write("rename-old.txt", "unchanged\n")
+        try git(["add", "-A"])
+        try git(["commit", "-qm", "Initial"])
+        try write("dual.swift", "base\nnew-a\nnew-b\nkeep\n")
+        try git(["add", "--", "dual.swift"])
+        try git(["rm", "--", "deleted.txt"])
+        try git(["mv", "--", "rename-old.txt", "rename-new.txt"])
+        try git(["config", "status.renames", "true"])
+        try git(["config", "diff.renames", "false"])
+        try write("dual.swift", "base\nnew-a\nnew-b\nkeep\nmore\n")
+        try write("new 'file\nname.txt", "one\ntwo")
+        try write("empty.txt", "")
+        try Data([0, 1, 2]).write(to: root.appendingPathComponent("binary.bin"))
+        try write("intent.txt", "first\n")
+        try git(["add", "-N", "--", "intent.txt"])
+        let backend = DiscardRemoteWorkspaceFixture()
+        for workspace in [LocalWorkspaceBackend.shared as WorkspaceBackend, backend as WorkspaceBackend] {
+            let model = GitStatusModel()
+            model.sync(root: root.path, backend: workspace, scope: "stats")
+            try await wait { model.hasResolvedStatus && !model.isRefreshing }
+            XCTAssertNil(model.changeLineCounts(in: .staged, filter: ""), "Hidden status reads no numstat")
+            let request = try XCTUnwrap(model.changeLineCountsRequest)
+            await model.loadChangeLineCounts(request: request)
+            XCTAssertEqual(model.changeLineCounts(in: .staged, filter: ""), .init(insertions: 2, deletions: 3))
+            XCTAssertEqual(model.changeLineCounts(in: .unstaged, filter: ""), .init(insertions: 4, deletions: 0))
+            XCTAssertEqual(model.changeLineCounts(in: .staged, filter: " dual.swift "), .init(insertions: 2, deletions: 1))
+            XCTAssertEqual(model.changeLineCounts(in: .unstaged, filter: "NEW 'FILE"), .init(insertions: 2, deletions: 0))
+            XCTAssertEqual(model.changeLineCounts(in: .unstaged, filter: "binary.bin"), .init())
+            XCTAssertNil(model.changeLineCounts(in: .merge, filter: ""))
+            try write("dual.swift", "base\nnew-a\nnew-b\nkeep\nmore\nlast\n")
+            model.refresh()
+            try await wait { !model.isRefreshing && model.changeLineCountsRequest != request }
+            await model.loadChangeLineCounts(request: try XCTUnwrap(model.changeLineCountsRequest))
+            XCTAssertEqual(model.changeLineCounts(in: .unstaged, filter: ""), .init(insertions: 5, deletions: 0))
+            model.sync(root: "")
+            XCTAssertNil(model.changeLineCountsRequest)
+            await model.loadChangeLineCounts(request: request)
+            XCTAssertNil(model.changeLineCounts(in: .unstaged, filter: ""))
+            try write("dual.swift", "base\nnew-a\nnew-b\nkeep\nmore\n")
+        }
+        let commands = await backend.commands
+        XCTAssertTrue(commands.contains { $0.contains("--numstat") })
+    }
+
     func testCommitMessageReadsMultilineTextWithoutExpandingHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

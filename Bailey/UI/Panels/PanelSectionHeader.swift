@@ -16,6 +16,8 @@ struct PanelSectionHeader: View {
     /// When set, a small "?" after the title opens this in a popover.
     var helpText: String?
     var menuActions: [MenuAction] = []
+    var lineCounts: GitStatusModel.LineCounts? = nil
+    var lineCountsIdentifier = ""
 
     @FocusState private var isTitleFocused: Bool
     @State private var isHovering = false
@@ -37,6 +39,7 @@ struct PanelSectionHeader: View {
                         .rotationEffect(.degrees(isCollapsed ? 0 : 90))
                     Text(title)
                         .panelFont(size: 9.5, weight: .medium)
+                        .lineLimit(1)
                 }
                 .foregroundStyle(Color.secondary.opacity(0.7))
                 .contentShape(Rectangle())
@@ -69,12 +72,6 @@ struct PanelSectionHeader: View {
                 }
             }
 
-            Spacer(minLength: 0)
-            PanelInlineActions(
-                actions: actions, revealed: isHovering || isTitleFocused,
-                disabled: actionsDisabled, placement: .header
-            )
-
             if count > 0 {
                 Text(String(localized: "\(count)", table: "Sidebar"))
                     .panelFont(size: 9, weight: .medium)
@@ -82,6 +79,22 @@ struct PanelSectionHeader: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    .fixedSize()
+                    .accessibilityIdentifier(lineCountsIdentifier.isEmpty ? "" : lineCountsIdentifier + ".files")
+            }
+
+            Spacer(minLength: 0)
+            PanelInlineActions(
+                actions: actions, revealed: isHovering || isTitleFocused,
+                disabled: actionsDisabled, placement: .header
+            )
+
+            if let lineCounts {
+                GitLineCountLabels(insertions: lineCounts.insertions, deletions: lineCounts.deletions,
+                                   spacing: 4 * fontScale, identifier: lineCountsIdentifier)
+                    .panelFont(size: 9)
+                    .fixedSize()
+                    .layoutPriority(1)
             }
         }
         // Fixed height so the taller hover buttons don't grow the header.

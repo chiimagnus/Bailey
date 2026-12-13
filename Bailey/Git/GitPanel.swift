@@ -41,6 +41,7 @@ struct GitPanel: View {
     let manager: WorkspaceWindowModel
     let project: Project?
     let sshHost: String?
+    var lineStatisticsEnabled = true
     let openFile: (String) -> Void
     let openDiff: (_ entry: GitStatusModel.Entry, _ staged: Bool) -> Void
     let openCommitDiff: (
@@ -169,6 +170,7 @@ struct GitPanel: View {
     }
 
     var body: some View {
+        let statisticsRequest = hasCurrentPanelTarget && lineStatisticsEnabled ? model.changeLineCountsRequest : nil
         let _ = themeChanges.revision
         VStack(spacing: 0) {
             header.disabled(!hasCurrentPanelTarget)
@@ -242,6 +244,9 @@ struct GitPanel: View {
         .onDisappear(perform: clearGitPresentation)
         .onChange(of: model.isBusy) {
             if !model.isBusy { operationTrigger = nil }
+        }
+        .task(id: statisticsRequest) {
+            if let statisticsRequest { await model.loadChangeLineCounts(request: statisticsRequest) }
         }
         .task(id: remoteLookupID) {
             remoteURLs = [:]
@@ -1956,7 +1961,9 @@ struct GitPanel: View {
                                 }
                             ] : [],
                             actionsDisabled: model.isBusy,
-                            menuActions: uncommittedMenuActions
+                            menuActions: uncommittedMenuActions,
+                            lineCounts: model.changeLineCounts(in: .staged, filter: filterText),
+                            lineCountsIdentifier: "bailey.git.changes.staged"
                         )
                         if !stagedCollapsed {
                             changedFileRows(changes.stagedRows,
@@ -1970,7 +1977,9 @@ struct GitPanel: View {
                             isCollapsed: $changesCollapsed,
                             actions: filterText.isEmpty ? changeHeaderActions : [],
                             actionsDisabled: model.isBusy,
-                            menuActions: uncommittedMenuActions
+                            menuActions: uncommittedMenuActions,
+                            lineCounts: model.changeLineCounts(in: .unstaged, filter: filterText),
+                            lineCountsIdentifier: "bailey.git.changes.unstaged"
                         )
                         if !changesCollapsed {
                             changedFileRows(changes.changedRows,
