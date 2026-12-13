@@ -354,7 +354,8 @@ struct GitPanel: View {
             }
             if model.hasUpstream {
                 Button(String(localized: "Pull (Fast-forward Only)", table: "Sidebar")) {
-                    performOperation(.branchMenu, model.pull)
+                    guard let project else { return }
+                    performOperation(.branchMenu) { manager.pullGitUpstream(in: project, model: model) }
                 }
                 .disabled(!canUseRefs)
                 Button(String(localized: "Push", table: "Sidebar")) {
@@ -371,9 +372,9 @@ struct GitPanel: View {
                         }
                     }
                     .disabled(!canUseRefs)
-                } else if !model.remotes.isEmpty {
+                } else if let remote = model.remotes.first {
                     Button(String(localized: "Publish Branch", table: "Sidebar")) {
-                        performOperation(.branchMenu, model.push)
+                        performOperation(.branchMenu) { model.publish(to: remote) }
                     }
                     .disabled(!canUseRefs)
                 }

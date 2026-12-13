@@ -273,6 +273,74 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
     }
 
+    func testBranchMenuPublishesExplicitlyAndPullsWithoutPushing() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file("tracked.txt", text: "initial\n")
+        try fixture.initializeGit()
+        let remote = try WorkspaceUITestFixture(in: self)
+        try fixture.git(["init", "-q", "--bare", "-b", "main", remote.root.path])
+        try fixture.git(["remote", "add", "origin", remote.root.path])
+        let initial = try fixture.git(["rev-parse", "HEAD"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let branch = window.descendants(matching: .any)["bailey.git.branch-menu"].firstMatch
+        let tracking = window.descendants(matching: .any)["bailey.git.tracking"].firstMatch
+        let behind = window.descendants(matching: .any)["bailey.git.tracking.behind"].firstMatch
+        let sync = window.buttons["Sync Changes"]
+        let commit = window.buttons["Commit"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 20))
+        XCTAssertTrue(commit.waitForExistence(timeout: 20))
+        XCTAssertFalse(commit.isEnabled)
+        XCTAssertFalse(sync.exists)
+        XCTAssertEqual(try fixture.git(["ls-remote", "--heads", "origin"]), Data())
+        branch.click()
+        let publish = app.menuItems["Publish Branch"]
+        XCTAssertTrue(publish.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.menuItems["Push"].exists)
+        XCTAssertFalse(app.menuItems["Sync Changes"].exists)
+        publish.click()
+        XCTAssertTrue(tracking.waitForExistence(timeout: 20))
+        XCTAssertEqual(try fixture.git(["--git-dir", remote.root.path, "rev-parse", "refs/heads/main"]), initial)
+
+        // Advance the bare remote independently, while retaining the local HEAD.
+        let upstream = try fixture.git(["clone", "-q", remote.root.path, fixture.root
+            .appendingPathComponent(".git/upstream-fixture").path])
+        XCTAssertEqual(upstream, Data())
+        let upstreamPath = fixture.root.appendingPathComponent(".git/upstream-fixture").path
+        try fixture.git(["-C", upstreamPath, "-c", "user.name=Branch Test", "-c", "user.email=branch@invalid",
+                         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                         "commit", "--allow-empty", "-qm", "Remote incoming commit"])
+        try fixture.git(["-C", upstreamPath, "push", "-q", "origin", "main"])
+        let incoming = try fixture.git(["--git-dir", remote.root.path, "rev-parse", "refs/heads/main"])
+        XCTAssertNotEqual(incoming, initial)
+        branch.click()
+        let fetch = app.menuItems["Fetch"]
+        XCTAssertTrue(fetch.waitForExistence(timeout: 8))
+        fetch.click()
+        XCTAssertTrue(behind.waitForExistence(timeout: 20))
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), initial)
+        XCTAssertFalse(sync.exists)
+        XCTAssertFalse(commit.isEnabled)
+        branch.click()
+        let pull = app.menuItems["Pull (Fast-forward Only)"]
+        XCTAssertTrue(pull.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.menuItems["Publish Branch"].exists)
+        XCTAssertFalse(app.menuItems["Sync Changes"].exists)
+        pull.click()
+        let pulled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? fixture.git(["rev-parse", "HEAD"])) == incoming
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [pulled], timeout: 25), .completed)
+        XCTAssertTrue(behind.waitForNonExistence(timeout: 20))
+        XCTAssertEqual(try fixture.git(["--git-dir", remote.root.path, "rev-parse", "refs/heads/main"]), incoming)
+        XCTAssertFalse(sync.exists)
+        XCTAssertTrue(commit.exists)
+        XCTAssertFalse(commit.isEnabled)
+    }
+
     func testDeliberateScrollingTemporarilyExpandsEachGitRegionAndRestoresTheSplit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

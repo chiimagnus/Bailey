@@ -1432,16 +1432,6 @@
         }
       }
     },
-    "Add a Git remote before publishing this branch" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发布此分支前，请先添加 Git 远程仓库"
-          }
-        }
-      }
-    },
     "Added" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1528,16 +1518,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在执行 cherry-pick"
-          }
-        }
-      }
-    },
-    "Choose which remote should receive this branch" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择要发布此分支的远程仓库"
           }
         }
       }
@@ -2164,16 +2144,6 @@
         }
       }
     },
-    "Publish branch" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发布分支"
-          }
-        }
-      }
-    },
     "Publish branch to %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2488,6 +2458,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此分支没有可拉取的上游"
+          }
+        }
+      }
+    },
+    "This branch has no upstream to push to" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此分支没有可推送的上游"
           }
         }
       }

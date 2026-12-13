@@ -2971,34 +2971,30 @@ final class GitStatusModel {
         )
     }
 
-    func pull() {
+    func pull(
+        prepare: (@MainActor () async -> Bool)? = nil,
+        isCurrentTarget: (@MainActor () -> Bool)? = nil,
+        completion: (@MainActor (Bool) -> Void)? = nil
+    ) {
         guard hasUpstream else {
-            failImmediately(String(localized: "This branch has no upstream to pull from", table: "Git"))
+            failImmediately(String(localized: "This branch has no upstream to pull from", table: "Git"),
+                            completion: completion)
             return
         }
         perform(
             label: String(localized: "Pull", table: "Git"),
             commands: [["pull", "--ff-only"]],
-            requiresStableUpstream: true
+            requiresStableUpstream: true,
+            prepare: prepare, isCurrentTarget: isCurrentTarget, completion: completion
         )
     }
 
     func push() {
-        guard branch != "detached HEAD" || hasUpstream else {
-            failImmediately(String(localized: "Create or switch to a branch before publishing detached HEAD", table: "Git"))
+        guard hasUpstream else {
+            failImmediately(String(localized: "This branch has no upstream to push to", table: "Git"))
             return
         }
-        if hasUpstream {
-            perform(label: String(localized: "Push", table: "Git"), commands: [["push"]], requiresStableUpstream: true)
-            return
-        }
-        guard let remote = unambiguousRemote else {
-            failImmediately(remotes.isEmpty
-                ? String(localized: "Add a Git remote before publishing this branch", table: "Git")
-                : String(localized: "Choose which remote should receive this branch", table: "Git"))
-            return
-        }
-        perform(label: String(localized: "Publish branch", table: "Git"), commands: [["push", "-u", remote, "HEAD"]])
+        perform(label: String(localized: "Push", table: "Git"), commands: [["push"]], requiresStableUpstream: true)
     }
 
     func publish(to remote: String) {
@@ -3771,10 +3767,6 @@ final class GitStatusModel {
     }
 
     // MARK: - Operation runner
-
-    private var unambiguousRemote: String? {
-        remotes.count == 1 ? remotes[0] : nil
-    }
 
     private func validate(_ entry: Entry) -> Bool {
         guard isCurrent(entry) else {
