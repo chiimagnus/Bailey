@@ -234,7 +234,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertFalse(app.menuItems["Open Remote in Browser"].exists,
                        "Remote browsing belongs to the Graph's object menus, not the top branch menu")
         XCTAssertTrue(app.menuItems["Publish Branch"].exists)
-        XCTAssertFalse(app.menuItems["Sync Changes"].exists, "Publishing already performs the no-upstream sync")
+        XCTAssertFalse(app.menuItems["Sync Changes"].exists, "Remote actions must remain explicit; no combined sync command")
         XCTAssertFalse(app.menuItems["Reveal Repository in Finder"].exists,
                        "The same project root already has its own Finder action")
         XCTAssertFalse(app.menuItems["Pop Latest Stash…"].exists)

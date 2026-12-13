@@ -109,6 +109,91 @@ final class GitBranchActionTests: XCTestCase {
         try await settle()
     }
 
+    func testWindowPullSavesOpenEditorBeforeFastForwardAndReloads() async throws {
+        let fileURL = directory.appendingPathComponent("pull-content.txt")
+        try "local baseline\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        try git(["add", "--", "pull-content.txt"])
+        try git(["commit", "-qm", "local baseline"])
+        let original = try git(["rev-parse", "HEAD"])
+        let remote = directory.appendingPathComponent(".git/pull-fixture.git")
+        try git(["init", "-q", "--bare", "-b", "main", remote.path])
+        try git(["remote", "add", "origin", remote.path])
+        try git(["push", "-q", "-u", "origin", "main"])
+        try git(["switch", "-qc", "upstream-fixture"])
+        try "remote revision\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        try git(["commit", "-qam", "remote revision"])
+        let upstream = try git(["rev-parse", "HEAD"])
+        try git(["push", "-q", "origin", "HEAD:refs/heads/main"])
+        try git(["switch", "main"])
+
+        let application = WorkspaceApplication(persistence: .transient)
+        let manager = application.makeWindow()
+        manager.addLocalFolders([directory])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        defer {
+            window.close()
+            manager.windowClosed()
+        }
+        let file = FileTab(path: fileURL.path, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil)
+        try await file.waitForText()
+        project.append(PaneTab(content: .file(file)))
+        manager.syncGitStatus(model)
+        try await settle()
+        XCTAssertTrue(model.hasUpstream)
+        XCTAssertEqual(model.behind, 1)
+        file.replaceFixtureText("unsaved editor draft\n")
+        file.refreshDirtyState()
+        XCTAssertTrue(file.isDirty)
+        manager.pullGitUpstream(in: project, model: model)
+        try await settle()
+        XCTAssertEqual(try git(["rev-parse", "HEAD"]), original,
+                       "Pull must not overwrite a file before its editor draft is saved")
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "unsaved editor draft\n")
+        XCTAssertFalse(file.isDirty)
+        XCTAssertNotNil(model.lastError)
+
+        file.replaceFixtureText("local baseline\n")
+        file.refreshDirtyState()
+        manager.pullGitUpstream(in: project, model: model)
+        try await settle()
+        XCTAssertEqual(try git(["rev-parse", "HEAD"]), upstream)
+        let deadline = Date().addingTimeInterval(6)
+        while file.text != "remote revision\n" && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(file.text, "remote revision\n")
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "remote revision\n")
+        XCTAssertFalse(file.isDirty)
+        XCTAssertNil(model.lastError)
+    }
+
+    func testPushWithoutUpstreamRequiresExplicitPublication() async throws {
+        let remote = directory.appendingPathComponent(".git/publish-fixture.git")
+        try git(["init", "-q", "--bare", "-b", "main", remote.path])
+        try git(["remote", "add", "origin", remote.path])
+        try await refresh()
+        XCTAssertFalse(model.hasUpstream)
+        XCTAssertEqual(model.remotes, ["origin"])
+        let head = try git(["rev-parse", "HEAD"])
+        model.push()
+        try await settle()
+        XCTAssertNotNil(model.lastError)
+        XCTAssertEqual(try git(["ls-remote", "--heads", "origin"]), "",
+                       "Push without upstream must not implicitly publish the branch")
+        XCTAssertFalse(model.hasUpstream)
+        model.publish(to: "origin")
+        try await settle()
+        XCTAssertNil(model.lastError)
+        XCTAssertTrue(model.hasUpstream)
+        XCTAssertEqual(try git(["rev-parse", "refs/remotes/origin/main"]), head)
+        XCTAssertEqual(try git(["ls-remote", "--heads", "origin"]), head + "\trefs/heads/main")
+    }
+
     func testWindowBranchSwitchSavesOpenEditorBeforeCheckoutAndReloadsAfterSuccess() async throws {
         let fileURL = directory.appendingPathComponent("branch-content.txt")
         try "main revision\n".write(to: fileURL, atomically: true, encoding: .utf8)

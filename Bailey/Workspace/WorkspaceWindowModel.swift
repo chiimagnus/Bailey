@@ -462,9 +462,29 @@ final class WorkspaceWindowModel {
         }
     }
 
-    /// Git menus and the bottom toolbar must use the same save-and-reload transaction.
     func switchGitBranch(
         to name: String, expectedOID: String, in project: Project, model: GitStatusModel
+    ) {
+        performGitWorktreeAction(in: project, model: model) { prepare, isCurrent, completion in
+            model.switchBranch(to: name, expectedOID: expectedOID, prepare: prepare,
+                               isCurrentTarget: isCurrent, completion: completion)
+        }
+    }
+
+    func pullGitUpstream(in project: Project, model: GitStatusModel) {
+        performGitWorktreeAction(in: project, model: model) { prepare, isCurrent, completion in
+            model.pull(prepare: prepare, isCurrentTarget: isCurrent, completion: completion)
+        }
+    }
+
+    /// Operations that may change the worktree share the same editor transaction.
+    private func performGitWorktreeAction(
+        in project: Project, model: GitStatusModel,
+        _ action: (
+            @escaping @MainActor () async -> Bool,
+            @escaping @MainActor () -> Bool,
+            @escaping @MainActor (Bool) -> Void
+        ) -> Void
     ) {
         guard let window = attachedWindow, selectedProject === project else { return }
         let context = project.panelContext
@@ -476,14 +496,13 @@ final class WorkspaceWindowModel {
                 && project.matchesPanelTarget(context.identity)
                 && model.matchesPanelTarget(context.identity) && model.isCurrent(target)
         }
-        model.switchBranch(to: name, expectedOID: expectedOID,
-            prepare: {
+        action({
                 await self.application.saveBeforeGitAction(
                     repository: target.repository, scope: target.scope, isCurrent: isCurrent)
-            }, isCurrentTarget: {
+            }, {
                 isCurrent() && self.application.canRunGitAction(
                     repository: target.repository, scope: target.scope)
-            }, completion: { success in
+            }, { success in
                 if success {
                     self.application.reloadAfterGitAction(
                         repository: target.repository, scope: target.scope)

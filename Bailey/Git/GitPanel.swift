@@ -26,8 +26,7 @@ struct GitPanel: View {
 
     private enum OperationTrigger: Equatable {
         case branchMenu
-        case primaryAction
-        case syncButton
+        case commit
         case stageAll
         case unstageAll
         case discardAll
@@ -355,19 +354,14 @@ struct GitPanel: View {
             }
             if model.hasUpstream {
                 Button(String(localized: "Pull (Fast-forward Only)", table: "Sidebar")) {
-                    performOperation(.branchMenu, model.pull)
+                    guard let project else { return }
+                    performOperation(.branchMenu) { manager.pullGitUpstream(in: project, model: model) }
                 }
                 .disabled(!canUseRefs)
                 Button(String(localized: "Push", table: "Sidebar")) {
                     performOperation(.branchMenu, model.push)
                 }
                 .disabled(!canUseRefs)
-                if !model.remotes.isEmpty, !showSyncButton {
-                    Button(String(localized: "Sync Changes", table: "Sidebar")) {
-                        performOperation(.branchMenu, model.syncChanges)
-                    }
-                    .disabled(!canUseRefs || model.branch == "detached HEAD")
-                }
             } else if model.branch != "detached HEAD" {
                 if model.remotes.count > 1 {
                     Menu(String(localized: "Publish Branch to", table: "Sidebar")) {
@@ -378,9 +372,9 @@ struct GitPanel: View {
                         }
                     }
                     .disabled(!canUseRefs)
-                } else if !model.remotes.isEmpty {
+                } else if let remote = model.remotes.first {
                     Button(String(localized: "Publish Branch", table: "Sidebar")) {
-                        performOperation(.branchMenu, model.push)
+                        performOperation(.branchMenu) { model.publish(to: remote) }
                     }
                     .disabled(!canUseRefs)
                 }
@@ -1469,108 +1463,72 @@ struct GitPanel: View {
     var commitShortcut: KeyboardShortcut? { settings.shortcut(for: .commit) }
 
     private var commitBox: some View {
-        VStack(spacing: 6) {
-            HStack(alignment: .bottom, spacing: 4) {
-                TextField(
-                    "",
-                    text: commitMessageBinding,
-                    prompt: Text("Commit message", tableName: "Sidebar").foregroundStyle(.tertiary),
-                    axis: .vertical
-                )
-                .textFieldStyle(.plain)
-                .panelFont(size: 11.5)
-                .lineLimit(1...4)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.primary.opacity(0.05))
-                )
-                .focused($isCommitFieldFocused)
-                .accessibilityIdentifier("bailey.git.commit.message")
+        HStack(alignment: .bottom, spacing: 4) {
+            TextField(
+                "",
+                text: commitMessageBinding,
+                prompt: Text("Commit message", tableName: "Sidebar").foregroundStyle(.tertiary),
+                axis: .vertical
+            )
+            .textFieldStyle(.plain)
+            .panelFont(size: 11.5)
+            .lineLimit(1...4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.primary.opacity(0.05))
+            )
+            .focused($isCommitFieldFocused)
+            .accessibilityIdentifier("bailey.git.commit.message")
 
-                // Keep the context menu available even when only amend is possible.
-                ZStack {
-                    actionButton(
-                        icon: "checkmark",
-                        title: commitButtonTitle,
-                        enabled: model.canCommit,
-                        isLoading: operationIsLoading(.primaryAction),
-                        help: commitButtonHelp,
-                        shortcut: model.canCommit ? settings.shortcutBinding(for: .commit) : nil,
-                        compact: true,
-                        action: { performCommit() }
-                    )
-                    .keyboardShortcut(isCommitFieldFocused ? commitShortcut : nil)
-                }
-                .contentShape(Rectangle())
-                .contextMenu {
-                    Button(model.defaultCommitTitle) { performCommit() }
-                        .keyboardShortcut(commitShortcut)
-                        .disabled(!model.canCommit)
-                    Button(String(localized: "Amend Last Commit", table: "Sidebar")) {
-                        performCommit(amend: true)
-                    }
-                    .disabled(!model.canAmend)
-                }
-            }
-
-            if showSyncButton {
-                actionButton(
-                    icon: "arrow.triangle.2.circlepath",
-                    title: String(localized: "Sync Changes", table: "Sidebar"),
-                    enabled: !model.isBusy && model.canUseCurrentReferences,
-                    isLoading: operationIsLoading(.syncButton),
-                    help: String(localized: "Pull remote commits, then push local ones", table: "Sidebar"),
-                    action: {
-                        performOperation(.syncButton, model.syncChanges)
-                    }
-                )
-            }
+            commitButton
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
     }
 
-    private func actionButton(
-        icon: String, title: String, enabled: Bool, isLoading: Bool, help: String,
-        shortcut: ShortcutBinding? = nil, compact: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if isLoading {
-                    operationProgressView()
-                } else {
-                    Image(systemName: icon)
-                        .panelFont(size: 10, weight: .semibold)
+    private var commitButton: some View {
+        let enabled = model.canCommit
+        let isLoading = operationIsLoading(.commit)
+        // Keep the context menu available even when only amend is possible.
+        return ZStack {
+            Button { performCommit() } label: {
+                ZStack {
+                    if isLoading {
+                        operationProgressView()
+                    } else {
+                        Image(systemName: "checkmark")
+                            .panelFont(size: 10, weight: .semibold)
+                    }
                 }
-                if !compact {
-                    Text(title)
-                        .panelFont(size: 11, weight: .medium)
-                }
+                .frame(width: 28, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(themeAccent.opacity(enabled || isLoading ? 0.85 : 0.3))
+                )
+                .foregroundStyle(.white)
+                .contentShape(RoundedRectangle(cornerRadius: 6))
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .frame(width: compact ? 28 : nil, height: compact ? 26 : nil)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(themeAccent.opacity(enabled || isLoading ? 0.85 : 0.3))
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .pointerStyle(enabled ? .link : .default)
+            .tooltip(commitButtonHelp, shortcut: enabled ? settings.shortcutBinding(for: .commit) : nil)
+            .accessibilityLabel(
+                isLoading ? String(localized: "\(commitButtonTitle), in progress", table: "Sidebar") : commitButtonTitle
             )
-            .foregroundStyle(.white)
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .keyboardShortcut(isCommitFieldFocused ? commitShortcut : nil)
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .pointerStyle(enabled ? .link : .default)
-        .tooltip(help, shortcut: shortcut)
-        .accessibilityLabel(
-            isLoading ? String(localized: "\(title), in progress", table: "Sidebar") : title
-        )
-    }
-
-    private var showSyncButton: Bool {
-        model.totalChangeCount == 0 && (model.ahead > 0 || model.behind > 0)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button(model.defaultCommitTitle) { performCommit() }
+                .keyboardShortcut(commitShortcut)
+                .disabled(!model.canCommit)
+            Button(String(localized: "Amend Last Commit", table: "Sidebar")) {
+                performCommit(amend: true)
+            }
+            .disabled(!model.canAmend)
+        }
     }
 
     private var commitButtonTitle: String {
@@ -1595,7 +1553,7 @@ struct GitPanel: View {
 
     private func performCommit(amend: Bool = false) {
         guard amend ? model.canAmend : model.canCommit else { return }
-        performOperation(.primaryAction) {
+        performOperation(.commit) {
             model.commit(message: model.commitMessage, amend: amend)
         }
     }
