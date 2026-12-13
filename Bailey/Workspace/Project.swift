@@ -47,6 +47,7 @@ final class Project: nonisolated Identifiable {
     var filesRootExpanded: Bool?
     /// Manual Git section disclosure survives panel remounts while this project is open.
     var gitCollapsedSections: Set<GitStatusModel.ChangeSection> = []
+    var gitChangesCollapsed = false
     var gitGraphCollapsed = false
     @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
     let dock: DockWorkspaceModel

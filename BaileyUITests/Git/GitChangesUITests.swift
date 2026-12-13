@@ -70,24 +70,32 @@ final class GitChangesUITests: XCTestCase {
         }
 
         for title in titles { toggle(title, collapsed: true) }
+        toggle("Current branch, main", collapsed: true)
+        XCTAssertTrue(header("CHANGES").waitForNonExistence(timeout: 5))
         app.typeKey("a", modifierFlags: [.command, .shift])
         try WorkspaceUITestSupport.choose(nested, in: app)
         select(nested)
         // A second project in the same repository starts independently.
+        check("Current branch, main", collapsed: false)
         for title in titles { check(title, collapsed: false) }
         toggle("CHANGES", collapsed: true)
 
         select(fixture.root)
-        for title in titles { check(title, collapsed: true) }
+        check("Current branch, main", collapsed: true)
+        check("GIT GRAPH", collapsed: true)
         select(nested)
+        check("Current branch, main", collapsed: false)
         for title in titles { check(title, collapsed: title == "CHANGES") }
         select(fixture.root)
-        for title in titles { check(title, collapsed: true) }
+        check("Current branch, main", collapsed: true)
+        check("GIT GRAPH", collapsed: true)
 
         // Hiding/remounting Git must not erase manual section choices.
         app.typeKey("e", modifierFlags: [.command, .shift])
         XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).waitForExistence(timeout: 15))
         app.typeKey("g", modifierFlags: [.command, .shift])
+        check("Current branch, main", collapsed: true)
+        toggle("Current branch, main", collapsed: false)
         for title in titles { check(title, collapsed: true) }
 
         // A group that vanishes and later returns retains its project choice.
@@ -211,7 +219,7 @@ final class GitChangesUITests: XCTestCase {
         attachment.name = "Compact Git branch and upstream"
         attachment.lifetime = .keepAlways
         add(attachment)
-        branch.click()
+        branch.rightClick()
         for name in ["Fetch", "Pull (Fast-forward Only)", "Push", "Reset…", "Clean…"] {
             let option = app.menuItems[name]
             XCTAssertTrue(option.waitForExistence(timeout: 5), name)
@@ -225,7 +233,7 @@ final class GitChangesUITests: XCTestCase {
         let smartCommit = window.buttons["Commit All Changes"]
         XCTAssertTrue(smartCommit.waitForExistence(timeout: 15))
         XCTAssertFalse(sync.exists)
-        branch.click()
+        branch.rightClick()
         XCTAssertFalse(app.menuItems["Sync Changes"].exists)
         XCTAssertTrue(app.menuItems["Push"].exists)
         let fetch = app.menuItems["Fetch"]
@@ -255,7 +263,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(commit.frame.midY, originalFrame.midY, accuracy: 1)
         XCTAssertFalse(sync.exists)
         let expected = try fixture.git(["rev-parse", "HEAD"])
-        branch.click()
+        branch.rightClick()
         let push = app.menuItems["Push"]
         XCTAssertTrue(push.waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Sync Changes"].exists)
@@ -296,7 +304,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertFalse(commit.isEnabled)
         XCTAssertFalse(sync.exists)
         XCTAssertEqual(try fixture.git(["ls-remote", "--heads", "origin"]), Data())
-        branch.click()
+        branch.rightClick()
         let publish = app.menuItems["Publish Branch"]
         XCTAssertTrue(publish.waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Push"].exists)
@@ -316,7 +324,7 @@ final class GitChangesUITests: XCTestCase {
         try fixture.git(["-C", upstreamPath, "push", "-q", "origin", "main"])
         let incoming = try fixture.git(["--git-dir", remote.root.path, "rev-parse", "refs/heads/main"])
         XCTAssertNotEqual(incoming, initial)
-        branch.click()
+        branch.rightClick()
         let fetch = app.menuItems["Fetch"]
         XCTAssertTrue(fetch.waitForExistence(timeout: 8))
         fetch.click()
@@ -324,7 +332,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), initial)
         XCTAssertFalse(sync.exists)
         XCTAssertFalse(commit.isEnabled)
-        branch.click()
+        branch.rightClick()
         let pull = app.menuItems["Pull (Fast-forward Only)"]
         XCTAssertTrue(pull.waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Publish Branch"].exists)
@@ -366,7 +374,7 @@ final class GitChangesUITests: XCTestCase {
         let changes = window.scrollViews["bailey.git.changes.scroll"]
         let graph = window.scrollViews["bailey.git.graph.scroll"]
         let graphTitle = window.buttons["GIT GRAPH"].firstMatch
-        let changesTitle = window.buttons["GIT CHANGES"].firstMatch
+        let changesTitle = window.buttons["bailey.git.branch-menu"].firstMatch
         func wait(_ message: String, _ predicate: @escaping () -> Bool) {
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in predicate() }, object: nil
@@ -416,7 +424,6 @@ final class GitChangesUITests: XCTestCase {
             settings.buttons[XCUIIdentifierCloseWindow].click()
             XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         }
-        let commitField = window.descendants(matching: .any)["bailey.git.commit.message"].firstMatch
         let clean = changes.staticTexts["Working tree clean"]
         wait("The clean working tree and its history must be visible") {
             clean.exists && graph.exists && graphTitle.exists && graph.frame.height > 40
@@ -454,7 +461,7 @@ final class GitChangesUITests: XCTestCase {
         }
         _ = try fixture.file("background-change.txt", text: "new file\n")
         func collapsedChanges(count: Int) -> Bool {
-            let label = "GIT CHANGES, \(count) " + (count == 1 ? "item" : "items")
+            let label = "main, \(count) " + (count == 1 ? "item" : "items")
             return changesTitle.exists && changesTitle.value as? String == "Collapsed"
                 && window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.exists
         }
@@ -467,10 +474,9 @@ final class GitChangesUITests: XCTestCase {
             collapsedChanges(count: 0)
         }
         try assertHistoryReadingSurvivesRefresh()
-        XCTAssertTrue(commitField.exists)
-        commitField.hover()
+        changesTitle.click()
         wait("Restore the clean working tree and its original allocation") {
-            !changesTitle.exists && clean.exists && abs(changes.frame.height - cleanChangesHeight) < 3
+            changesTitle.value as? String == "Expanded" && clean.exists && abs(changes.frame.height - cleanChangesHeight) < 3
                 && abs(graph.frame.height - cleanGraphHeight) < 3
         }
 
@@ -535,7 +541,7 @@ final class GitChangesUITests: XCTestCase {
         wait("Graph returns to its native top") { (scrollValue(graph) ?? 1) < 0.005 }
         graph.scroll(byDeltaX: 0, deltaY: -48)
         wait("A small history scroll expands Graph progressively") {
-            graph.frame.height > initialGraph + 3 && !changesTitle.exists
+            graph.frame.height > initialGraph + 3 && changesTitle.value as? String == "Expanded"
         }
         let partialGraphHeight = graph.frame.height
         XCTAssertEqual(try XCTUnwrap(scrollValue(graph)), 0, accuracy: 0.002)
@@ -548,14 +554,14 @@ final class GitChangesUITests: XCTestCase {
         try checkReverseScroll(graph, peerTitle: changesTitle, name: "Graph")
         graph.scroll(byDeltaX: 0, deltaY: 8000)
         wait("Only after returning to the history top does Graph restore Changes") {
-            !changesTitle.exists && abs(graph.frame.height - initialGraph) < 3
+            changesTitle.value as? String == "Expanded" && abs(graph.frame.height - initialGraph) < 3
                 && abs(changes.frame.height - initialChanges) < 3 && (scrollValue(graph) ?? 1) < 0.005
         }
         graph.scroll(byDeltaX: 0, deltaY: -max(320, initialChanges + 240))
-        wait("Graph folds Changes again") { changesTitle.exists }
-        commitField.hover()
-        wait("Leaving the reading area restores the user's original split") {
-            !changesTitle.exists && changes.exists && graph.exists
+        wait("Graph folds Changes again") { changesTitle.value as? String == "Collapsed" }
+        changesTitle.click()
+        wait("Clicking the working-tree title restores the user's original split") {
+            changesTitle.value as? String == "Expanded" && changes.exists && graph.exists
                 && abs(changes.frame.height - initialChanges) < 3
                 && abs(graph.frame.height - initialGraph) < 3
         }
@@ -574,7 +580,7 @@ final class GitChangesUITests: XCTestCase {
         wait("History is at its top before a new reading gesture") { (scrollValue(graph) ?? 1) < 0.005 }
         graph.scroll(byDeltaX: 0, deltaY: -max(320, manualChanges + 240))
         wait("Manual allocation must not prevent temporary reading space") {
-            changesTitle.exists && graph.frame.height > manualGraph + 30
+            changesTitle.value as? String == "Collapsed" && graph.frame.height > manualGraph + 30
         }
         changesTitle.click()
         wait("Restore the manual split instead of the automatic allocation") {
@@ -597,7 +603,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
         XCTAssertEqual(graphTitle.value as? String, "Expanded")
         try scrollAwayFromNearestEnd(graph)
-        XCTAssertFalse(changesTitle.exists)
+        XCTAssertEqual(changesTitle.value as? String, "Expanded")
         XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
 
         try setSmartScroll(true)
@@ -2371,7 +2377,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
         XCTAssertTrue(stageAll.isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        more.click()
+        more.rightClick()
         let transfer = app.menuItems[action]
         guard transfer.waitForExistence(timeout: 6), transfer.isEnabled else {
             return XCTFail("Git \(action) must be available before the transfer starts")

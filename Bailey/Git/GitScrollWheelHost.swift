@@ -155,10 +155,10 @@ final class GitScrollWheelView: NSView {
         let point = convert(location, from: nil)
         guard bounds.contains(point), visibleRect.contains(point) else { return nil }
         let y = isFlipped ? point.y - bounds.minY : bounds.maxY - point.y
-        if y < layout.changesVisible, !layout.changesHidden { return .changes }
-        if y >= layout.changesVisible + layout.changesHeaderHeight,
-           y < layout.available + layout.changesHeaderHeight, !layout.graphHidden { return .graph }
-        return nil
+        guard let region = layout.region(at: y),
+              let scroll = focus?.viewport(for: region),
+              scroll.convert(scroll.bounds, to: nil).contains(location) else { return nil }
+        return region
     }
 
     private func handle(_ event: NSEvent) -> NSEvent? {

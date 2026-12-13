@@ -8,7 +8,7 @@ final class GitScrollFocusTests: XCTestCase {
     private typealias Region = GitScrollFocus.Region
     private let regions: [Region] = [.changes, .graph]
     private let split = GitScrollFocus.Split(available: 600, baselineChangesHeight: 400,
-                                             changesHeaderHeight: 22)
+                                             headerHeight: 22)
 
     @discardableResult
     private func wheel(_ state: GitScrollFocus, _ region: Region, _ distance: CGFloat,
@@ -30,7 +30,8 @@ final class GitScrollFocusTests: XCTestCase {
             XCTAssertEqual(wheel(state, region, span - 40 + 37), 37, accuracy: 0.001)
             XCTAssertEqual(state.reading?.progress, 1)
             XCTAssertEqual(state.layout(in: split).changesVisible,
-                           region == .changes ? 600 : 22, accuracy: 0.001)
+                           region == .changes ? 600 : 0, accuracy: 0.001,
+                           "Both permanent root titles are outside the body-height budget")
             XCTAssertEqual(wheel(state, region, 64, offset: 37), 64)
         }
     }
@@ -117,10 +118,10 @@ final class GitScrollFocusTests: XCTestCase {
             let reading = state.reading
             let original = state.layout(in: split)
             let refreshed = GitScrollFocus.Split(available: 600, baselineChangesHeight: 54,
-                                                  changesHeaderHeight: 22)
+                                                  headerHeight: 22)
             XCTAssertEqual(state.layout(in: refreshed), original)
             let resized = GitScrollFocus.Split(available: 900, baselineChangesHeight: 54,
-                                                changesHeaderHeight: 22)
+                                                headerHeight: 22)
             XCTAssertEqual(state.layout(in: resized).baselineChangesHeight, 600, accuracy: 0.001)
             XCTAssertEqual(state.reading, reading)
             let generation = state.generation
@@ -137,15 +138,38 @@ final class GitScrollFocusTests: XCTestCase {
             XCTAssertEqual(wheel(state, region, 100, canScrollDown: false), 100)
             XCTAssertEqual(wheel(state, region, -100, offset: 150), -100)
             XCTAssertEqual(wheel(state, region, 0), 0)
-            let zero = GitScrollFocus.Split(available: 0, baselineChangesHeight: 0, changesHeaderHeight: 22)
+            let zero = GitScrollFocus.Split(available: 0, baselineChangesHeight: 0, headerHeight: 22)
             XCTAssertEqual(wheel(state, region, 100, split: zero), 100)
             XCTAssertNil(state.reading)
         }
         let state = GitScrollFocus()
-        let headerOnly = GitScrollFocus.Split(available: 600, baselineChangesHeight: 22,
-                                               changesHeaderHeight: 22)
+        let headerOnly = GitScrollFocus.Split(available: 600, baselineChangesHeight: 0,
+                                               headerHeight: 22)
         XCTAssertEqual(wheel(state, .graph, 100, split: headerOnly), 100)
         XCTAssertNil(state.reading)
+    }
+
+    func testRootHeadersStayOutsideReadingViewportBudget() {
+        for region in regions {
+            let state = GitScrollFocus()
+            let span = state.layout(in: split).collapseDistance(for: region)
+            for fraction: CGFloat in [0, 0.25, 0.5, 0.75, 1] {
+                state.reset()
+                wheel(state, region, span * fraction)
+                let layout = state.layout(in: split)
+                let h = split.headerHeight
+                XCTAssertNil(layout.region(at: h / 2))
+                XCTAssertNil(layout.region(at: h + layout.changesVisible + h / 2))
+                XCTAssertNil(layout.region(at: split.available + 2 * h))
+                if layout.changesVisible > 0 {
+                    XCTAssertEqual(layout.region(at: h + layout.changesVisible / 2), .changes)
+                }
+                if layout.graphVisible > 0 {
+                    XCTAssertEqual(layout.region(at: 2 * h + layout.changesVisible + layout.graphVisible / 2), .graph)
+                }
+                XCTAssertEqual(layout.changesVisible + layout.graphVisible, split.available, accuracy: 0.001)
+            }
+        }
     }
 
     func testNativeClipMovementUsesOnlyAllocatedDistanceAndClampsAtEdges() {
