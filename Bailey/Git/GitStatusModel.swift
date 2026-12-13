@@ -3016,28 +3016,6 @@ final class GitStatusModel {
         )
     }
 
-    func syncChanges() {
-        guard branch != "detached HEAD" || hasUpstream else {
-            failImmediately(String(localized: "Create or switch to a branch before publishing detached HEAD", table: "Git"))
-            return
-        }
-        if hasUpstream {
-            perform(
-                label: String(localized: "Sync changes", table: "Git"),
-                commands: [["pull", "--ff-only"], ["push"]],
-                requiresStableUpstream: true
-            )
-        } else {
-            guard let remote = unambiguousRemote else {
-                failImmediately(remotes.isEmpty
-                    ? String(localized: "Add a Git remote before publishing this branch", table: "Git")
-                    : String(localized: "Choose which remote should receive this branch", table: "Git"))
-                return
-            }
-            perform(label: String(localized: "Publish branch", table: "Git"), commands: [["push", "-u", remote, "HEAD"]])
-        }
-    }
-
     // MARK: - Branches, stash, and repository setup
 
     func switchBranch(

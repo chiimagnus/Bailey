@@ -489,26 +489,26 @@ final class GitConcurrentProjectTests: XCTestCase {
         model.sync(root: "")
     }
 
-    func testMixedPullAndPushDefersTheSameRepositorySnapshotUntilItFinishes() async throws {
+    func testPullDefersTheSameRepositorySnapshotUntilItFinishes() async throws {
         let fixture = try Repositories()
         defer { fixture.cleanUp() }
-        let root = try fixture.repository("mixed-sync")
+        let root = try fixture.repository("pull")
         let held = try fixture.hold(.fetch, in: root)
         let model = GitStatusModel()
         model.sync(root: root.path)
         try await wait { model.canUseCurrentReferences && !model.isRefreshing }
-        model.syncChanges()
+        model.pull()
         try await wait { held.hasStarted }
         XCTAssertTrue(model.isBusy)
         XCTAssertFalse(model.canRefresh, "Pull can touch the index and worktree, unlike pure Fetch/Push")
-        try Data("changed during pull\n".utf8).write(to: root.appendingPathComponent("during-mixed.txt"))
+        try Data("changed during pull\n".utf8).write(to: root.appendingPathComponent("during-pull.txt"))
         model.refresh(kind: .indexOnly)
         XCTAssertFalse(model.isRefreshing)
-        XCTAssertFalse(model.changedEntries.contains { $0.path == "during-mixed.txt" })
+        XCTAssertFalse(model.changedEntries.contains { $0.path == "during-pull.txt" })
         XCTAssertFalse(held.hasReleased)
         try held.release()
         try await wait { !model.isBusy && !model.isRefreshing && model.operation?.state == .succeeded }
-        XCTAssertTrue(model.changedEntries.contains { $0.path == "during-mixed.txt" })
+        XCTAssertTrue(model.changedEntries.contains { $0.path == "during-pull.txt" })
         XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"], in: root), "")
         model.sync(root: "")
     }

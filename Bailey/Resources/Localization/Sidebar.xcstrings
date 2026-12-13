@@ -1339,16 +1339,6 @@
         }
       }
     },
-    "Pull remote commits, then push local ones" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先拉取远程提交，再推送本地提交"
-          }
-        }
-      }
-    },
     "Push" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1524,16 +1514,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换或创建分支"
-          }
-        }
-      }
-    },
-    "Sync Changes" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同步更改"
           }
         }
       }
