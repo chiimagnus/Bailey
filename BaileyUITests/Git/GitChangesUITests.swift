@@ -3,6 +3,57 @@ import XCTest
 
 @MainActor
 final class GitChangesUITests: XCTestCase {
+    func testChangesHeadersShowFileCountsThenLineStatisticsAndKeepThemWhenCollapsed() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("dual.swift", text: "old\nkeep\n")
+        try fixture.initializeGit()
+        try Data("new-a\nnew-b\nkeep\n".utf8).write(to: file)
+        try fixture.git(["add", "--", "dual.swift"])
+        try Data("new-a\nnew-b\nkeep\nmore\n".utf8).write(to: file)
+        _ = try fixture.file("new.txt", text: "one\ntwo\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        func element(_ section: String, _ suffix: String) -> XCUIElement {
+            window.descendants(matching: .any)["bailey.git.changes." + section + "." + suffix].firstMatch
+        }
+        func check(_ section: String, title: String, files: Int, added: Int, removed: Int) {
+            let count = element(section, "files")
+            let plus = element(section, "insertions")
+            let minus = element(section, "deletions")
+            XCTAssertTrue(plus.waitForExistence(timeout: 15), window.debugDescription)
+            XCTAssertTrue(minus.exists)
+            XCTAssertTrue(count.exists)
+            XCTAssertTrue([count.label, count.value as? String ?? ""].contains(String(files)))
+            XCTAssertFalse(Set([plus.label, plus.value as? String ?? ""]).isDisjoint(with: ["+\(added)", "\(added) insertions", "\(added) insertion"]), plus.debugDescription)
+            XCTAssertFalse(Set([minus.label, minus.value as? String ?? ""]).isDisjoint(with: ["−\(removed)", "\(removed) deletions", "\(removed) deletion"]), minus.debugDescription)
+            let header = window.buttons[title].firstMatch
+            XCTAssertTrue(header.exists)
+            XCTAssertLessThanOrEqual(header.frame.maxX, count.frame.minX + 1)
+            XCTAssertLessThanOrEqual(count.frame.minX - header.frame.maxX, 12,
+                                     "The file count must stay next to the section title")
+            XCTAssertLessThanOrEqual(count.frame.maxX, plus.frame.minX + 1)
+            XCTAssertLessThanOrEqual(plus.frame.maxX, minus.frame.minX + 1)
+            let viewport = window.scrollViews["bailey.git.changes.scroll"]
+            XCTAssertLessThanOrEqual(viewport.frame.maxX - minus.frame.maxX, 32,
+                                     "The deletion count must stay at the trailing edge")
+            XCTAssertEqual(header.frame.midY, minus.frame.midY, accuracy: 3)
+        }
+        check("staged", title: "STAGED CHANGES", files: 1, added: 2, removed: 1)
+        check("unstaged", title: "CHANGES", files: 2, added: 3, removed: 0)
+        window.buttons["CHANGES"].firstMatch.click()
+        check("unstaged", title: "CHANGES", files: 2, added: 3, removed: 0)
+        try Data("new-a\nnew-b\nkeep\nmore\nlast\n".utf8).write(to: file)
+        let plus = element("unstaged", "insertions")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            plus.exists && !Set([plus.label, plus.value as? String ?? ""]).isDisjoint(with: ["+4", "4 insertions"])
+        }, object: nil)], timeout: 15), .completed)
+        check("staged", title: "STAGED CHANGES", files: 1, added: 2, removed: 1)
+        check("unstaged", title: "CHANGES", files: 2, added: 4, removed: 0)
+    }
+
     func testDeliberateScrollingTemporarilyExpandsEachGitRegionAndRestoresTheSplit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -406,16 +457,9 @@ final class GitChangesUITests: XCTestCase {
         let historical = window.descendants(matching: .any).matching(identifier: "bailey.git.history.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", review.txt")).firstMatch
         waitForAction(historical, "Open a committed file rather than any working-tree file.", in: graphScroll)
-        window.buttons["Filter Changed Files"].click()
-        let filter = window.textFields["Filter changed files"]
-        XCTAssertTrue(filter.waitForExistence(timeout: 5))
-        filter.click()
-        filter.typeText("no-such-working-file")
-        XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
-        waitForAction(commit, "Filtering Changes must not hide Graph.", in: graphScroll)
-        waitForAction(historical, "Filtering Changes must preserve expanded history.", in: graphScroll)
-        window.buttons["Filter Changed Files"].click()
-        waitForAction(existing, "Clearing the filter must restore the Changes rows.", in: gitScroll)
+        XCTAssertFalse(window.buttons["Filter Changed Files"].exists)
+        XCTAssertFalse(window.textFields["Filter changed files"].exists)
+        waitForAction(existing, "Changes must remain visible while browsing history.", in: gitScroll)
         historical.click()
         let displayedHistory = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             window.textViews.allElementsBoundByIndex.contains {

@@ -79,6 +79,64 @@ final class GitStatusModelTests: XCTestCase {
         }
     }
 
+    func testVisibleChangeLineCountsKeepIndexAndWorktreeSeparateAndRefreshSamePaths() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func git(_ args: [String]) throws {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        func write(_ name: String, _ text: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(name))
+        }
+        try git(["init", "-q", "-b", "main"])
+        try git(["config", "user.name", "Stats fixture"])
+        try git(["config", "user.email", "stats@invalid"])
+        try git(["config", "commit.gpgsign", "false"])
+        try write("dual.swift", "base\nold\nkeep\n")
+        try write("deleted.txt", "first\nsecond\n")
+        try write("rename-old.txt", "unchanged\n")
+        try git(["add", "-A"])
+        try git(["commit", "-qm", "Initial"])
+        try write("dual.swift", "base\nnew-a\nnew-b\nkeep\n")
+        try git(["add", "--", "dual.swift"])
+        try git(["rm", "--", "deleted.txt"])
+        try git(["mv", "--", "rename-old.txt", "rename-new.txt"])
+        try git(["config", "status.renames", "true"])
+        try git(["config", "diff.renames", "false"])
+        try write("dual.swift", "base\nnew-a\nnew-b\nkeep\nmore\n")
+        try write("new 'file\nname.txt", "one\ntwo")
+        try write("empty.txt", "")
+        try Data([0, 1, 2]).write(to: root.appendingPathComponent("binary.bin"))
+        try write("intent.txt", "first\n")
+        try git(["add", "-N", "--", "intent.txt"])
+        let backend = DiscardRemoteWorkspaceFixture()
+        for workspace in [LocalWorkspaceBackend.shared as WorkspaceBackend, backend as WorkspaceBackend] {
+            let model = GitStatusModel()
+            model.sync(root: root.path, backend: workspace, scope: "stats")
+            try await wait { model.hasResolvedStatus && !model.isRefreshing }
+            XCTAssertNil(model.changeLineCounts(in: .staged), "Hidden status reads no numstat")
+            let request = try XCTUnwrap(model.changeLineCountsRequest)
+            await model.loadChangeLineCounts(request: request)
+            XCTAssertEqual(model.changeLineCounts(in: .staged), .init(insertions: 2, deletions: 3))
+            XCTAssertEqual(model.changeLineCounts(in: .unstaged), .init(insertions: 4, deletions: 0))
+            XCTAssertNil(model.changeLineCounts(in: .merge))
+            try write("dual.swift", "base\nnew-a\nnew-b\nkeep\nmore\nlast\n")
+            model.refresh()
+            try await wait { !model.isRefreshing && model.changeLineCountsRequest != request }
+            await model.loadChangeLineCounts(request: try XCTUnwrap(model.changeLineCountsRequest))
+            XCTAssertEqual(model.changeLineCounts(in: .unstaged), .init(insertions: 5, deletions: 0))
+            model.sync(root: "")
+            XCTAssertNil(model.changeLineCountsRequest)
+            await model.loadChangeLineCounts(request: request)
+            XCTAssertNil(model.changeLineCounts(in: .unstaged))
+            try write("dual.swift", "base\nnew-a\nnew-b\nkeep\nmore\n")
+        }
+        let commands = await backend.commands
+        XCTAssertTrue(commands.contains { $0.contains("--numstat") })
+    }
+
     func testCommitMessageReadsMultilineTextWithoutExpandingHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -390,7 +448,7 @@ final class GitStatusModelTests: XCTestCase {
             try await wait { window.git.canUseCurrentStatus && window.git.totalChangeCount == 3 && !window.git.isRefreshing }
         }
         func visible(_ window: WorkspaceWindowModel, _ path: String, _ section: GitStatusModel.ChangeSection) -> Bool {
-            window.git.displayChanges(filter: "", mode: .tree, closed: []).file(path: path, sections: [section]) != nil
+            window.git.displayChanges(mode: .tree, closed: []).file(path: path, sections: [section]) != nil
         }
         try await load(source)
         source.git.toggleChangeFolder("same", section: .staged)
@@ -476,8 +534,8 @@ final class GitStatusModelTests: XCTestCase {
         model.sync(root: root.path)
         try await wait { model.canUseCurrentStatus && model.changedEntries.count == 3 && !model.isRefreshing }
 
-        func tree(_ filter: String = "") -> GitStatusModel.ChangeDisplay {
-            model.displayChanges(filter: filter, mode: .tree, closed: [])
+        func tree() -> GitStatusModel.ChangeDisplay {
+            model.displayChanges(mode: .tree, closed: [])
         }
         XCTAssertNotNil(tree().file(path: first, sections: [.unstaged]))
         model.toggleChangeFolder("src", section: .unstaged)
@@ -489,7 +547,6 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(git(["diff", "--cached", "--name-only"]), first)
         XCTAssertNotNil(tree().file(path: first, sections: [.staged]), "Partial staging adds a new independent row")
         XCTAssertNil(tree().file(path: second, sections: [.unstaged]))
-        XCTAssertNil(tree("b.txt").file(path: second, sections: [.unstaged]), "Filtering must not unfold a compact ancestor")
 
         try write(first, "worktree after stage")
         model.refresh()
@@ -523,8 +580,8 @@ final class GitStatusModelTests: XCTestCase {
         model.refresh()
         try await wait { model.stagedEntries.count == 2 && !model.isRefreshing }
         XCTAssertEqual(tree().stagedRows.map(\.row.path), ["src"], "An exclusive move carries the folded ancestor")
-        XCTAssertNil(tree("a.txt").file(path: first, sections: [.staged]))
-        XCTAssertNotNil(model.displayChanges(filter: "", mode: .list, closed: []).file(path: first, sections: [.staged]))
+        XCTAssertNil(tree().file(path: first, sections: [.staged]))
+        XCTAssertNotNil(model.displayChanges(mode: .list, closed: []).file(path: first, sections: [.staged]))
         model.unstageEntries(model.stagedEntries)
         try await wait { model.stagedEntries.isEmpty && !model.isBusy && !model.isRefreshing }
         XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
@@ -568,7 +625,7 @@ final class GitStatusModelTests: XCTestCase {
         }
         model.sync(root: root.path)
         try await wait { model.changedEntries.count == count && model.hasResolvedStatus }
-        let initial = model.displayChanges(filter: "", mode: .tree, closed: [])
+        let initial = model.displayChanges(mode: .tree, closed: [])
         XCTAssertEqual(initial.changedCount, count)
         XCTAssertEqual(initial.changedRows.compactMap(\.entry).count, count)
         XCTAssertEqual(initial.navigation.count, initial.selections.count)
@@ -582,16 +639,12 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], .untracked)
         XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], .untracked)
         XCTAssertNil(initial.pathFlags[.unstaged]?["src/group-00"])
-        let filtered = model.displayChanges(filter: "file-5700.txt", mode: .tree, closed: [])
-        XCTAssertEqual(filtered.changedCount, 1)
-        XCTAssertEqual(filtered.pathFlags[.unstaged]?["src/group-57"], .untracked)
-        XCTAssertNil(filtered.pathFlags[.unstaged]?["src/group-0"])
-        let first = model.displayChanges(filter: "", mode: .tree, closed: [])
+        let first = initial
 
         let start = CFAbsoluteTimeGetCurrent()
         for index in 0..<250 {
             model.changeCursor = first.selections[index]
-            let displayed = model.displayChanges(filter: "", mode: .tree, closed: [])
+            let displayed = model.displayChanges(mode: .tree, closed: [])
             XCTAssertEqual(displayed.revision, first.revision)
         }
         let cachedMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000
@@ -599,23 +652,23 @@ final class GitStatusModelTests: XCTestCase {
         print("GIT_CHANGE_SCALE entries=\(count) reused_250_ms=\(cachedMS)")
 
         model.toggleCollapsedFolder(GitStatusModel.historyFolderPrefix(model.repoRoot) + "abcd:ignored")
-        XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).revision,
+        XCTAssertEqual(model.displayChanges(mode: .tree, closed: []).revision,
                        first.revision, "Graph folder state must not rebuild Changes")
         model.toggleChangeFolder("src", section: .unstaged)
-        let folded = model.displayChanges(filter: "", mode: .tree, closed: [])
+        let folded = model.displayChanges(mode: .tree, closed: [])
         XCTAssertLessThan(folded.changedRows.count, first.changedRows.count)
         XCTAssertEqual(folded.changedCount, count)
         XCTAssertNil(folded.file(path: "src/group-57/file-5700.txt", sections: [.unstaged]))
         XCTAssertNil(folded.selections.ordered([end, startKey]))
         model.toggleChangeFolder("src", section: .unstaged)
-        XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).selections,
+        XCTAssertEqual(model.displayChanges(mode: .tree, closed: []).selections,
                        first.selections)
         let foldStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<5 {
             model.toggleChangeFolder("src", section: .unstaged)
-            XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).changedRows.count, 1)
+            XCTAssertEqual(model.displayChanges(mode: .tree, closed: []).changedRows.count, 1)
             model.toggleChangeFolder("src", section: .unstaged)
-            XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).selections, first.selections)
+            XCTAssertEqual(model.displayChanges(mode: .tree, closed: []).selections, first.selections)
         }
         let foldMS = (CFAbsoluteTimeGetCurrent() - foldStart) * 1_000
         print("GIT_CHANGE_SCALE entries=\(count) fold_10_ms=\(foldMS)")
@@ -631,7 +684,7 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { model.isRepo && model.rootPath == other.path && !model.isRefreshing }
         let switchStart = CFAbsoluteTimeGetCurrent()
         model.sync(root: root.path)
-        let returned = model.displayChanges(filter: "", mode: .tree, closed: [])
+        let returned = model.displayChanges(mode: .tree, closed: [])
         print("GIT_CHANGE_SCALE entries=\(count) cached_switch_ms=\((CFAbsoluteTimeGetCurrent() - switchStart) * 1_000)")
         XCTAssertEqual(returned.changedCount, count)
         XCTAssertEqual(returned.selections, first.selections)
@@ -639,20 +692,18 @@ final class GitStatusModelTests: XCTestCase {
                        "src/group-57/file-5700.txt")
         try await wait { !model.isRefreshing }
 
-        XCTAssertEqual(model.displayChanges(filter: "FiLe-5700", mode: .tree, closed: [])
-                       .changedCount, 1)
-        let list = model.displayChanges(filter: "", mode: .list, closed: [])
+        let list = model.displayChanges(mode: .list, closed: [])
         XCTAssertEqual(list.changedRows.count, count)
         XCTAssertTrue(list.changedRows.allSatisfy { !$0.row.isDirectory })
-        XCTAssertEqual(model.displayChanges(filter: "", mode: .list, closed: [.unstaged])
+        XCTAssertEqual(model.displayChanges(mode: .list, closed: [.unstaged])
                        .changedRows.count, 0)
 
         let beforeRefresh = model.changeEntriesRevision
         model.refresh(kind: .indexOnly)
         try await wait { !model.isRefreshing }
         XCTAssertEqual(model.changeEntriesRevision, beforeRefresh)
-        let refreshed = model.displayChanges(filter: "", mode: .tree, closed: [])
-        XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).revision,
+        let refreshed = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertEqual(model.displayChanges(mode: .tree, closed: []).revision,
                        refreshed.revision)
 
         guard let entry = model.changedEntries.first else {
@@ -664,7 +715,7 @@ final class GitStatusModelTests: XCTestCase {
             model.stagedEntries.contains { $0.path == entry.path }
                 && !model.isBusy && !model.isRefreshing
         }
-        let stagedDisplay = model.displayChanges(filter: "", mode: .tree, closed: [])
+        let stagedDisplay = model.displayChanges(mode: .tree, closed: [])
         XCTAssertEqual(stagedDisplay.stagedCount, 1)
         XCTAssertEqual(stagedDisplay.changedCount, count - 1)
         let stagedPath = GitCommandExecution.run(["ls-files", "--", entry.path], in: root.path)
@@ -4345,12 +4396,12 @@ final class GitStatusModelTests: XCTestCase {
 
         model.sync(root: other.path)
         try await wait { model.canUseCurrentStatus && !model.isRefreshing }
-        XCTAssertNil(model.displayChanges(filter: "", mode: .tree, closed: []).file(path: file, sections: [.staged]),
+        XCTAssertNil(model.displayChanges(mode: .tree, closed: []).file(path: file, sections: [.staged]),
                      "The same section in the linked checkout must consume the Graph's disclosure")
         try Data("second".utf8).write(to: other.appendingPathComponent(file))
         model.refresh()
         try await wait { model.changedEntries.contains { $0.path == file } && !model.isRefreshing }
-        let both = model.displayChanges(filter: "", mode: .tree, closed: [])
+        let both = model.displayChanges(mode: .tree, closed: [])
         XCTAssertNil(both.file(path: file, sections: [.staged]))
         XCTAssertNotNil(both.file(path: file, sections: [.unstaged]))
     }

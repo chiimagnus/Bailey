@@ -822,6 +822,43 @@ final class GitStatusModel {
     private(set) var stagedEntries: [Entry] = []
     private(set) var changedEntries: [Entry] = []
     private(set) var changeEntriesRevision: UInt64 = 0
+    private var changeLineCountsRevision: UInt64 = 0
+    private var changeLineStatistics: [ChangeSection: LineCounts] = [:]
+
+    var changeLineCountsRequest: UInt64? {
+        guard isRepo, canUseCurrentStatus, !isBusy,
+              !stagedEntries.isEmpty || !changedEntries.isEmpty else { return nil }
+        return changeLineCountsRevision
+    }
+
+    func changeLineCounts(in section: ChangeSection) -> LineCounts? {
+        guard changeLineCountsRequest != nil else { return nil }
+        return changeLineStatistics[section]
+    }
+
+    /// Only the mounted Changes panel requests this optional detail. A new
+    /// core snapshot refreshes it even when porcelain paths and letters match.
+    func loadChangeLineCounts(request: UInt64) async {
+        guard changeLineCountsRequest == request, !Task.isCancelled else { return }
+        let root = repoRoot
+        let backend = backend
+        let staged = stagedEntries
+        let changed = changedEntries
+        let generation = contextGeneration
+        await withTaskGroup(of: (ChangeSection, LineCounts?).self) { group in
+            group.addTask {
+                (.staged, await Self.readSectionLineStatistics(staged, staged: true, root: root, backend: backend))
+            }
+            group.addTask {
+                (.unstaged, await Self.readSectionLineStatistics(changed, staged: false, root: root, backend: backend))
+            }
+            for await (section, statistics) in group {
+                guard !Task.isCancelled, contextGeneration == generation,
+                      changeLineCountsRequest == request else { group.cancelAll(); return }
+                if changeLineStatistics[section] != statistics { changeLineStatistics[section] = statistics }
+            }
+        }
+    }
     @ObservationIgnored private var entryMembership: [ChangeSection: Set<Entry>] = [:]
 
     struct ChangeItem {
@@ -843,8 +880,6 @@ final class GitStatusModel {
         let filePositions: [ChangeSection: [String: Int]]
         let pathFlags: [ChangeSection: [String: ChangePathFlags]]
 
-        var filteredCount: Int { mergeCount + stagedCount + changedCount }
-
         func file(path: String, sections: [ChangeSection]) -> ChangeItem? {
             for section in sections {
                 if let position = filePositions[section]?[path] { return navigation[position] }
@@ -857,7 +892,6 @@ final class GitStatusModel {
         let scope: String
         let repository: String
         let entriesRevision: UInt64
-        let filter: String
     }
 
     private struct ChangeDisplayKey: Equatable {
@@ -993,16 +1027,16 @@ final class GitStatusModel {
         let entries: [Entry]
         let section: ChangeSection
         let pathFlags: [String: ChangePathFlags]
-        private var tree: TreeDisplayModel.PathTree?
-        private var positions: [String: Int] = [:]
+        private let tree: TreeDisplayModel.PathTree
+        private let positions: [String: Int]
         private var projection: (mode: GitViewMode, folders: Set<String>, rows: [ChangeItem])?
 
-        init(entries: [Entry], section: ChangeSection, prepared: StatusPresentation.Section?) {
-            self.entries = entries
+        init(section: ChangeSection, prepared: StatusPresentation.Section) {
+            entries = prepared.entries
             self.section = section
-            tree = prepared?.tree
-            positions = prepared?.positions ?? [:]
-            pathFlags = prepared?.pathFlags ?? StatusPresentation.Section.summarizePaths(entries)
+            tree = prepared.tree
+            positions = prepared.positions
+            pathFlags = prepared.pathFlags
         }
 
         mutating func rows(mode: GitViewMode, folders: Set<String>, disclosurePrefix: String) -> [ChangeItem] {
@@ -1016,12 +1050,7 @@ final class GitStatusModel {
             if mode == .list {
                 rows = entries.map { ChangeItem(kind: section, row: displayRow($0), entry: $0) }
             } else {
-                if tree == nil {
-                    tree = TreeDisplayModel.PathTree(entries.map(displayRow), section: section.rawValue)
-                    positions = Dictionary(entries.enumerated().map { ($0.element.path, $0.offset) },
-                                           uniquingKeysWith: { first, _ in first })
-                }
-                rows = tree!.rows(collapsed: folders, disclosurePrefix: disclosurePrefix).compactMap { row in
+                rows = tree.rows(collapsed: folders, disclosurePrefix: disclosurePrefix).compactMap { row in
                     if row.isDirectory { return ChangeItem(kind: section, row: row, entry: nil) }
                     guard let position = positions[row.path] else { return nil }
                     return ChangeItem(kind: section, row: row, entry: entries[position])
@@ -1038,31 +1067,20 @@ final class GitStatusModel {
 
     /// Source hierarchy and sibling order survive disclosure and selection changes.
     func displayChanges(
-        filter: String, mode: GitViewMode, closed: Set<ChangeSection>
+        mode: GitViewMode, closed: Set<ChangeSection>
     ) -> ChangeDisplay {
         let folders = mode == .tree ? worktreeFolderKeys(at: repoRoot) : []
         let sourceKey = ChangeSourceKey(
-            scope: currentScope, repository: repoRoot, entriesRevision: changeEntriesRevision,
-            filter: filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            scope: currentScope, repository: repoRoot, entriesRevision: changeEntriesRevision
         )
         let key = ChangeDisplayKey(source: sourceKey, mode: mode, folders: folders, closed: closed)
         if let cached = changeDisplayCache, cached.key == key { return cached.value }
 
         if changeSourceCache?.key != sourceKey {
-            func matching(_ entries: [Entry]) -> [Entry] {
-                sourceKey.filter.isEmpty ? entries : entries.filter {
-                    $0.path.localizedCaseInsensitiveContains(sourceKey.filter)
-                }
-            }
-            let prepared = sourceKey.filter.isEmpty ? statusPresentation : nil
-            changeSourceCache = (sourceKey, [
-                .merge: ChangeSectionSource(entries: matching(mergeEntries), section: .merge,
-                                            prepared: prepared?.sections[.merge]),
-                .staged: ChangeSectionSource(entries: matching(stagedEntries), section: .staged,
-                                             prepared: prepared?.sections[.staged]),
-                .unstaged: ChangeSectionSource(entries: matching(changedEntries), section: .unstaged,
-                                               prepared: prepared?.sections[.unstaged])
-            ])
+            changeSourceCache = (sourceKey, Dictionary(uniqueKeysWithValues: ChangeSection.allCases.map { section in
+                (section, ChangeSectionSource(section: section,
+                    prepared: statusPresentation?.sections[section] ?? .init([], section: section)))
+            }))
         }
         func rows(_ section: ChangeSection) -> [ChangeItem] {
             guard !closed.contains(section) else { return [] }
@@ -1232,43 +1250,144 @@ final class GitStatusModel {
         var binaryPaths: Set<String> = []
     }
 
-    nonisolated static func parseHistoricalChangeDetails(_ output: Data) -> HistoricalChangeDetails? {
-        guard output.isEmpty || output.last == 0 else { return nil }
-        if output.isEmpty { return HistoricalChangeDetails() }
+    nonisolated struct LineCounts: Equatable, Sendable {
+        var insertions = 0
+        var deletions = 0
+
+        mutating func add(_ other: Self) -> Bool {
+            let added = insertions.addingReportingOverflow(other.insertions)
+            let removed = deletions.addingReportingOverflow(other.deletions)
+            guard !added.overflow, !removed.overflow else { return false }
+            insertions = added.partialValue
+            deletions = removed.partialValue
+            return true
+        }
+    }
+
+    /// A nil count represents a binary file, not an incomplete result.
+    private nonisolated static func parseNumstat(
+        _ output: Data, consume: (String, LineCounts?) -> Bool
+    ) -> Bool {
+        guard output.isEmpty || output.last == 0 else { return false }
+        if output.isEmpty { return true }
         let entries = output.dropLast().split(separator: 0, omittingEmptySubsequences: false)
-        var details = HistoricalChangeDetails()
         var i = 0
         while i < entries.count {
-            let fields = entries[i].split(separator: 9, maxSplits: 2,
-                                          omittingEmptySubsequences: false)
-            guard fields.count == 3 else { return nil }
-            let isBinary = fields[0] == Data("-".utf8) && fields[1] == Data("-".utf8)
+            let fields = entries[i].split(separator: 9, maxSplits: 2, omittingEmptySubsequences: false)
+            guard fields.count == 3 else { return false }
             let filename: Data
             if fields[2].isEmpty {
-                guard i + 2 < entries.count, !entries[i + 1].isEmpty else { return nil }
+                guard i + 2 < entries.count, !entries[i + 1].isEmpty else { return false }
                 filename = Data(entries[i + 2])
                 i += 3
             } else {
                 filename = Data(fields[2])
                 i += 1
             }
-            guard !filename.isEmpty, let path = String(data: filename, encoding: .utf8) else { return nil }
-            if isBinary {
-                details.binaryPaths.insert(path)
+            guard !filename.isEmpty, let path = String(data: filename, encoding: .utf8) else { return false }
+            if fields[0] == Data("-".utf8) && fields[1] == Data("-".utf8) {
+                guard consume(path, nil) else { return false }
             } else {
                 func count(_ data: Data) -> Int? {
                     guard !data.isEmpty, data.allSatisfy({ (48...57).contains($0) }) else { return nil }
                     return Int(String(decoding: data, as: UTF8.self))
                 }
-                guard let added = count(Data(fields[0])), let removed = count(Data(fields[1])) else { return nil }
-                let additions = details.insertions.addingReportingOverflow(added)
-                let deletions = details.deletions.addingReportingOverflow(removed)
-                guard !additions.overflow, !deletions.overflow else { return nil }
-                details.insertions = additions.partialValue
-                details.deletions = deletions.partialValue
+                guard let added = count(Data(fields[0])), let removed = count(Data(fields[1])),
+                      consume(path, LineCounts(insertions: added, deletions: removed)) else { return false }
             }
         }
+        return true
+    }
+
+    nonisolated static func parseHistoricalChangeDetails(_ output: Data) -> HistoricalChangeDetails? {
+        var details = HistoricalChangeDetails()
+        var counts = LineCounts()
+        guard parseNumstat(output, consume: { path, lines in
+            if let lines { return counts.add(lines) }
+            details.binaryPaths.insert(path)
+            return true
+        }) else { return nil }
+        details.insertions = counts.insertions
+        details.deletions = counts.deletions
         return details
+    }
+
+    @concurrent private static func readSectionLineStatistics(
+        _ entries: [Entry], staged: Bool, root: String, backend: WorkspaceBackend
+    ) async -> LineCounts? {
+        guard !entries.isEmpty else { return nil }
+        let deadline = Date().addingTimeInterval(backend is LocalWorkspaceBackend ? 3 : 8)
+        let options = ["--numstat", "-z", "--no-ext-diff", "--no-textconv", "--color=never"]
+        let untracked = staged ? [] : entries.filter { $0.staged == "?" }
+        let expected = Set(entries.map(\.path))
+        let newPaths = Set(untracked.map(\.path))
+        let tracked = expected.subtracting(newPaths)
+        var seen = Set<String>()
+        var total = LineCounts()
+        @Sendable func read(_ arguments: [String]) async -> (status: Int32, stdout: Data, stderr: String)? {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0, !Task.isCancelled else { return nil }
+            return await GitCommandExecution.runData(arguments, in: root, timeout: remaining,
+                stdoutLimit: 2 << 20, environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend)
+        }
+        if !tracked.isEmpty {
+            // Status and diff can have distinct rename configuration. Match
+            // the actual section's path identities rather than losing an old path.
+            let section: ChangeSection = staged ? .staged : .unstaged
+            let renameOption = entries.contains { section.status($0) == "C" } ? "--find-copies"
+                : entries.contains { section.status($0) == "R" } ? "--find-renames" : "--no-renames"
+            let arguments = ["diff"] + (staged ? ["--cached"] : []) + options
+                + [renameOption, "--ita-invisible-in-index", "--diff-filter=ACDMRT", "--"]
+            guard let result = await read(arguments), result.status == 0,
+                  parseNumstat(result.stdout, consume: { path, lines in
+                      // Conflicts are a separate section; never mix their counts into Changes.
+                      guard tracked.contains(path) else { return true }
+                      seen.insert(path)
+                      return total.add(lines ?? LineCounts())
+                  }), tracked.isSubset(of: seen) else { return nil }
+        }
+        // Git cannot include untracked paths in ordinary diff. Use the same
+        // numstat semantics against /dev/null, including binary and empty files.
+        // ponytail: The optional statistic has a bounded budget; very large
+        // untracked sets may omit it instead of delaying normal Git refreshes.
+        let complete = await withTaskGroup(of: (String, LineCounts?).self) { group in
+            var outstanding = 0
+            for entry in untracked {
+                if entry.path.hasSuffix("/") {
+                    // An embedded repository is a single non-text status entry.
+                    seen.insert(entry.path)
+                    continue
+                }
+                if outstanding == 4 {
+                    guard let (path, counts) = await group.next(), let counts else { group.cancelAll(); return false }
+                    guard total.add(counts) else { group.cancelAll(); return false }
+                    seen.insert(path)
+                    outstanding -= 1
+                }
+                guard !Task.isCancelled, deadline.timeIntervalSinceNow > 0 else { group.cancelAll(); return false }
+                group.addTask {
+                    let path = entry.path
+                    guard let result = await read(["diff", "--no-index"] + options + ["--", "/dev/null", "./" + path]),
+                          result.status == 1 else { return (path, nil) }
+                    var counts: LineCounts?
+                    guard parseNumstat(result.stdout, consume: { filename, lines in
+                        guard filename == "./" + path, counts == nil else { return false }
+                        counts = lines ?? LineCounts()
+                        return true
+                    }) else { return (path, nil) }
+                    return (path, counts)
+                }
+                outstanding += 1
+            }
+            for await (path, counts) in group {
+                guard let counts, total.add(counts) else { group.cancelAll(); return false }
+                seen.insert(path)
+            }
+            return true
+        }
+        guard complete else { return nil }
+        guard !Task.isCancelled, seen == expected else { return nil }
+        return total
     }
 
     func isHistoricalBinaryFile(commit: RecentCommit, path: String) -> Bool {
@@ -2205,7 +2324,11 @@ final class GitStatusModel {
                 ) { [weak self] core, presentation in
                     guard let self, self.contextGeneration == generation,
                           self.statusRequestID == requestID, self.rootPath == root else { return false }
+                    let priorRows = self.changeEntriesRevision
                     self.apply(.repository(core, presentation))
+                    if requestKind != .historyOnly || self.changeEntriesRevision != priorRows {
+                        self.changeLineCountsRevision &+= 1
+                    }
                     self.coreCompletedRequestID = requestID
                     let previous: StatusResult?
                     if case .repository(let saved, _) = self.cachedStatusByRoot[self.scopedRoot] {
@@ -4441,6 +4564,8 @@ final class GitStatusModel {
     }
 
     private func invalidateStatusRefresh() {
+        changeLineCountsRevision &+= 1
+        if !changeLineStatistics.isEmpty { changeLineStatistics = [:] }
         statusRefreshTask?.cancel()
         statusRefreshTask = nil
         statusTimeoutTask?.cancel()
@@ -4798,6 +4923,7 @@ final class GitStatusModel {
         entryMembership = presentation.sections.mapValues(\.membership)
         statusPresentation = presentation
         if rowsChanged { changeEntriesRevision &+= 1 }
+        if rowsChanged, !changeLineStatistics.isEmpty { changeLineStatistics = [:] }
         if backend is LocalWorkspaceBackend {
             configureLocalWatcher(root: result.topLevel, gitDirectory: result.gitDirectory)
         }

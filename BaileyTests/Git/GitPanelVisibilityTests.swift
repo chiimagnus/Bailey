@@ -314,7 +314,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertEqual(model.recentCommits.count, originalHistoryCount,
                        "Scrolling changes must not paginate history")
         try await scroll(changes, to: max(0, (changes.documentView?.frame.height ?? 0) - changes.contentSize.height))
-        let lastChange = try XCTUnwrap(model.displayChanges(filter: "", mode: .list, closed: []).navigation.last)
+        let lastChange = try XCTUnwrap(model.displayChanges(mode: .list, closed: []).navigation.last)
         let lastFrame = try rowFrame(label: lastChange.row.accessibilityLabel + ", " + lastChange.row.path)
         XCTAssertEqual(lastFrame.minY - changes.contentView.convert(changes.contentView.bounds, to: nil).minY,
                        16, accuracy: 1, "Changes must leave visible space after its last row")
@@ -1565,7 +1565,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             settings.panelFontSize = fontSize
             for mode in [GitViewMode.tree, .list] {
                 settings.gitViewMode = mode
-                let rows = model.displayChanges(filter: "", mode: mode, closed: [])
+                let rows = model.displayChanges(mode: mode, closed: [])
                 XCTAssertEqual(rows.stagedRows.count, mode == .tree ? 2 : 1,
                                "Tree mode must actually render a folder above the Unicode file")
                 for dark in [true, false] {
@@ -1872,7 +1872,7 @@ final class GitPanelVisibilityTests: XCTestCase {
                     $0.contentSize.height > 80
                 })
                 XCTAssertTrue(window.makeFirstResponder(keyboard))
-                let display = model.displayChanges(filter: "", mode: mode, closed: [])
+                let display = model.displayChanges(mode: mode, closed: [])
                 XCTAssertEqual(display.navigation.count, 2_001 + (mode == .tree ? 3 : 0))
                 let targetRows = [display.stagedRows.last,
                                   display.changedRows.first(where: { $0.row.path == "staged/0000.swift" }),

@@ -923,14 +923,8 @@ struct RecentCommitsView: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8 * fontScale) {
                         if let details = historicalChangeDetails[commit.hash] {
-                            Text(verbatim: "+\(details.insertions.formatted())")
-                                .foregroundStyle(Color(nsColor: currentTheme.paletteNSColor(2) ?? currentTheme.foregroundNSColor))
-                                .accessibilityLabel(String(localized: "\(details.insertions) insertions", table: "Git"))
-                                .accessibilityIdentifier("bailey.git.commitDetails.insertions")
-                            Text(verbatim: "−\(details.deletions.formatted())")
-                                .foregroundStyle(Color(nsColor: currentTheme.paletteNSColor(1) ?? currentTheme.foregroundNSColor))
-                                .accessibilityLabel(String(localized: "\(details.deletions) deletions", table: "Git"))
-                                .accessibilityIdentifier("bailey.git.commitDetails.deletions")
+                            GitLineCountLabels(insertions: details.insertions, deletions: details.deletions,
+                                               spacing: 8 * fontScale, identifier: "bailey.git.commitDetails")
                         }
                         Text(commit.date.formatted(date: .abbreviated, time: .standard))
                             .foregroundStyle(graphSecondaryText)
@@ -2345,5 +2339,30 @@ struct CommitGraphRails: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Shared Git line-count presentation for commit metadata and Changes headers.
+struct GitLineCountLabels: View {
+    let insertions: Int
+    let deletions: Int
+    let spacing: CGFloat
+    let identifier: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let theme = Theme.terminal(dark: colorScheme == .dark)
+        HStack(spacing: spacing) {
+            Text(verbatim: "+\(insertions.formatted())")
+                .foregroundStyle(Color(nsColor: theme.paletteNSColor(2) ?? theme.foregroundNSColor))
+                .accessibilityLabel(String(localized: "\(insertions) insertions", table: "Git"))
+                .accessibilityIdentifier(identifier + ".insertions")
+            Text(verbatim: "−\(deletions.formatted())")
+                .foregroundStyle(Color(nsColor: theme.paletteNSColor(1) ?? theme.foregroundNSColor))
+                .accessibilityLabel(String(localized: "\(deletions) deletions", table: "Git"))
+                .accessibilityIdentifier(identifier + ".deletions")
+        }
+        .monospacedDigit()
+        .lineLimit(1)
     }
 }

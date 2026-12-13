@@ -41,6 +41,7 @@ struct GitPanel: View {
     let manager: WorkspaceWindowModel
     let project: Project?
     let sshHost: String?
+    var lineStatisticsEnabled = true
     let openFile: (String) -> Void
     let openDiff: (_ entry: GitStatusModel.Entry, _ staged: Bool) -> Void
     let openCommitDiff: (
@@ -79,8 +80,6 @@ struct GitPanel: View {
             }
         )
     }
-    @State private var filterText = ""
-    @State private var showFilter = false
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var graphKeyboardOwner = TreeKeyboardOwner()
     @State private var lastKeyboardRegion: GitScrollFocus.Region = .changes
@@ -143,7 +142,7 @@ struct GitPanel: View {
         if mergeCollapsed { closed.insert(.merge) }
         if stagedCollapsed { closed.insert(.staged) }
         if changesCollapsed { closed.insert(.unstaged) }
-        return model.displayChanges(filter: filterText, mode: settings.gitViewMode, closed: closed)
+        return model.displayChanges(mode: settings.gitViewMode, closed: closed)
     }
 
     private var isGitActive: Bool {
@@ -169,6 +168,7 @@ struct GitPanel: View {
     }
 
     var body: some View {
+        let statisticsRequest = hasCurrentPanelTarget && lineStatisticsEnabled ? model.changeLineCountsRequest : nil
         let _ = themeChanges.revision
         VStack(spacing: 0) {
             header.disabled(!hasCurrentPanelTarget)
@@ -201,7 +201,6 @@ struct GitPanel: View {
                         trackingBar
                         repositoryOperationBanner
                         commitBox
-                        filterBar
                         changeList
                     }
                 }
@@ -243,6 +242,9 @@ struct GitPanel: View {
         .onChange(of: model.isBusy) {
             if !model.isBusy { operationTrigger = nil }
         }
+        .task(id: statisticsRequest) {
+            if let statisticsRequest { await model.loadChangeLineCounts(request: statisticsRequest) }
+        }
         .task(id: remoteLookupID) {
             remoteURLs = [:]
             remoteURLs = await model.remoteURLs()
@@ -277,14 +279,6 @@ struct GitPanel: View {
                     .accessibilityLabel(String(localized: "Verifying remote files", table: "Sidebar"))
             }
             if model.isRepo {
-                headerButton(
-                    "line.3.horizontal.decrease",
-                    help: String(localized: "Filter Changed Files", table: "Sidebar"),
-                    disabled: false
-                ) {
-                    showFilter.toggle()
-                    if !showFilter { filterText = "" }
-                }
                 headerButton(
                     "arrow.clockwise",
                     help: String(localized: "Refresh Git Status", table: "Sidebar"),
@@ -1711,43 +1705,6 @@ struct GitPanel: View {
         }
     }
 
-    // MARK: Filter
-
-    @ViewBuilder
-    private var filterBar: some View {
-        if showFilter {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .panelFont(size: 10)
-                    .foregroundStyle(.tertiary)
-                TextField(String(localized: "Filter changed files", table: "Sidebar"), text: $filterText)
-                    .textFieldStyle(.plain)
-                    .panelFont(size: 11)
-                if !filterText.isEmpty {
-                    Button {
-                        filterText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .panelFont(size: 10)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .tooltip(String(localized: "Clear Filter", table: "Sidebar"))
-                    .accessibilityLabel(String(localized: "Clear Git Filter", table: "Sidebar"))
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.primary.opacity(0.045))
-            )
-            .padding(.horizontal, 10)
-            .padding(.bottom, 4)
-        }
-    }
-
     // MARK: Change list
 
     private static let scrollEndPadding: CGFloat = 16
@@ -1858,7 +1815,6 @@ struct GitPanel: View {
             .onChange(of: settings.gitSmartScroll) { _, enabled in
                 if !enabled { scrollFocus.reset() }
             }
-            .onChange(of: filterText) { scrollFocus.reset() }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
                 if note.object as? NSWindow === manager.attachedWindow { scrollFocus.reset() }
             }
@@ -1921,11 +1877,6 @@ struct GitPanel: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if model.totalChangeCount == 0 {
                         cleanState
-                    } else if changes.filteredCount == 0 {
-                        inlinePlaceholder(
-                            icon: "line.3.horizontal.decrease",
-                            text: String(localized: "No changed files match “\(filterText)”", table: "Sidebar")
-                        )
                     }
                     if changes.mergeCount > 0 {
                         PanelSectionHeader(
@@ -1946,7 +1897,7 @@ struct GitPanel: View {
                             title: String(localized: "STAGED CHANGES", table: "Sidebar"),
                             count: changes.stagedCount,
                             isCollapsed: $stagedCollapsed,
-                            actions: filterText.isEmpty ? [
+                            actions: [
                                 .init(
                                     systemImage: "minus",
                                     help: String(localized: "Unstage All Changes", table: "Sidebar"),
@@ -1954,9 +1905,11 @@ struct GitPanel: View {
                                 ) {
                                     performOperation(.unstageAll, model.unstageAll)
                                 }
-                            ] : [],
+                            ],
                             actionsDisabled: model.isBusy,
-                            menuActions: uncommittedMenuActions
+                            menuActions: uncommittedMenuActions,
+                            lineCounts: model.changeLineCounts(in: .staged),
+                            lineCountsIdentifier: "bailey.git.changes.staged"
                         )
                         if !stagedCollapsed {
                             changedFileRows(changes.stagedRows,
@@ -1968,9 +1921,11 @@ struct GitPanel: View {
                             title: String(localized: "CHANGES", table: "Sidebar"),
                             count: changes.changedCount,
                             isCollapsed: $changesCollapsed,
-                            actions: filterText.isEmpty ? changeHeaderActions : [],
+                            actions: changeHeaderActions,
                             actionsDisabled: model.isBusy,
-                            menuActions: uncommittedMenuActions
+                            menuActions: uncommittedMenuActions,
+                            lineCounts: model.changeLineCounts(in: .unstaged),
+                            lineCountsIdentifier: "bailey.git.changes.unstaged"
                         )
                         if !changesCollapsed {
                             changedFileRows(changes.changedRows,
@@ -2429,7 +2384,7 @@ struct GitPanel: View {
         }
         return GitStatusModel.entriesUnderSelection(
             entries, selectedPaths: Set(contextChanges(for: target).map(\.path))
-        ).filter(matchesFilter)
+        )
     }
 
     private func focusContextChange(_ key: ChangeSelection) {
@@ -2627,11 +2582,6 @@ struct GitPanel: View {
                     unstageTrigger: .entry(path: component.path, operation: .unstage),
                     allowsBatchMutation: allowsBatchMutation)
             })
-    }
-
-    private func matchesFilter(_ entry: GitStatusModel.Entry) -> Bool {
-        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || entry.path.localizedCaseInsensitiveContains(query)
     }
 
     private var cleanState: some View {
@@ -3297,8 +3247,6 @@ struct GitPanel: View {
     }
 
     private func resetRepositoryDrafts() {
-        filterText = ""
-        showFilter = false
         operationExpanded = false
         operationTrigger = nil
         clearGitPresentation()
