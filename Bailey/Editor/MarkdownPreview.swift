@@ -1107,35 +1107,40 @@ private struct MarkdownGlyphHit: Equatable {
         guard let reader else { return false }
         // Resolve every scope before moving any clip; a stale/unmounted scope must
         // not partially scroll an unrelated native container.
-        let scrolls = horizontalScopes.compactMap { scope -> NSScrollView? in
-            guard !scope.frame.isNull, !scope.frame.isEmpty,
-                  let scroll = scope.anchor.enclosingScrollView, scroll !== reader,
+        let readerClip = reader.contentView
+        let viewports = horizontalScopes.compactMap { scope -> (scroll: NSScrollView, minX: CGFloat, maxX: CGFloat)? in
+            guard let scroll = scope.anchor.enclosingScrollView, scroll !== reader,
                   scroll.window === reader.window, scroll.isDescendant(of: reader),
                   scroll.documentView != nil else { return nil }
-            return scroll
+            let rect = readerClip.convert(scroll.contentView.bounds, from: scroll.contentView)
+            guard rect.width > 0 else { return nil }
+            return (scroll, rect.minX - readerClip.bounds.minX, rect.maxX - readerClip.bounds.minX)
         }
-        guard scrolls.count == horizontalScopes.count else { return false }
-        var target = frame
-        var focus = firstGlyph
-        for (scope, scroll) in zip(horizontalScopes, scrolls).reversed() {
+        guard viewports.count == horizontalScopes.count else { return false }
+        // Vertical alignment belongs to the outer reader. A glyph's vertical
+        // preference can lag that scroll without invalidating its horizontal extent.
+        var leading = frame.minX
+        var trailing = frame.maxX
+        var focus = firstGlyph.minX
+        for (scroll, minX, maxX) in viewports.reversed() {
             let clip = scroll.contentView
             guard let content = scroll.documentView else { return false }
-            // A complete match that fits must be visible. For an overlong match,
-            // reveal its first reading glyph and as much following text as fits.
-            let dx = target.width > scope.frame.width ? focus.minX - scope.frame.minX
-                : target.minX < scope.frame.minX ? target.minX - scope.frame.minX
-                : max(0, target.maxX - scope.frame.maxX)
+            // Reveal the entire match when it fits, otherwise its first reading glyph.
+            let dx = trailing - leading > maxX - minX ? focus - minX
+                : leading < minX ? leading - minX : max(0, trailing - maxX)
             let previous = clip.bounds.minX
             let x = min(max(0, previous + dx), max(0, content.frame.width - clip.bounds.width))
             if abs(x - previous) > 0.5 {
                 clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
                 scroll.reflectScrolledClipView(clip)
                 let displacement = previous - clip.bounds.minX
-                target = target.offsetBy(dx: displacement, dy: 0)
-                focus = focus.offsetBy(dx: displacement, dy: 0)
+                leading += displacement
+                trailing += displacement
+                focus += displacement
             }
-            target = target.intersection(scope.frame)
-            if target.isNull || target.isEmpty { return false }
+            leading = max(leading, minX)
+            trailing = min(trailing, maxX)
+            if trailing <= leading { return false }
         }
         return true
     }
