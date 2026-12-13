@@ -132,12 +132,6 @@ final class WorkspaceApplication {
         TerminalNotificationService.shared.application = self
     }
 
-    func makeWindow() -> WorkspaceWindowModel {
-        let window = WorkspaceWindowModel(application: self)
-        register(window)
-        return window
-    }
-
     /// Register once when the real SwiftUI scene appears or an NSWindow
     /// actually attaches. View struct evaluation never consumes a snapshot.
     func register(_ manager: WorkspaceWindowModel) {

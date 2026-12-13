@@ -561,11 +561,11 @@ final class PanelContextTests: XCTestCase {
         let freshTarget = PanelContext.Identity(
             project: project, workspace: "ssh:fixture", directory: "/root/new"
         )
-        queue.run(for: oldTarget) {
+        queue.run(for: oldTarget, connectionRevision: 0) {
             await tree.sync(root: "/root", backend: oldBackend, scope: "ssh:fixture")
         }
         try await wait { await oldBackend.awaitingList }
-        queue.run(for: freshTarget) {
+        queue.run(for: freshTarget, connectionRevision: 0) {
             await tree.sync(root: "/root", backend: freshBackend, scope: "ssh:fixture")
         }
         let deadline = Date().addingTimeInterval(1)
@@ -596,15 +596,15 @@ final class PanelContextTests: XCTestCase {
         let newestTarget = PanelContext.Identity(
             project: project, workspace: "ssh:fixture", directory: "/root/new"
         )
-        queue.run(for: oldTarget) {
+        queue.run(for: oldTarget, connectionRevision: 0) {
             await tree.sync(root: "/root/old", backend: oldBackend, scope: "ssh:fixture")
         }
         try await wait { await oldBackend.awaitingList }
-        queue.run(for: middleTarget) {
+        queue.run(for: middleTarget, connectionRevision: 0) {
             await tree.sync(root: "/root/middle", backend: middleBackend, scope: "ssh:fixture")
         }
         try await wait { await middleBackend.awaitingList }
-        queue.run(for: newestTarget) {
+        queue.run(for: newestTarget, connectionRevision: 0) {
             await tree.sync(root: "/root/new", backend: newestBackend, scope: "ssh:fixture")
         }
         try await wait { tree.items.map(\.path) == ["/root/new/new.txt"] }
@@ -665,13 +665,13 @@ final class PanelContextTests: XCTestCase {
         let first = PanelContext.Identity(project: UUID(), workspace: "ssh:fixture", directory: "/root")
         let second = PanelContext.Identity(project: UUID(), workspace: "ssh:fixture", directory: "/other")
         await backend.suspendNextList()
-        queue.run(for: first) {
+        queue.run(for: first, connectionRevision: 0) {
             await tree.sync(root: "/root", backend: backend, scope: "ssh:fixture", panelIdentity: first)
         }
         try await wait { await backend.awaitingList }
-        queue.run(for: second) {}
+        queue.run(for: second, connectionRevision: 0) {}
         var completed = false
-        queue.run(for: first) {
+        queue.run(for: first, connectionRevision: 0) {
             completed = await tree.sync(root: "/root", backend: backend, scope: "ssh:fixture",
                                         panelIdentity: first)
         }
@@ -695,17 +695,17 @@ final class PanelContextTests: XCTestCase {
             project: UUID(), workspace: "ssh:fixture", directory: "/root"
         )
         var completed: [String] = []
-        queue.run(for: target) {
+        queue.run(for: target, connectionRevision: 0) {
             _ = try? await backend.list(directory: "/root")
             completed.append("first")
         }
         try await wait { await backend.awaitingList }
-        queue.run(for: target) { completed.append("superseded") }
-        queue.run(for: target) { completed.append("latest") }
+        queue.run(for: target, connectionRevision: 0) { completed.append("superseded") }
+        queue.run(for: target, connectionRevision: 0) { completed.append("latest") }
         await backend.releaseList()
         try await wait { completed.count == 2 }
         XCTAssertEqual(completed, ["first", "latest"])
-        queue.run(for: target) { completed.append("after completion") }
+        queue.run(for: target, connectionRevision: 0) { completed.append("after completion") }
         try await wait { completed.count == 3 }
         XCTAssertEqual(completed, ["first", "latest", "after completion"])
     }
@@ -714,10 +714,10 @@ final class PanelContextTests: XCTestCase {
         let queue = PanelSyncQueue()
         let target = PanelContext.Identity(project: UUID(), workspace: nil, directory: "/root")
         var completed: [String] = []
-        queue.run(for: target) { completed.append("cancelled") }
-        queue.run(for: target) { completed.append("pending") }
+        queue.run(for: target, connectionRevision: 0) { completed.append("cancelled") }
+        queue.run(for: target, connectionRevision: 0) { completed.append("pending") }
         queue.cancel()
-        queue.run(for: target) { completed.append("new") }
+        queue.run(for: target, connectionRevision: 0) { completed.append("new") }
         try await wait { !completed.isEmpty }
         XCTAssertEqual(completed, ["new"])
     }

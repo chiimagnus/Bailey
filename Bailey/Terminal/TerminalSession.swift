@@ -345,10 +345,6 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
         return processWorkingDirectory(pid: foreground)
     }
 
-    func sendCommand(_ text: String) {
-        surface.sendText(text)
-    }
-
     /// Clears the emulator's visible screen and scrollback, then asks the
     /// foreground shell to repaint its prompt at the top.
     func clear() {

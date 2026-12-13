@@ -264,7 +264,6 @@ final class FileTreeModel {
     @ObservationIgnored private var rebuildWaiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored private var changedDirectoriesPending: Set<String> = []
     @ObservationIgnored private var localFileEventMembers: Set<UUID> = []
-    private static let defaultLocalFileEventMember = UUID()
     private var localFileEventsEnabled: Bool { !localFileEventMembers.isEmpty }
     @ObservationIgnored private var localIndexGitDirectory: String?
     @ObservationIgnored private var localFileWatcher: GitFileEventWatcher?
@@ -279,10 +278,6 @@ final class FileTreeModel {
 
     /// The hosting window presents native operation errors even when Files is hidden.
     @ObservationIgnored var onError: ((_ title: String, _ detail: String) -> Void)?
-
-    var rootName: String {
-        (rootPath as NSString).lastPathComponent
-    }
 
     func isExpanded(_ item: Item) -> Bool {
         expanded.contains(item.path)
@@ -548,8 +543,7 @@ final class FileTreeModel {
     }
 
     /// Visible Files and an open Cmd+P share one on-demand FSEvents stream.
-    func setLocalFileEventsEnabled(_ enabled: Bool, member: UUID? = nil) {
-        let member = member ?? Self.defaultLocalFileEventMember
+    func setLocalFileEventsEnabled(_ enabled: Bool, member: UUID) {
         let wasEnabled = localFileEventsEnabled
         if enabled { localFileEventMembers.insert(member) }
         else { localFileEventMembers.remove(member) }

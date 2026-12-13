@@ -16,7 +16,7 @@ final class PanelSyncQueue {
     private var activeTask: Task<Void, Never>?
 
     func run(
-        for identity: PanelContext.Identity, connectionRevision: UInt64 = 0,
+        for identity: PanelContext.Identity, connectionRevision: UInt64,
         _ body: @escaping () async -> Void
     ) {
         let target = Target(identity: identity, connectionRevision: connectionRevision)

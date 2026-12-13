@@ -3425,10 +3425,8 @@ private struct GitEntryRow: View {
             }
             if hasPath || canRevealInFinder { Divider() }
         }
-        if let pathActions, hasPath {
-            if !multipleSelection {
-                Button(String(localized: "Reveal in File Manager", table: "Interface"), action: revealInFiles)
-            }
+        if pathActions != nil, hasPath, !multipleSelection {
+            Button(String(localized: "Reveal in File Manager", table: "Interface"), action: revealInFiles)
         }
         if canRevealInFinder {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {

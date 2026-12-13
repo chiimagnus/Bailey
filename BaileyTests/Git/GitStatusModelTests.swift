@@ -950,7 +950,7 @@ final class GitStatusModelTests: XCTestCase {
                 TreeDisplayModel.Row(name: $0.fileName, path: $0.path,
                                      isDirectory: false, status: .init($0.status))
             }
-            let tree = TreeDisplayModel.pathRows(rows, section: "commit", collapsed: [])
+            let tree = TreeDisplayModel.PathTree(rows, section: "commit").rows(collapsed: [])
             let leaves = tree.filter { !$0.isDirectory }
             XCTAssertEqual(Set(leaves.map(\.id)).count, expected.count)
             XCTAssertEqual(Set(leaves.map(\.path)), Set(files.map(\.path)))
@@ -963,9 +963,7 @@ final class GitStatusModelTests: XCTestCase {
                 XCTAssertTrue(tree.contains { $0.path == path && $0.isDirectory })
                 XCTAssertTrue(tree.contains { $0.path == path && !$0.isDirectory })
             }
-            let folded = TreeDisplayModel.pathRows(
-                rows, section: "commit", collapsed: ["commit:pkg/tool"]
-            )
+            let folded = TreeDisplayModel.PathTree(rows, section: "commit").rows(collapsed: ["commit:pkg/tool"])
             XCTAssertTrue(folded.contains { $0.path == "pkg/tool" && !$0.isDirectory })
             XCTAssertFalse(folded.contains { $0.path == "pkg/tool/a.swift" })
             XCTAssertEqual(git(["rev-parse", "HEAD"]), head)
