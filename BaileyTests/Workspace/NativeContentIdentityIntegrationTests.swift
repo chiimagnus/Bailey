@@ -939,11 +939,11 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         try await wait {
             host.layoutSubtreeIfNeeded()
             return dockAccessibilityElement(in: host, identifier: "bailey.diff.layout") != nil
-                && dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel") != nil
-                && dockTabViewport(in: host) != nil
+                && dockAccessibilityElement(in: host, identifier: "bailey.dock.newTab") != nil
+                && (dockTabViewport(in: host)?.bounds.width ?? 340) < 340
         }
         let button = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.diff.layout"))
-        let add = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel"))
+        let add = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.newTab"))
         let diffFrame = try XCTUnwrap(button.value(forKey: "accessibilityFrame") as? NSRect)
         let addFrame = try XCTUnwrap(add.value(forKey: "accessibilityFrame") as? NSRect)
         let strip = try XCTUnwrap(dockTabViewport(in: host))
@@ -955,9 +955,14 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             XCTAssertEqual(frame.maxY, header.maxY - 4, accuracy: 0.5)
             XCTAssertEqual(frame.midY, viewport.midY, accuracy: 0.5)
         }
-        XCTAssertEqual(diffFrame.minX - viewport.maxX, 4, accuracy: 0.5)
-        XCTAssertEqual(addFrame.minX - diffFrame.maxX, 4, accuracy: 0.5)
-        XCTAssertEqual(header.maxX - addFrame.maxX, 4, accuracy: 0.5)
+        let tabElement = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.tab.diff"))
+        let tabFrame = try XCTUnwrap(tabElement.value(forKey: "accessibilityFrame") as? NSRect)
+        XCTAssertEqual(viewport.maxX, tabFrame.maxX, accuracy: 0.5)
+        XCTAssertEqual(addFrame.minX - viewport.maxX, 4, accuracy: 0.5)
+        XCTAssertEqual(diffFrame.minX - addFrame.maxX, 4, accuracy: 0.5)
+        XCTAssertGreaterThan(header.maxX - diffFrame.maxX, 40,
+                             "Short tab strips leave the remaining header free for window dragging")
+        let wideTabWidth = strip.bounds.width
         let press = NSSelectorFromString("accessibilityPerformPress")
         XCTAssertTrue(button.responds(to: press))
         typealias Press = @convention(c) (AnyObject, Selector) -> Bool
@@ -970,7 +975,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let widths: [(CGFloat, CGFloat, Bool, Bool)] = [
             (162, 22, true, true), (161, 49, false, true), (134, 22, false, true),
             (133, 49, false, false), (110, 26, false, false), (134, 22, false, true),
-            (162, 22, true, true), (480, 340, true, true)
+            (162, 22, true, true), (480, wideTabWidth, true, true)
         ]
         for (width, tabWidth, hasDiff, hasAdd) in widths {
             window.setContentSize(NSSize(width: width, height: 280))
@@ -980,7 +985,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             }
             XCTAssertTrue(dockTabViewport(in: host) === strip)
             XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.diff.layout") != nil, hasDiff)
-            XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel") != nil, hasAdd)
+            XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.dock.newTab") != nil, hasAdd)
         }
         // Inactive comparisons are still real AX buttons. The accessible
         // press must activate the existing document, not merely its paint.
@@ -1062,40 +1067,40 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertFalse(window.isKeyWindow)
         XCTAssertTrue(NSScreen.screens.allSatisfy { !$0.frame.intersects(window.frame) })
 
-        func containsAddButton(_ element: NSObject) -> Bool {
-            let identifier = NSSelectorFromString("accessibilityIdentifier")
-            if element.responds(to: identifier),
-               element.value(forKey: "accessibilityIdentifier") as? String == "bailey.dock.addPanel" { return true }
-            let children = NSSelectorFromString("accessibilityChildren")
-            guard element.responds(to: children) else { return false }
-            return (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains(where: containsAddButton)
+        func hasNewTabMenu() -> Bool {
+            dockAccessibilityElement(in: host, identifier: "bailey.dock.newTab") != nil
         }
         func layout() { host.layoutSubtreeIfNeeded(); host.displayIfNeeded() }
 
-        try await wait { layout(); return !containsAddButton(host) }
+        try await wait { layout(); return !hasNewTabMenu() }
         manager.openFile(url.path)
         let tab = try XCTUnwrap(project.selectedTab)
         let populated = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
         XCTAssertEqual(project.dock.activeGroupID, populated.id)
         host.rootView = groupView(populated, state: .key)
         try await wait { layout(); return dockTabViewport(in: host) != nil }
-        try await wait { layout(); return containsAddButton(host) }
+        try await wait {
+            layout()
+            guard hasNewTabMenu(), let strip = dockTabViewport(in: host),
+                  let document = strip.documentView else { return false }
+            return abs(strip.contentView.bounds.width - document.frame.width) <= 1
+        }
         let activeWidth = try XCTUnwrap(dockTabViewport(in: host)).bounds.width
         host.rootView = groupView(populated, state: .inactive)
-        try await wait { layout(); return !containsAddButton(host) }
+        try await wait { layout(); return !hasNewTabMenu() }
         XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
 
         host.rootView = groupView(populated, state: .key)
-        try await wait { layout(); return containsAddButton(host) }
+        try await wait { layout(); return hasNewTabMenu() }
         let filesGroup = try XCTUnwrap(project.dock.group(containing: .files))
         XCTAssertNotEqual(filesGroup.id, populated.id)
         project.dock.select(.files)
         XCTAssertEqual(project.dock.activeGroupID, filesGroup.id)
         XCTAssertFalse(window.frame.contains(NSEvent.mouseLocation), "This offscreen fixture must not be hovered")
-        try await wait { layout(); return !containsAddButton(host) }
+        try await wait { layout(); return !hasNewTabMenu() }
         XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
         project.selectTab(tab.id)
-        try await wait { layout(); return containsAddButton(host) }
+        try await wait { layout(); return hasNewTabMenu() }
         XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
     }
 
@@ -1145,7 +1150,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             guard let scroll = dockTabViewport(in: host) else { return false }
             return (scroll.documentView?.frame.width ?? 0) > 100
-                && scroll.contentView.bounds.width > 140
+                && abs((scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width) <= 1
         }
         let wide = try XCTUnwrap(dockTabViewport(in: host))
         XCTAssertLessThanOrEqual(

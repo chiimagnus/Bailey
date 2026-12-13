@@ -1111,7 +1111,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(manager.selectedProjectID, manager.projects[11].id)
     }
 
-    func testAddPanelOnlyOffersMissingToolsAcrossAllGroups() throws {
+    func testNewTabMenuOnlyOffersMissingToolsAcrossAllGroups() throws {
         let dock = DockWorkspaceModel(layout: .init())
         let emptyGroup = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
         XCTAssertEqual(dock.layout.availableTools, [])
