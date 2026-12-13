@@ -303,7 +303,7 @@ struct WorkspaceDockView: View {
 extension DockItem {
     var symbol: String {
         switch self {
-        case .projects, .files: "folder"
+        case .files: "folder"
         case .git: "arrow.triangle.branch"
         case .tab: "terminal"
         case .filePreview: "doc.richtext"
@@ -312,7 +312,7 @@ extension DockItem {
 
     var accessibilityName: String {
         switch self {
-        case .projects, .files: "files"
+        case .files: "files"
         case .git: "git"
         case .filePreview: "markdown-preview"
         case .tab: "tab"
@@ -321,7 +321,7 @@ extension DockItem {
 
     func label(project: Project?) -> String {
         switch self {
-        case .projects, .files: String(localized: "File Manager", table: "Sidebar")
+        case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
         case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
@@ -1255,8 +1255,6 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private var content: some View {
         switch active {
-        case .projects:
-            EmptyView()
         case .files:
             ProjectFilesPanel(manager: manager, git: git)
         case .git:

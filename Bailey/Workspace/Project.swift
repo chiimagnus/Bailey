@@ -1121,7 +1121,6 @@ final class Project: nonisolated Identifiable {
     func selectPanel(_ item: DockItem) {
         switch item {
         case .tab(let id): selectTab(id)
-        case .projects: break
         case .files, .git, .filePreview: dock.select(item)
         }
     }

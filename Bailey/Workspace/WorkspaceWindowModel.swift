@@ -1321,7 +1321,6 @@ final class WorkspaceWindowModel {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
               let project = selectedProject, let item = project.dock.activeGroup?.selected else { return nil }
         switch item {
-        case .projects: return nil
         case .files, .git: return .panel
         case .tab, .filePreview:
             switch project.focusedContent {
@@ -2440,6 +2439,9 @@ final class WorkspaceWindowModel {
 
     /// Rebuilds projects and tabs from the saved window snapshot.
     func restore(from snapshot: SessionSnapshot, histories: [String: String]) -> Bool {
+        guard snapshot.spaces.map({ spaces in
+            spaces.contains { $0.id == snapshot.defaultSpaceID }
+        }) ?? true else { return false }
         guard snapshot.layout.groups.allSatisfy({ group in
             group.items.allSatisfy { $0.contentTabID == nil }
                 && (group.selected.map(group.items.contains) ?? group.items.isEmpty)
@@ -2452,8 +2454,7 @@ final class WorkspaceWindowModel {
             restoredProjectIDs[index] = project.id
         }
         if let savedSpaces = snapshot.spaces,
-           let savedDefault = savedSpaces.first(where: { $0.id == snapshot.defaultSpaceID }) ?? savedSpaces.first {
-            // Older snapshots use the first Space; new ones preserve the default independently of order.
+           let savedDefault = savedSpaces.first(where: { $0.id == snapshot.defaultSpaceID }) {
             var seen: Set<UUID> = []
             var assigned: Set<UUID> = []
             spaces = savedSpaces.compactMap { saved in
@@ -2463,7 +2464,7 @@ final class WorkspaceWindowModel {
                     guard let project = restoredProjectIDs[index], assigned.insert(project).inserted else { continue }
                     if id != defaultSpaceID { projectSpaces[project] = id }
                 }
-                let savedIcon = saved.iconValue.flatMap(Space.validatedIcon)
+                let savedIcon = Space.validatedIcon(saved.iconValue)
                 let fallback = id == defaultSpaceID ? Space.Dog.face.rawValue : Space.defaultIcon
                 return Space(id: id, name: saved.name,
                              selectedProjectID: saved.selectedProjectIndex.flatMap { restoredProjectIDs[$0] },
