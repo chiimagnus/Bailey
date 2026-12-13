@@ -1997,6 +1997,31 @@ final class GitPanelVisibilityTests: XCTestCase {
             return count
         }
 
+        // Derive the pixel probes from the mounted native viewport, not the
+        // height of unrelated controls above Git Changes and Graph.
+        func viewportTop(_ viewport: NSScrollView) -> CGFloat {
+            let clip = viewport.contentView
+            let rect = host.convert(clip.bounds, from: clip)
+            return host.isFlipped ? rect.minY - host.bounds.minY : host.bounds.maxY - rect.maxY
+        }
+
+        func viewportPixels(
+            _ bitmap: NSBitmapImageRep, in viewport: NSScrollView,
+            x: Range<Int>, height: CGFloat
+        ) -> Int {
+            let top = viewportTop(viewport)
+            let bottom = top + min(height, viewport.contentView.bounds.height)
+            let start = max(0, Int(top.rounded(.up)))
+            let end = min(Int(host.bounds.height), Int(bottom.rounded(.down)))
+            guard start < end else { return 0 }
+            return contrastingPixels(bitmap, x: x, y: start..<end)
+        }
+
+        func graphRowPixels(_ bitmap: NSBitmapImageRep, in viewport: NSScrollView, rows: Int = 1) -> Int {
+            viewportPixels(bitmap, in: viewport, x: 40..<310,
+                           height: RecentCommitsView.commitRowHeight(1) * CGFloat(rows))
+        }
+
         func waitFor(_ condition: () -> Bool) async throws -> Bool {
             let deadline = Date().addingTimeInterval(8)
             while Date() < deadline {
@@ -2077,7 +2102,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         let sameHead = try capture()
-        XCTAssertGreaterThan(contrastingPixels(sameHead, x: 40..<310, y: 225..<290), 80,
+        XCTAssertGreaterThan(graphRowPixels(sameHead, in: scroll), 80,
                              "Existing Git Graph rows must remain visible after clearing changes")
 
         let originalKeyboardHosts = keyboardViews(in: host)
@@ -2109,11 +2134,14 @@ final class GitPanelVisibilityTests: XCTestCase {
         liveScroll.contentView.scroll(to: .zero)
         liveScroll.reflectScrolledClipView(liveScroll.contentView)
         let reduced = try capture()
-        XCTAssertGreaterThan(contrastingPixels(reduced, x: 40..<310, y: 225..<290), 80,
+        XCTAssertGreaterThan(graphRowPixels(reduced, in: liveScroll), 80,
                              "The actual commit row, not just the model or Graph header, must paint")
-        XCTAssertGreaterThan(contrastingPixels(reduced, x: 80..<280, y: 135..<195), 80,
+        XCTAssertGreaterThan(viewportPixels(reduced, in: changesScroll, x: 80..<280,
+                                           height: changesScroll.documentView?.frame.height ?? 0), 80,
                              "The clean working-tree state must be painted")
-        XCTAssertGreaterThan(contrastingPixels(reduced, x: 10..<180, y: 190..<230), 80,
+        let headerBottom = Int(viewportTop(liveScroll).rounded(.down))
+        let headerTop = max(0, headerBottom - Int(PanelSectionHeader.viewportHeight(1)))
+        XCTAssertGreaterThan(contrastingPixels(reduced, x: 10..<180, y: headerTop..<headerBottom), 80,
                              "The GIT GRAPH section header must be painted")
         let keyboards = keyboardViews(in: host)
         XCTAssertEqual(keyboards.count, 2, "Git Changes and Graph must keep one native keyboard host each")
@@ -2174,7 +2202,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         topicScroll.contentView.scroll(to: .zero)
         topicScroll.reflectScrolledClipView(topicScroll.contentView)
         let afterRefRemoval = try capture()
-        XCTAssertGreaterThan(contrastingPixels(afterRefRemoval, x: 40..<310, y: 225..<290), 80,
+        XCTAssertGreaterThan(graphRowPixels(afterRefRemoval, in: topicScroll), 80,
                              "The current HEAD commit must still be painted after ref-only history rewrite")
 
         // Stash is another synthetic Graph node: changing it does not move HEAD.
@@ -2203,7 +2231,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         let afterStashRemoval = try capture()
-        XCTAssertGreaterThan(contrastingPixels(afterStashRemoval, x: 40..<310, y: 225..<290), 80,
+        XCTAssertGreaterThan(graphRowPixels(afterStashRemoval, in: scroll), 80,
                              "The current HEAD commit must remain painted after Stash removal")
 
         // Reproduce Bailey's own commit completion, not only external Git changes.
@@ -2218,7 +2246,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             !model.isRefreshing && model.stagedEntries.count == 1
         }
         XCTAssertTrue(stagedForNativeCommit)
-        model.commit(message: "Native Git Graph regression", includeAll: false)
+        model.commit(message: "Native Git Graph regression")
         let completed = try await waitFor {
             !model.isBusy && !model.isRefreshing
                 && model.graphCommits.count == 2
@@ -2281,7 +2309,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let newHeadRendered = try await waitFor { commitButton(updatedGraph[0].subject) != nil }
         XCTAssertTrue(newHeadRendered, "The new HEAD button must be rendered before testing keyboard actions")
         let committedImage = try capture()
-        XCTAssertGreaterThan(contrastingPixels(committedImage, x: 40..<310, y: 225..<330), 80,
+        XCTAssertGreaterThan(graphRowPixels(committedImage, in: scroll, rows: 2), 80,
                              "Both commit rows must repaint after Bailey commits")
         let committedPNG = try XCTUnwrap(committedImage.representation(using: .png, properties: [:]))
         let committedAttachment = XCTAttachment(data: committedPNG,
@@ -2354,7 +2382,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             }
             XCTAssertTrue(stagedReady)
             let subject = "Native followup \(index)"
-            model.commit(message: subject, includeAll: false)
+            model.commit(message: subject)
             let committed = try await waitFor {
                 !model.isBusy && !model.isRefreshing && model.graphCommits.first?.subject == subject
             }
@@ -2393,7 +2421,7 @@ final class GitPanelVisibilityTests: XCTestCase {
 
         // Amend rewrites an existing node rather than prepending another one:
         // the obsolete HEAD must disappear without breaking its live replacement.
-        model.commit(message: "Native amended graph", includeAll: false, amend: true)
+        model.commit(message: "Native amended graph", amend: true)
         let amended = try await waitFor {
             !model.isBusy && !model.isRefreshing
                 && model.graphCommits.first?.subject == "Native amended graph"

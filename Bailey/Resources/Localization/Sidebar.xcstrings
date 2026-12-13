@@ -669,16 +669,6 @@
         }
       }
     },
-    "Commit Options" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "提交选项"
-          }
-        }
-      }
-    },
     "Commit Staged" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1494,26 +1484,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "SSH · %@"
-          }
-        }
-      }
-    },
-    "Stage All & Amend" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部暂存并修订"
-          }
-        }
-      }
-    },
-    "Stage All & Commit" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部暂存并提交"
           }
         }
       }

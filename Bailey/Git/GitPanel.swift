@@ -27,7 +27,6 @@ struct GitPanel: View {
     private enum OperationTrigger: Equatable {
         case branchMenu
         case primaryAction
-        case commitMenu
         case syncButton
         case stageAll
         case unstageAll
@@ -48,7 +47,6 @@ struct GitPanel: View {
         _ file: GitStatusModel.RecentCommit.FileChange
     ) -> Void
 
-    private var commitMessage: String { model.commitMessage }
     private var commitMessageBinding: Binding<String> {
         Binding(get: { model.commitMessage }, set: { model.commitMessage = $0 })
     }
@@ -1227,7 +1225,7 @@ struct GitPanel: View {
                     actionTitle: String(localized: "Yes, Reset File", table: "Git")
                 ) {
                     guard currentForWrite() else { return }
-                    performOperation(.commitMenu) {
+                    performOperation {
                         model.resetHistoricalFile(file.path, at: commit, target: target,
                             expectedFileState: state,
                             prepare: {
@@ -1313,7 +1311,7 @@ struct GitPanel: View {
                     )
                 }
             }
-            performOperation(.commitMenu) {
+            performOperation {
                 model.actOnCommit(
                     commit, action: action, target: target,
                     parent: dialog?.parent ?? 1,
@@ -1386,7 +1384,7 @@ struct GitPanel: View {
             guard targets.contains(chosen), isCurrent(chosen) else { return }
             let repository = chosen.worktree?.path ?? target.repository
             let isStillCurrent: @MainActor () -> Bool = { isCurrent(chosen) }
-            performOperation(.commitMenu) {
+            performOperation {
                 model.actOnCommits(
                     hashes, action: action, target: target,
                     recordOrigin: dialog.recordOrigin,
@@ -1444,7 +1442,7 @@ struct GitPanel: View {
                   isCurrent(chosen), !dialog.commitMessage.isEmpty else { return }
             let repository = chosen.worktree?.path ?? target.repository
             let isStillCurrent: @MainActor () -> Bool = { isCurrent(chosen) }
-            performOperation(.commitMenu) {
+            performOperation {
                 model.squashCommits(
                     hashes, message: dialog.commitMessage, target: target,
                     worktreeTarget: chosen,
@@ -1472,12 +1470,13 @@ struct GitPanel: View {
 
     private var commitBox: some View {
         VStack(spacing: 6) {
-            TextField(
-                "",
-                text: commitMessageBinding,
-                prompt: Text("Commit message", tableName: "Sidebar").foregroundStyle(.tertiary),
-                axis: .vertical
-            )
+            HStack(alignment: .bottom, spacing: 4) {
+                TextField(
+                    "",
+                    text: commitMessageBinding,
+                    prompt: Text("Commit message", tableName: "Sidebar").foregroundStyle(.tertiary),
+                    axis: .vertical
+                )
                 .textFieldStyle(.plain)
                 .panelFont(size: 11.5)
                 .lineLimit(1...4)
@@ -1490,8 +1489,8 @@ struct GitPanel: View {
                 .focused($isCommitFieldFocused)
                 .accessibilityIdentifier("bailey.git.commit.message")
 
-            if !showSyncButton || model.canCommit {
-                HStack(spacing: 4) {
+                // Keep the context menu available even when only amend is possible.
+                ZStack {
                     actionButton(
                         icon: "checkmark",
                         title: commitButtonTitle,
@@ -1499,9 +1498,20 @@ struct GitPanel: View {
                         isLoading: operationIsLoading(.primaryAction),
                         help: commitButtonHelp,
                         shortcut: model.canCommit ? settings.shortcutBinding(for: .commit) : nil,
-                        action: performPrimaryAction
+                        compact: true,
+                        action: { performCommit() }
                     )
-                    commitMenu
+                    .keyboardShortcut(isCommitFieldFocused ? commitShortcut : nil)
+                }
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button(model.defaultCommitTitle) { performCommit() }
+                        .keyboardShortcut(commitShortcut)
+                        .disabled(!model.canCommit)
+                    Button(String(localized: "Amend Last Commit", table: "Sidebar")) {
+                        performCommit(amend: true)
+                    }
+                    .disabled(!model.canAmend)
                 }
             }
 
@@ -1522,54 +1532,9 @@ struct GitPanel: View {
         .padding(.bottom, 8)
     }
 
-    private var commitMenu: some View {
-        Menu {
-            Button(model.defaultCommitTitle) {
-                performCommit(includeAll: false, trigger: .commitMenu)
-            }
-                .keyboardShortcut(isCommitFieldFocused ? commitShortcut : nil)
-                .disabled(!model.canCommit)
-            if !model.stagedEntries.isEmpty {
-                Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
-                    performCommit(includeAll: true, trigger: .commitMenu)
-                }
-                .disabled(!model.canCommit)
-            }
-            Divider()
-            Button(String(localized: "Amend Last Commit", table: "Sidebar")) {
-                performCommit(includeAll: false, amend: true, trigger: .commitMenu)
-            }
-                .disabled(!canAmend(includeAll: false))
-            Button(String(localized: "Stage All & Amend", table: "Sidebar")) {
-                performCommit(includeAll: true, amend: true, trigger: .commitMenu)
-            }
-                .disabled(!canAmend(includeAll: true))
-        } label: {
-            ZStack {
-                Image(systemName: "chevron.down")
-                    .panelFont(size: 8, weight: .semibold)
-                    .foregroundStyle(.secondary)
-                    .opacity(operationIsLoading(.commitMenu) ? 0 : 1)
-                if operationIsLoading(.commitMenu) {
-                    operationProgressView()
-                }
-            }
-                .frame(width: 24, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.primary.opacity(0.06))
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
-        .tooltip(String(localized: "Commit Options", table: "Sidebar"))
-        .accessibilityLabel(String(localized: "Commit Options", table: "Sidebar"))
-    }
-
     private func actionButton(
         icon: String, title: String, enabled: Bool, isLoading: Bool, help: String,
-        shortcut: ShortcutBinding? = nil,
+        shortcut: ShortcutBinding? = nil, compact: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1580,11 +1545,14 @@ struct GitPanel: View {
                     Image(systemName: icon)
                         .panelFont(size: 10, weight: .semibold)
                 }
-                Text(title)
-                    .panelFont(size: 11, weight: .medium)
+                if !compact {
+                    Text(title)
+                        .panelFont(size: 11, weight: .medium)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
+            .frame(width: compact ? 28 : nil, height: compact ? 26 : nil)
             .background(
                 RoundedRectangle(cornerRadius: 6)
                     .fill(themeAccent.opacity(enabled || isLoading ? 0.85 : 0.3))
@@ -1625,33 +1593,10 @@ struct GitPanel: View {
         return model.defaultCommitTitle
     }
 
-    private func canAmend(includeAll: Bool) -> Bool {
-        let hasCommit = model.hasHead
-        let hasEligibleChanges = !includeAll
-            || !model.changedEntries.isEmpty
-            || !model.stagedEntries.isEmpty
-        return !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && hasCommit
-            && hasEligibleChanges
-            && model.mergeEntries.isEmpty
-            && model.canUseCurrentStatus
-            && !model.isBusy
-    }
-
-    private func performPrimaryAction() {
-        performCommit(includeAll: false, trigger: .primaryAction)
-    }
-
-    private func performCommit(
-        includeAll: Bool,
-        amend: Bool = false,
-        trigger: OperationTrigger
-    ) {
-        guard amend ? canAmend(includeAll: includeAll) : model.canCommit
-        else { return }
-        let submittedMessage = commitMessage
-        performOperation(trigger) {
-            model.commit(message: submittedMessage, includeAll: includeAll, amend: amend)
+    private func performCommit(amend: Bool = false) {
+        guard amend ? model.canAmend : model.canCommit else { return }
+        performOperation(.primaryAction) {
+            model.commit(message: model.commitMessage, amend: amend)
         }
     }
 
@@ -3056,7 +3001,7 @@ struct GitPanel: View {
 
     // MARK: Bits
 
-    private func performOperation(_ trigger: OperationTrigger, _ action: () -> Void) {
+    private func performOperation(_ trigger: OperationTrigger? = nil, _ action: () -> Void) {
         guard hasCurrentPanelTarget else { return }
         operationExpanded = false
         operationTrigger = trigger

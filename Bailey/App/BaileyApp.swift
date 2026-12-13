@@ -272,7 +272,7 @@ private struct MainMenuActions {
                 return { git.stageAll() }
             }
             guard git.canCommit else { return nil }
-            return { git.commit(message: git.commitMessage, includeAll: false) }
+            return { git.commit(message: git.commitMessage) }
         case .diffLayout:
             guard owner.diffLayoutTarget != nil else { return nil }
             return { owner.toggleDiffLayout() }

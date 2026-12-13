@@ -2889,6 +2889,11 @@ final class GitStatusModel {
             && !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var canAmend: Bool {
+        isRepo && canUseCurrentStatus && !isBusy && hasHead && mergeEntries.isEmpty
+            && !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var willStageForCommit: Bool {
         stagedEntries.isEmpty && !changedEntries.isEmpty && repositoryOperation == nil
     }
@@ -2901,7 +2906,6 @@ final class GitStatusModel {
 
     func commit(
         message: String,
-        includeAll: Bool,
         amend: Bool = false
     ) {
         guard !amend || hasHead else {
@@ -2918,7 +2922,7 @@ final class GitStatusModel {
             return
         }
 
-        let expectedStaging = amend || includeAll ? nil : !stagedEntries.isEmpty
+        let expectedStaging = amend ? nil : !stagedEntries.isEmpty
         let idleGitDirectory: String?
         if expectedStaging == false {
             guard willStageForCommit,
@@ -2931,15 +2935,13 @@ final class GitStatusModel {
         } else {
             idleGitDirectory = nil
         }
-        let stagesWorktree = includeAll || idleGitDirectory != nil
+        let stagesWorktree = idleGitDirectory != nil
         var commitArgs = ["commit"]
         if amend { commitArgs.append("--amend") }
         commitArgs += ["-m", trimmed]
         let commands = stagesWorktree ? [["add", "-A"], commitArgs] : [commitArgs]
         let label: String = if amend {
             String(localized: "Amend commit", table: "Git")
-        } else if includeAll {
-            String(localized: "Stage all and commit", table: "Git")
         } else {
             defaultCommitTitle
         }

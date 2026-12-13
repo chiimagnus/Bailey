@@ -1542,9 +1542,81 @@ final class GitChangesUITests: XCTestCase {
         let committed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["log", "-1", "--format=%s"])) == Data("commit without staging\n".utf8)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 20), .completed)
+        let result = XCTWaiter.wait(for: [committed], timeout: 20)
+        if result != .completed {
+            XCTFail("Commit click did not submit: HEAD=\(String(decoding: try fixture.git(["log", "-1", "--format=%s"]), as: UTF8.self)); status=\(String(decoding: try fixture.git(["status", "--porcelain"]), as: UTF8.self)); draft=\(String(describing: input.value)); \(window.debugDescription)")
+        }
+        XCTAssertEqual(result, .completed)
         XCTAssertEqual(try fixture.git(["show", "HEAD:modified.txt"]), Data("after\n".utf8))
         XCTAssertEqual(try fixture.git(["show", "HEAD:new.txt"]), Data("new\n".utf8))
+        XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
+    }
+
+    func testCompactCommitContextMenuUsesCurrentIndexAndNativeShortcut() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let staged = try fixture.file("staged.txt", text: "before\n")
+        try fixture.initializeGit()
+        try "staged amendment\n".write(to: staged, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "staged.txt"])
+        _ = try fixture.file("new.txt", text: "untracked\n")
+        let before = try fixture.git(["rev-parse", "HEAD"])
+        let count = try fixture.git(["rev-list", "--count", "HEAD"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let input = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
+        let button = window.buttons["Commit 1 Staged File"]
+        XCTAssertTrue(input.waitForExistence(timeout: 25))
+        XCTAssertTrue(button.waitForExistence(timeout: 25))
+        XCTAssertGreaterThanOrEqual(button.frame.minX, input.frame.maxX)
+        XCTAssertLessThan(abs(button.frame.midY - input.frame.midY), 5)
+        XCTAssertFalse(window.menuButtons["Commit Options"].exists)
+
+        input.click()
+        input.typeText("amended staged content")
+        button.rightClick()
+        let amend = app.menuItems["Amend Last Commit"]
+        XCTAssertTrue(amend.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Commit Staged"].exists)
+        XCTAssertFalse(app.menuItems["Stage All & Commit"].exists)
+        XCTAssertFalse(app.menuItems["Stage All & Amend"].exists)
+        amend.click()
+        func waitForSubject(_ subject: String) {
+            let completed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? fixture.git(["log", "-1", "--format=%s"])) == Data((subject + "\n").utf8)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 20), .completed)
+        }
+        waitForSubject("amended staged content")
+        XCTAssertNotEqual(try fixture.git(["rev-parse", "HEAD"]), before)
+        XCTAssertEqual(try fixture.git(["rev-list", "--count", "HEAD"]), count)
+        XCTAssertEqual(try fixture.git(["show", "HEAD:staged.txt"]), Data("staged amendment\n".utf8))
+        XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data("?? new.txt\n".utf8))
+
+        let all = window.buttons["Commit All Changes"]
+        XCTAssertTrue(all.waitForExistence(timeout: 15))
+        input.click()
+        input.typeText("commit remaining changes")
+        all.rightClick()
+        XCTAssertTrue(app.menuItems["Commit All Changes"].waitForExistence(timeout: 8))
+        app.typeKey(.return, modifierFlags: .command)
+        waitForSubject("commit remaining changes")
+        XCTAssertEqual(try fixture.git(["show", "HEAD:new.txt"]), Data("untracked\n".utf8))
+        XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
+
+        let clean = window.buttons["Commit"]
+        XCTAssertTrue(clean.waitForExistence(timeout: 15))
+        input.click()
+        input.typeText("message only amendment")
+        XCTAssertFalse(clean.isEnabled)
+        clean.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
+        XCTAssertTrue(amend.waitForExistence(timeout: 8))
+        XCTAssertTrue(amend.isEnabled)
+        XCTAssertFalse(window.menuItems["Commit"].isEnabled)
+        amend.click()
+        waitForSubject("message only amendment")
+        XCTAssertEqual(try fixture.git(["show", "HEAD:new.txt"]), Data("untracked\n".utf8))
         XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
     }
 

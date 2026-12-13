@@ -65,7 +65,7 @@ final class GitSmartCommitTests: XCTestCase {
     private func commit(_ message: String) async throws {
         model.commitMessage = message
         XCTAssertTrue(model.canCommit)
-        model.commit(message: message, includeAll: false)
+        model.commit(message: message)
         try await settle()
     }
 

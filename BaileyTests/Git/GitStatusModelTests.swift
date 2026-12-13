@@ -1526,7 +1526,7 @@ final class GitStatusModelTests: XCTestCase {
         model.refresh()
         try await wait { !model.isRefreshing }
         model.commitMessage = "submitted"
-        model.commit(message: model.commitMessage, includeAll: true)
+        model.commit(message: model.commitMessage)
         try await wait { !model.isBusy && !model.isRefreshing }
         XCTAssertEqual(try git(["log", "-1", "--format=%s"]), "submitted")
         XCTAssertTrue(model.commitMessage.isEmpty)
@@ -2913,7 +2913,9 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertNotNil(model.lastError)
         let runsAfterAction = await backend.gitRuns
         XCTAssertEqual(runsBeforeAction, runsAfterAction)
-        model.commit(message: "amended without history", includeAll: true, amend: true)
+        model.stageAll()
+        try await wait { !model.isBusy && !model.isRefreshing }
+        model.commit(message: "amended without history", amend: true)
         try await wait { !model.isBusy && !model.isRefreshing }
         XCTAssertNil(model.lastError)
         XCTAssertEqual(model.recentCommits.map(\.subject), ["amended without history"])
@@ -5583,7 +5585,7 @@ final class GitStatusModelTests: XCTestCase {
 
         model.stageEntries([try XCTUnwrap(model.changedEntries.first { $0.path == "initial.txt" })])
         try await wait { !model.isBusy && !model.isRefreshing }
-        model.commit(message: "first", includeAll: false)
+        model.commit(message: "first")
         try await wait { !model.isBusy && !model.isRefreshing }
         XCTAssertEqual(try git(["log", "-1", "--format=%s"], in: first), "first")
         XCTAssertTrue(model.hasHead)
