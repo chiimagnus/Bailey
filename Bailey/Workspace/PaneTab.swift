@@ -17,11 +17,6 @@ enum PaneContent: nonisolated Identifiable {
         }
     }
 
-    var isFile: Bool {
-        if case .file = self { return true }
-        return false
-    }
-
     @MainActor var title: String {
         switch self {
         case .session(let session): session.title

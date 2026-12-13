@@ -831,16 +831,6 @@
         }
       }
     },
-    "Add Text" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加文字"
-          }
-        }
-      }
-    },
     "Annotation Color" : {
       "localizations" : {
         "zh-Hans" : {

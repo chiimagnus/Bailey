@@ -13,9 +13,6 @@
     "No commits for this file" : {
       "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此文件暂无提交记录"}}}
     },
-    "Untracked files and files not yet committed have no history." : {
-      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "未跟踪或尚未提交的文件没有历史记录。"}}}
-    },
     "Unable to read file history." : {
       "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "无法读取文件历史。"}}}
     },
@@ -709,16 +706,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除 %lld 行"
-          }
-        }
-      }
-    },
-    "Unable to read commit details" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取提交详情"
           }
         }
       }
@@ -3534,16 +3521,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件已移动或删除。请重新打开新位置后再编辑。"
-          }
-        }
-      }
-    },
-    "Open in Browser": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在浏览器中打开"
           }
         }
       }

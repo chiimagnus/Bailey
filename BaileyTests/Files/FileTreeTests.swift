@@ -99,6 +99,7 @@ private actor CountingFileBackend: WorkspaceBackend {
 
 @MainActor
 final class FileTreeTests: XCTestCase {
+    private let watcherMember = UUID()
     private func waitForCondition(
         _ description: String,
         condition: @MainActor () -> Bool
@@ -247,8 +248,8 @@ final class FileTreeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let backend = CountingFileBackend()
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: backend)
 
         let file = root.appendingPathComponent("外部 文件.swift")
@@ -288,8 +289,8 @@ final class FileTreeTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: first)
         let tree = FileTreeModel()
         let backend = CountingFileBackend()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: alias.path, backend: backend)
         XCTAssertTrue(tree.items.contains { $0.path == alias.appendingPathComponent("old.swift").path })
         XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent("new.swift").path })
@@ -317,7 +318,7 @@ final class FileTreeTests: XCTestCase {
             tree.items.contains { $0.path == alias.appendingPathComponent(rebound.lastPathComponent).path }
         }
 
-        tree.setLocalFileEventsEnabled(false)
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
         let hidden = second.appendingPathComponent("while-hidden.swift")
         _ = try await nativeCreation(of: hidden, in: second)
         XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent(hidden.lastPathComponent).path },
@@ -433,8 +434,8 @@ final class FileTreeTests: XCTestCase {
         let staged = root.appendingPathComponent("staged-link")
         try Data("original file".utf8).write(to: replaced)
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: CountingFileBackend())
         XCTAssertFalse(try XCTUnwrap(tree.items.first { $0.path == replaced.path }).isDirectory)
         try FileManager.default.createSymbolicLink(at: staged, withDestinationURL: target)
@@ -455,8 +456,8 @@ final class FileTreeTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: physical)
         defer { try? FileManager.default.removeItem(at: base) }
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: alias.path, backend: CountingFileBackend())
 
         let physicalFile = physical.appendingPathComponent("external.swift")
@@ -485,8 +486,8 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(watchPaths.count, 2, "The aliases share a single physical watcher target")
 
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: CountingFileBackend())
         for link in [alias, second] {
             let row = try XCTUnwrap(tree.visibleItem(at: link.path))
@@ -582,8 +583,8 @@ final class FileTreeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: base) }
 
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: CountingFileBackend())
         let collapsed = try XCTUnwrap(tree.items.first { $0.path == alias.path })
         XCTAssertEqual(collapsed.displayName, "linked")
@@ -615,8 +616,8 @@ final class FileTreeTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: CountingFileBackend())
 
         for name in ["e\u{301} filename.swift", "line\nwrapped.swift"] {
@@ -642,7 +643,7 @@ final class FileTreeTests: XCTestCase {
         try Data().write(to: original)
         let backend = CountingFileBackend()
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
         await tree.sync(root: root.path, backend: backend)
         XCTAssertTrue(tree.items.contains { $0.path == original.path })
         try FileManager.default.moveItem(at: root, to: moved)
@@ -650,17 +651,17 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(tree.items.contains { $0.path == original.path },
                       "A vanished root must not erase the previous verified snapshot")
 
-        tree.setLocalFileEventsEnabled(false)
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let replacement = root.appendingPathComponent("replacement.swift")
         try Data().write(to: replacement)
-        tree.setLocalFileEventsEnabled(true)
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
         await tree.sync(root: root.path, backend: backend)
         XCTAssertTrue(tree.items.contains { $0.path == replacement.path },
                       "Reopening Files must reconcile the recreated root")
         XCTAssertFalse(tree.items.contains { $0.path == original.path },
                        "The moved-away root cannot override the replacement")
-        tree.setLocalFileEventsEnabled(false)
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
     }
 
     func testNativeLocalEventsTrackMoveAcrossExpandedDirectories() async throws {
@@ -674,8 +675,8 @@ final class FileTreeTests: XCTestCase {
         let moved = right.appendingPathComponent("after.swift")
         try Data("moved".utf8).write(to: old)
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: CountingFileBackend())
         for directory in [left.path, right.path] {
             await tree.toggle(try XCTUnwrap(tree.items.first { $0.path == directory }))
@@ -696,7 +697,7 @@ final class FileTreeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: base) }
         let backend = CountingFileBackend()
         let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true)
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
         await tree.sync(root: first.path, backend: backend)
         await tree.sync(root: second.path, backend: backend)
 
@@ -708,17 +709,17 @@ final class FileTreeTests: XCTestCase {
             tree.items.contains { $0.path == current.path }
         }
         XCTAssertFalse(tree.items.contains { $0.path == old.path })
-        tree.setLocalFileEventsEnabled(false)
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
         let stopped = second.appendingPathComponent("stopped.swift")
         try Data().write(to: stopped)
         try await Task.sleep(for: .milliseconds(850))
         XCTAssertFalse(tree.items.contains { $0.path == stopped.path },
                        "A hidden Files panel must release its watcher")
-        tree.setLocalFileEventsEnabled(true)
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
         await tree.sync(root: second.path, backend: backend)
         XCTAssertTrue(tree.items.contains { $0.path == stopped.path },
                       "Reactivation must reconcile changes missed while hidden")
-        tree.setLocalFileEventsEnabled(false)
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
     }
 
     func testReleaseLocalFileEventBurstsAtScale() async throws {
@@ -814,8 +815,8 @@ final class FileTreeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let tree = FileTreeModel()
         let backend = CountingFileBackend()
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: backend)
         for index in 0..<160 {
             try Data().write(to: root.appendingPathComponent("burst-\(index).txt"))
@@ -1824,8 +1825,8 @@ final class FileTreeTests: XCTestCase {
         let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
                                    backend: backend)
         let tree = FileTreeModel(settings: settings)
-        tree.setLocalFileEventsEnabled(true)
-        defer { tree.setLocalFileEventsEnabled(false) }
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
         await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
                         displayedFiles: [old.path])
         let opened = await tree.revealFile(old.path, automatically: true)
@@ -5388,7 +5389,7 @@ final class FileTreeTests: XCTestCase {
                                      status: .modified),
             ]
             for input in [changes, Array(changes.reversed())] {
-                let rows = TreeDisplayModel.pathRows(input, section: "history", collapsed: [])
+                let rows = TreeDisplayModel.PathTree(input, section: "history").rows(collapsed: [])
                 let leaves = rows.filter { !$0.isDirectory }
                 XCTAssertEqual(Set(leaves.map(\.path)), Set(changes.map(\.path)))
                 XCTAssertEqual(leaves.count, changes.count)
@@ -5400,9 +5401,7 @@ final class FileTreeTests: XCTestCase {
                 XCTAssertEqual(namesakes.first(where: { !$0.isDirectory })?.status, fileStatus)
                 XCTAssertEqual(rows.first(where: { $0.path == "pkg" })?.status, .deleted)
 
-                let collapsed = TreeDisplayModel.pathRows(
-                    input, section: "history", collapsed: ["history:pkg/tool"]
-                )
+                let collapsed = TreeDisplayModel.PathTree(input, section: "history").rows(collapsed: ["history:pkg/tool"])
                 XCTAssertEqual(collapsed.filter { !$0.isDirectory }.map(\.path).sorted(),
                                ["pkg/neighbor", "pkg/tool"])
                 XCTAssertEqual(collapsed.first(where: { $0.path == "pkg/tool" && $0.isDirectory })?
@@ -5449,12 +5448,12 @@ final class FileTreeTests: XCTestCase {
             TreeDisplayModel.Row(name: "one", path: "root/folder/one", isDirectory: false),
             TreeDisplayModel.Row(name: "two", path: "root/folder/two", isDirectory: false),
         ]
-        let rows = TreeDisplayModel.pathRows(files, section: "ordinary", collapsed: [])
+        let rows = TreeDisplayModel.PathTree(files, section: "ordinary").rows(collapsed: [])
         XCTAssertEqual(rows.first?.displayName, "root / folder")
         XCTAssertEqual(rows.first?.id, "ordinary:root/folder/")
         XCTAssertEqual(rows.filter { !$0.isDirectory }.map(\.id).sorted(),
                        ["ordinary:root/folder/one", "ordinary:root/folder/two"])
-        XCTAssertEqual(TreeDisplayModel.pathRows([], section: "ordinary", collapsed: []), [])
+        XCTAssertEqual(TreeDisplayModel.PathTree([], section: "ordinary").rows(collapsed: []), [])
     }
 
     func testSharedTreeStatusAndCompaction() {
@@ -5471,7 +5470,7 @@ final class FileTreeTests: XCTestCase {
                 status: status
             )
         }
-        let display = TreeDisplayModel.pathRows(rows, section: "unstaged", collapsed: [])
+        let display = TreeDisplayModel.PathTree(rows, section: "unstaged").rows(collapsed: [])
         XCTAssertEqual(display.first?.displayName, "dir / renamed")
         XCTAssertEqual(display.first?.depth, 0)
         XCTAssertTrue(display.dropFirst().allSatisfy { !$0.isDirectory && $0.depth == 1 })
@@ -5480,7 +5479,7 @@ final class FileTreeTests: XCTestCase {
             TreeDisplayModel.Row(name: ($0 as NSString).lastPathComponent, path: $0, isDirectory: false)
         }
         XCTAssertEqual(
-            TreeDisplayModel.pathRows(boundary, section: "boundary", collapsed: []).map(\.displayName),
+            TreeDisplayModel.PathTree(boundary, section: "boundary").rows(collapsed: []).map(\.displayName),
             ["dir", "sub / deep", "b.swift", "a.swift", "file2.swift", "file10.swift"]
         )
     }

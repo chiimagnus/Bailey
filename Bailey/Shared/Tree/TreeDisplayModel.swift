@@ -283,9 +283,4 @@ nonisolated enum TreeDisplayModel {
         }
     }
 
-    static func pathRows(
-        _ files: [Row], section: String, collapsed: Set<String>
-    ) -> [Row] {
-        PathTree(files, section: section).rows(collapsed: collapsed)
-    }
 }

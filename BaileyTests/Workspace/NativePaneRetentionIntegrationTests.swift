@@ -338,7 +338,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(switcher.terminalPreviews.isEmpty, "Cancel releases the gesture's preview content")
         XCTAssertEqual(project.selectedTabID, browser.id)
         let marker = directory.appendingPathComponent("same-pty")
-        newer.sendCommand("printf '%s' $$ > '\(marker.path)'; printf '\\033[34mPREVIEW_FRESH\\033[0m\\n'\r")
+        newer.surface.sendText("printf '%s' $$ > '\(marker.path)'; printf '\\033[34mPREVIEW_FRESH\\033[0m\\n'\r")
         try await settle { FileManager.default.fileExists(atPath: marker.path) }
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), String(newerPID))
         XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
@@ -2940,7 +2940,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         // An SSH client that bypasses Bailey's helper keeps location == .local.
         // ProxyCommand sleeps over local pipes only: no network, credentials,
         // user SSH config, authorized hosts, or shared ControlMaster is touched.
-        terminal.sendCommand(
+        terminal.surface.sendText(
             (replacesRootShell ? "exec " : "")
                 + "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 "
                 + "-o 'ProxyCommand=/bin/sleep 30' fixture.invalid\r"
@@ -2996,7 +2996,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         try await settle { terminal.shellPid != nil }
 
         let beforeURL = directory.appendingPathComponent("pid-before")
-        terminal.sendCommand("printf '%s' $$ > '\(beforeURL.path)'\r")
+        terminal.surface.sendText("printf '%s' $$ > '\(beforeURL.path)'\r")
         try await settle { FileManager.default.fileExists(atPath: beforeURL.path) }
         let before = try String(contentsOf: beforeURL, encoding: .utf8)
         let surface = terminal.surface
@@ -3007,7 +3007,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         mounted = nil
         parking.layoutSubtreeIfNeeded()
         let parkedURL = directory.appendingPathComponent("pid-parked")
-        terminal.sendCommand("printf '%s' $$ > '\(parkedURL.path)'\r")
+        terminal.surface.sendText("printf '%s' $$ > '\(parkedURL.path)'\r")
         try await settle { FileManager.default.fileExists(atPath: parkedURL.path) }
         XCTAssertEqual(try String(contentsOf: parkedURL, encoding: .utf8), before)
 
@@ -3015,7 +3015,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         window.contentView = mounted
         mounted?.layoutSubtreeIfNeeded()
         let afterURL = directory.appendingPathComponent("pid-after")
-        terminal.sendCommand("printf '%s' $$ > '\(afterURL.path)'\r")
+        terminal.surface.sendText("printf '%s' $$ > '\(afterURL.path)'\r")
         try await settle { FileManager.default.fileExists(atPath: afterURL.path) }
         XCTAssertEqual(try String(contentsOf: afterURL, encoding: .utf8), before)
         XCTAssertTrue(terminal.surface === surface)
