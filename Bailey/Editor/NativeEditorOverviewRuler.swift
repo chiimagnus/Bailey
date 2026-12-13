@@ -209,6 +209,35 @@ struct SourceOverviewProjection {
     }
 }
 
+/// AppKit can retile its scrollers independently of the enclosing pane's layout
+/// or clip bounds. Synchronize the sibling overview after native geometry settles.
+class NativeEditorScrollView: NSScrollView {
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        guard let ruler = (documentView as? NativeCodeTextView)?.overviewRuler else { return }
+        if let superview {
+            superview.addSubview(ruler, positioned: .above, relativeTo: self)
+            synchronizeOverview()
+        } else {
+            ruler.removeFromSuperview()
+        }
+    }
+
+    override func tile() {
+        super.tile()
+        synchronizeOverview()
+    }
+
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        synchronizeOverview()
+    }
+
+    private func synchronizeOverview() {
+        (documentView as? NativeCodeTextView)?.overviewRuler?.align(with: self)
+    }
+}
+
 /// The native scroller retains drag, wheel, keyboard and AX ownership.
 final class NativeEditorOverviewRuler: NSView {
     private weak var editor: NativeCodeTextView?
@@ -218,8 +247,8 @@ final class NativeEditorOverviewRuler: NSView {
     // Marks are decoration; the existing native track/thumb still owns input.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func align(with scroll: NSScrollView) {
-        guard let superview else { return }
+    fileprivate func align(with scroll: NativeEditorScrollView) {
+        guard let superview, scroll.superview === superview else { return }
         let clip = scroll.contentView.frame.intersection(scroll.bounds)
         var track = clip
         var right = clip.maxX

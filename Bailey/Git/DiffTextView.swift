@@ -1848,15 +1848,11 @@ final class DiffCodePaneView: NSView {
     }
 
     let mode: Mode
-    let scrollView = NSScrollView()
+    let scrollView = NativeEditorScrollView()
     let textView = DiffTextView()
     private let underlay = DiffDecorationUnderlayView()
     private let gutter = DiffGutterView()
     private let foldOverlay = DiffFoldOverlayView()
-    private lazy var overview = NativeEditorOverviewRuler(editor: textView) { [weak self] height in
-        self?.overviewMarks(height: height) ?? []
-    }
-    private var overviewChanges: [(row: Range<Int>, kind: EditorOverviewMark.Kind)] = []
     /// Re-entrancy guard for vertical scroll syncing between split panes.
     private var isSyncingScroll = false
     private var isRefreshingViewport = false
@@ -1935,7 +1931,7 @@ final class DiffCodePaneView: NSView {
             gutter.decorations = decorations
             foldOverlay.decorations = decorations
             hunkGeometry = nil
-            refreshOverviewChanges()
+            textView.overviewRuler?.needsDisplay = true
             guard scrollView.documentView === textView else { return }
             let thickness = gutter.thickness
             if abs(thickness - gutterWidth) > 0.5 {
@@ -2521,9 +2517,10 @@ final class DiffCodePaneView: NSView {
 
         addSubview(underlay)
         addSubview(gutter)
+        textView.overviewRuler = NativeEditorOverviewRuler(editor: textView) { [weak self] height in
+            self?.overviewMarks(height: height) ?? []
+        }
         addSubview(scrollView)
-        addSubview(overview)
-        textView.overviewRuler = overview
         // The clipped document layer covers source glyphs, not native scrollers.
         clipView.addSubview(foldOverlay, positioned: .above, relativeTo: textView)
         foldOverlay.frame = clipView.bounds
@@ -2777,7 +2774,7 @@ final class DiffCodePaneView: NSView {
                 occupied: occupied, caret: caret
             ) else { continue }
             if strip.superview == nil {
-                addSubview(strip, positioned: .above, relativeTo: overview)
+                addSubview(strip, positioned: .above, relativeTo: textView.overviewRuler)
                 strip.applyPalette()
             }
             strip.attachment = placement.attachment
@@ -2855,7 +2852,7 @@ final class DiffCodePaneView: NSView {
         underlay.needsDisplay = true
         gutter.needsDisplay = true
         foldOverlay.needsDisplay = true
-        overview.align(with: scrollView)
+        textView.overviewRuler?.needsDisplay = true
         if !isSyncingScroll {
             onScroll?(scrollView.contentView.bounds.origin)
         }
@@ -2933,7 +2930,6 @@ final class DiffCodePaneView: NSView {
         // NSClipView does not necessarily re-constrain that old origin when
         // NSTextView changes its frame during the same layout pass.
         scrollView.layoutSubtreeIfNeeded()
-        overview.align(with: scrollView)
         let clip = scrollView.contentView
         var constrained = clip.constrainBoundsRect(clip.bounds).origin
         if mode == .review, let height = textView.overrideContentHeight,
@@ -2965,7 +2961,7 @@ final class DiffCodePaneView: NSView {
         underlay.needsDisplay = true
         gutter.needsDisplay = true
         foldOverlay.needsDisplay = true
-        overview.needsDisplay = true
+        textView.overviewRuler?.needsDisplay = true
     }
 
     /// Follow a sibling pane without echoing scroll events back to it.
@@ -2987,13 +2983,6 @@ final class DiffCodePaneView: NSView {
     }
 
     var scrollOffset: NSPoint { scrollView.contentView.bounds.origin }
-
-    private func refreshOverviewChanges() {
-        let added = decorations.addedRows.rangeView.map { (row: $0, kind: EditorOverviewMark.Kind.added) }
-        let removed = decorations.removedRows.rangeView.map { (row: $0, kind: EditorOverviewMark.Kind.removed) }
-        overviewChanges = (added + removed).sorted { $0.row.lowerBound < $1.row.lowerBound }
-        overview.needsDisplay = true
-    }
 
     private func overviewY(forRow row: Int) -> CGFloat {
         guard rowHeight > 0 else { return 0 }
@@ -3068,11 +3057,14 @@ final class DiffCodePaneView: NSView {
     }
 
     private func overviewMarks(height: CGFloat) -> [EditorOverviewMark] {
-        var result = overviewChanges.map {
-            let start = overviewY(forRow: $0.row.lowerBound)
-            return EditorOverviewMark(start: start, end: max(start + rowHeight, overviewY(forRow: $0.row.upperBound)),
-                                      kind: $0.kind)
+        func marks(_ rows: IndexSet, kind: EditorOverviewMark.Kind) -> [EditorOverviewMark] {
+            rows.rangeView.map { range in
+                let start = overviewY(forRow: range.lowerBound)
+                return EditorOverviewMark(start: start, end: max(start + rowHeight, overviewY(forRow: range.upperBound)),
+                                          kind: kind)
+            }
         }
+        var result = marks(decorations.addedRows, kind: .added) + marks(decorations.removedRows, kind: .removed)
         if mode == .edit {
             for ghost in decorations.positionedGhosts where ghost.block.kind == .removed {
                 let start = ghostStartY(for: ghost)

@@ -1741,7 +1741,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                     return result
                 }
             )
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 620, height: 450))
+            let scroll = NativeEditorScrollView(frame: NSRect(x: 0, y: 0, width: 620, height: 450))
             scroll.contentView = NativeCodeClipView()
             scroll.documentView = editor
             editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)

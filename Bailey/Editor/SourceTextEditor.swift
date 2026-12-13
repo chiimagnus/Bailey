@@ -101,7 +101,7 @@ struct SourceTextEditor: NSViewRepresentable {
         return container
     }
 
-    private func makeScrollView(coordinator: Coordinator) -> NSScrollView {
+    private func makeScrollView(coordinator: Coordinator) -> NativeEditorScrollView {
         let scrollView = RestorableScrollView()
         scrollView.contentView = NativeCodeClipView()
         file.nativeContentStorage.wrapsLongParagraphs = wrapLines || longLineDisplayWidth == .showAll
@@ -288,7 +288,7 @@ struct SourceTextEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate, MarkdownSourceNavigationDelegate {
         fileprivate weak var file: FileTab?
         let revision: UInt
-        private(set) var scrollView: NSScrollView?
+        private(set) var scrollView: NativeEditorScrollView?
         private weak var textView: NativeCodeTextView?
         private var scrollObserver: (any NSObjectProtocol)?
         private var navigate: ((MarkdownNavigation) async -> Bool)?
@@ -511,7 +511,7 @@ struct SourceTextEditor: NSViewRepresentable {
             file.markdownSourceOffset = offset
         }
 
-        func attach(textView: NativeCodeTextView, scrollView: NSScrollView) {
+        func attach(textView: NativeCodeTextView, scrollView: NativeEditorScrollView) {
             self.textView = textView
             self.scrollView = scrollView
             textView.delegate = self
@@ -533,7 +533,7 @@ struct SourceTextEditor: NSViewRepresentable {
                     let clipView = scrollView.contentView
                     let editor = scrollView.documentView as? NativeCodeTextView
                     editor?.gutterView?.needsDisplay = true
-                    editor?.overviewRuler?.align(with: scrollView)
+                    editor?.overviewRuler?.needsDisplay = true
                     // Ignore early AppKit clip updates until the saved
                     // position is applied to a sized document view.
                     if (scrollView as? RestorableScrollView)?.restoreOnFirstLayout != nil { return }
@@ -614,23 +614,21 @@ struct SourceTextEditor: NSViewRepresentable {
 }
 
 final class SourceEditorContainer: NSView {
-    let scrollView: NSScrollView
+    let scrollView: NativeEditorScrollView
     var focusOnAttach = false
     var canFocus: () -> Bool = { true }
 
-    init(scrollView: NSScrollView, sourceChanges: SourceGitChanges? = nil) {
+    init(scrollView: NativeEditorScrollView, sourceChanges: SourceGitChanges? = nil) {
         self.scrollView = scrollView
         super.init(frame: .zero)
-        addSubview(scrollView)
-        if let editor = scrollView.documentView as? NativeCodeTextView {
-            let ruler = NativeEditorOverviewRuler(editor: editor) { [weak editor, weak sourceChanges] height in
+        if let editor = scrollView.documentView as? NativeCodeTextView, editor.overviewRuler == nil {
+            editor.overviewRuler = NativeEditorOverviewRuler(editor: editor) { [weak editor, weak sourceChanges] height in
                 guard let editor else { return [] }
                 return SourceOverviewProjection.marks(for: editor, changes: sourceChanges?.marks ?? [],
                                                       railHeight: height)
             }
-            editor.overviewRuler = ruler
-            addSubview(ruler)
         }
+        addSubview(scrollView)
     }
 
     @available(*, unavailable)
@@ -657,7 +655,6 @@ final class SourceEditorContainer: NSView {
         let frame = NSRect(x: leading, y: 0,
                            width: max(0, bounds.width - leading), height: bounds.height)
         if scrollView.frame != frame { scrollView.frame = frame }
-        editor?.overviewRuler?.align(with: scrollView)
     }
 }
 
@@ -855,7 +852,7 @@ final class FocusReportingTextView: MarkdownNavigatingTextView {
 /// NSScrollView that runs a one-shot restoration during its first real layout
 /// pass — before the first paint — so a restored file opens already scrolled to
 /// its saved position instead of visibly jumping there afterward.
-private final class RestorableScrollView: NSScrollView {
+private final class RestorableScrollView: NativeEditorScrollView {
     var restoreOnFirstLayout: (() -> Void)? {
         didSet {
             // A requested source position supersedes an origin saved before unmount.

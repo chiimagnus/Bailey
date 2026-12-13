@@ -31,7 +31,7 @@ class NativeCodeTextView: NSTextView {
         return stops.count > 1 ? stops[1].location - stops[0].location : 28
     }()
     weak var findOwner: TextFind?
-    weak var overviewRuler: NativeEditorOverviewRuler?
+    var overviewRuler: NativeEditorOverviewRuler?
     private(set) var sourceFolding: NativeSourceFolding?
     private var findMarks: NativeFindMarks?
     private let documentUndoManager: UndoManager
@@ -137,6 +137,8 @@ class NativeCodeTextView: NSTextView {
     func retireNativeDocument() {
         guard !nativeDocumentRetired else { return }
         nativeDocumentRetired = true
+        overviewRuler?.removeFromSuperview()
+        overviewRuler = nil
         findOwner?.detach(from: self)
         sourceFolding?.retire()
         sourceFolding = nil

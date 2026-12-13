@@ -184,7 +184,6 @@ final class EditorOverviewRulerTests: XCTestCase {
         for style in [NSScroller.Style.overlay, .legacy] {
             scroll.scrollerStyle = style
             scroll.tile()
-            ruler.align(with: scroll)
             let width = scroll.contentView.bounds.width
             let textWidth = editor.textContainer?.size.width
             ruler.isHidden = true
@@ -198,7 +197,6 @@ final class EditorOverviewRulerTests: XCTestCase {
             window.setContentSize(NSSize(width: style == .overlay ? 520 : 600, height: 330))
             host.layoutSubtreeIfNeeded()
             scroll.tile()
-            ruler.align(with: scroll)
             try assertOverviewMatchesNativeTrailingEdge(ruler, in: scroll)
             XCTAssertEqual(scroll.frame.maxX, outer.bounds.maxX, accuracy: 0.1)
         }
@@ -210,7 +208,6 @@ final class EditorOverviewRulerTests: XCTestCase {
             origin: CGPoint(x: editor.frame.width, y: origin.y + 200), size: clip.bounds.size)).origin
         clip.scroll(to: rightEdge)
         scroll.reflectScrolledClipView(clip)
-        ruler.align(with: scroll)
         XCTAssertGreaterThan(clip.bounds.minY, origin.y)
         XCTAssertGreaterThan(clip.bounds.minX, origin.x)
         if let horizontal = scroll.horizontalScroller, !horizontal.isHidden {
@@ -302,7 +299,7 @@ final class EditorOverviewRulerTests: XCTestCase {
         content.wrapsLongParagraphs = true
         let editor = NativeCodeTextView(contentStorage: content)
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        let scroll = NSScrollView()
+        let scroll = NativeEditorScrollView()
         scroll.documentView = editor
         scroll.hasVerticalScroller = true
         let container = SourceEditorContainer(scrollView: scroll)
@@ -419,11 +416,77 @@ final class EditorOverviewRulerTests: XCTestCase {
         for style in [NSScroller.Style.overlay, .legacy] {
             pane.scrollView.scrollerStyle = style
             pane.scrollView.tile()
-            ruler.align(with: pane.scrollView)
             try assertOverviewMatchesNativeTrailingEdge(ruler, in: pane.scrollView)
         }
     }
 
+
+    func testNativeScrollerRetilingUpdatesOverviewWithoutParentLayoutOrScroll() throws {
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let window = NSWindow(contentRect: CGRect(x: -1000, y: -1000, width: 600, height: 360),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderFront(nil)
+        defer { pane.retireNativeDocument(); window.contentView = nil; window.close() }
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        pane.applyTypography(font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font), textColor: .textColor)
+        let document = DiffComputation.compute(oldText: "", newText: String(repeating: "added line\n", count: 160)).unified
+        pane.setReviewDocument(NSAttributedString(string: document.text), decorations: .review(document))
+        pane.layoutSubtreeIfNeeded()
+        let scroll = pane.scrollView
+        let ruler = try XCTUnwrap(pane.textView.overviewRuler)
+        for style: NSScroller.Style in [.overlay, .legacy, .overlay] {
+            scroll.scrollerStyle = style
+            for width: CGFloat in [220, 540, 280, 520] {
+                scroll.setFrameSize(NSSize(width: width, height: scroll.frame.height))
+                scroll.tile()
+                try assertOverviewMatchesNativeTrailingEdge(ruler, in: scroll)
+            }
+        }
+    }
+
+    func testSourceRemountKeepsOneOverviewWithTheNativeDocument() throws {
+        let text = String(repeating: "source line\n", count: 160)
+        let content = SourceContentStorage()
+        content.install(NSTextStorage(string: text), paragraphs: [])
+        let editor = NativeCodeTextView(contentStorage: content)
+        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        let scroll = NativeEditorScrollView()
+        scroll.documentView = editor
+        scroll.hasVerticalScroller = true
+        let first = SourceEditorContainer(scrollView: scroll)
+        let window = NSWindow(contentRect: CGRect(x: -1000, y: -1000, width: 360, height: 320),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = first
+        window.orderFront(nil)
+        defer { editor.retireNativeDocument(); window.contentView = nil; window.close() }
+        first.layoutSubtreeIfNeeded()
+        let oldRuler = try XCTUnwrap(editor.overviewRuler)
+        XCTAssertTrue(oldRuler.superview === first)
+
+        scroll.removeFromSuperview()
+        XCTAssertNil(oldRuler.superview, "Unmounting must detach the decoration, even if the former container survives")
+        XCTAssertTrue(editor.overviewRuler === oldRuler)
+
+        let second = SourceEditorContainer(scrollView: scroll)
+        window.contentView = second
+        window.setContentSize(NSSize(width: 720, height: 320))
+        second.layoutSubtreeIfNeeded()
+        scroll.tile()
+        let newRuler = try XCTUnwrap(editor.overviewRuler)
+        XCTAssertTrue(newRuler === oldRuler, "The native document must reuse its overview")
+        XCTAssertTrue(newRuler.superview === second)
+        XCTAssertTrue(scroll.superview === second)
+        XCTAssertTrue(scroll.documentView === editor)
+        XCTAssertEqual(editor.string, text)
+        try assertOverviewMatchesNativeTrailingEdge(newRuler, in: scroll)
+        XCTAssertFalse(first.subviews.contains { $0 is NativeEditorOverviewRuler })
+        editor.retireNativeDocument()
+        XCTAssertNil(editor.overviewRuler)
+        XCTAssertNil(oldRuler.superview)
+    }
 
     func testReviewOverviewUsesTheSameDiffRowsAndFindIndex() async throws {
         let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
