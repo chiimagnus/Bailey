@@ -5,8 +5,6 @@ import Observation
 /// One movable workspace tab. A project owns its live editor/terminal tabs;
 /// this model owns only where each tab is displayed.
 nonisolated enum DockItem: Codable, Hashable, Sendable {
-    // Decode-only marker for snapshots written before the explorer merger.
-    case projects
     case files
     case git
     case tab(UUID)
@@ -239,14 +237,13 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 /// Saved tab references are indices into the *persistable* project tab list:
 /// restored PaneTab UUIDs are intentionally different from the original IDs.
 nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
-    // Legacy snapshots can decode this marker; new groups never persist it.
-    case projects, files, git, tab(Int)
+    case files, git, tab(Int)
 
     init?(_ item: DockItem, tabIDs: [UUID]) {
         switch item {
         case .files: self = .files
         case .git: self = .git
-        case .projects, .filePreview: return nil
+        case .filePreview: return nil
         case .tab(let id):
             guard let index = tabIDs.firstIndex(of: id) else { return nil }
             self = .tab(index)
@@ -255,7 +252,6 @@ nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
 
     func resolve(tabIDs: [UUID]) -> DockItem? {
         switch self {
-        case .projects: return nil
         case .files: return .files
         case .git: return .git
         case .tab(let index):

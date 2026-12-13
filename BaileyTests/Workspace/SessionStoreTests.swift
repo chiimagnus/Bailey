@@ -54,14 +54,6 @@ final class SessionStoreTests: XCTestCase {
         }
         XCTAssertEqual(restoredFile.path, "/fixture/local/keep.txt")
 
-        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        var legacyProjects = try XCTUnwrap(legacy["projects"] as? [[String: Any]])
-        for index in legacyProjects.indices { legacyProjects[index].removeValue(forKey: "customName") }
-        legacy["projects"] = legacyProjects
-        let oldData = try JSONSerialization.data(withJSONObject: legacy)
-        let legacyWindow = workspaceApplication.makeWindow()
-        XCTAssertTrue(legacyWindow.restore(from: try decoder.decode(SessionSnapshot.self, from: oldData), histories: [:]))
-        XCTAssertEqual(legacyWindow.projects.map(\.name), ["local", "sample.txt"])
         local.customName = " \n "
         XCTAssertNil(local.customName)
         XCTAssertEqual(local.name, local.defaultName)
@@ -399,13 +391,12 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(restored.spaces[0].icon, "🎵")
     }
 
-    func testSpaceIconRestorationDistinguishesMissingValueFromExplicitStack() throws {
+    func testSpaceIconRestorationPreservesExplicitStackAndValidatesIcons() throws {
         for (icon, expected) in [
             ("square.stack", "square.stack"),
             ("👩🏽‍💻", "👩🏽‍💻"),
-            (nil, "🐶"),
             ("invalid icon", "🐶")
-        ] as [(String?, String)] {
+        ] as [(String, String)] {
             let window = workspaceApplication.makeWindow()
             let defaultID = window.selectedSpaceID
             window.updateSpace(defaultID, icon: "square.stack")
@@ -666,48 +657,32 @@ final class SessionStoreTests: XCTestCase {
         }
     }
 
-    func testLegacyProjectsAndFilesBecomeOneExplorerWithoutLosingTabs() {
-        let projects = DockGroup(items: [.projects])
-        let files = DockGroup(items: [.files, .git], selected: .files)
-        let work = DockGroup(items: [])
-        let layout = DockNode.split(DockSplit(axis: .horizontal, fraction: 0.24,
-            first: .group(projects), second: .split(DockSplit(axis: .horizontal, fraction: 0.7,
-                first: .group(work), second: .group(files)))))
-        let tab = SessionSnapshot.ProjectSnapshot.TabSnapshot(content: .browser(url: "about:blank"))
-        let saved = SessionSnapshot(projects: [
-            .init(customDirectory: "/fixture/A", tabs: [tab], selectedTabIndex: 0,
-                groups: [.init(id: files.id, items: [.files, .git, .tab(0)], selected: .tab(0))])
-        ], selectedProjectIndex: 0, layout: layout)
-        let migrated = saved.mergingProjectExplorer()
-        XCTAssertEqual(migrated.layout.groups.map(\.id), [projects.id, work.id, files.id])
-        XCTAssertEqual(migrated.layout.groups.flatMap(\.items), [.files, .git])
-        XCTAssertEqual(migrated.layout.group(containing: .files)?.id, projects.id)
-        XCTAssertEqual(migrated.projects[0].tabs, [tab])
-        XCTAssertEqual(migrated.projects[0].groups[0].items, [.git, .tab(0)])
-        XCTAssertEqual(migrated.projects[0].groups[0].selected, .tab(0))
-        XCTAssertEqual(migrated.mergingProjectExplorer(), migrated)
+    func testRetiredProjectPanelSnapshotIsNotRestored() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: BaileyInstanceMode.snapshotSuiteName))
+        let key = "workspaceSnapshot"
+        let previous = defaults.object(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+        let snapshot = SessionSnapshot(projects: [], selectedProjectIndex: nil,
+                                       layout: .group(DockGroup(items: [.files])))
+        let data = try JSONEncoder().encode(AppSnapshot(windows: [snapshot]))
+        defaults.set(data, forKey: key)
+        XCTAssertEqual(SessionStore.load(), [snapshot])
+        let old = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"files\"", with: "\"projects\"")
+        defaults.set(Data(old.utf8), forKey: key)
+        XCTAssertTrue(SessionStore.load().isEmpty)
     }
 
-    func testLegacyFilesOnlyGroupRetainsDocumentPlacements() {
-        let projects = DockGroup(items: [.projects])
-        let files = DockGroup(items: [.files])
-        let work = DockGroup(items: [])
-        let layout = DockNode.split(DockSplit(axis: .horizontal, fraction: 0.24,
-            first: .group(projects), second: .split(DockSplit(axis: .horizontal, fraction: 0.7,
-                first: .group(work), second: .group(files)))))
-        let tab = SessionSnapshot.ProjectSnapshot.TabSnapshot(content: .browser(url: "about:blank"))
-        let saved = SessionSnapshot(projects: [
-            .init(customDirectory: "/fixture/A", tabs: [tab], selectedTabIndex: 0,
-                groups: [.init(id: files.id, items: [.files, .tab(0)], selected: .tab(0))])
-        ], selectedProjectIndex: 0, layout: layout)
-        let migrated = saved.mergingProjectExplorer()
-        XCTAssertEqual(migrated.layout.groups.map(\.id), [projects.id, work.id, files.id])
-        XCTAssertEqual(migrated.layout.groups.flatMap(\.items), [.files])
-        XCTAssertEqual(migrated.layout.group(containing: .files)?.id, projects.id)
-        XCTAssertEqual(migrated.projects[0].tabs, [tab])
-        XCTAssertEqual(migrated.projects[0].groups[0].items, [.tab(0)])
-        XCTAssertEqual(migrated.projects[0].groups[0].selected, .tab(0))
-        XCTAssertEqual(migrated.mergingProjectExplorer(), migrated)
+    func testSpaceSnapshotRequiresItsDefaultIdentity() throws {
+        let window = workspaceApplication.makeWindow()
+        _ = window.addSpace(named: "Research")
+        var snapshot = window.makeWindowSnapshot().snapshot
+        XCTAssertNotNil(snapshot.spaces)
+        snapshot.defaultSpaceID = nil
+        let restored = workspaceApplication.makeWindow()
+        defer { window.windowClosed(); restored.windowClosed() }
+        XCTAssertFalse(restored.restore(from: snapshot, histories: [:]))
+        XCTAssertEqual(restored.spaces.count, 1)
+        XCTAssertTrue(restored.projects.isEmpty)
     }
 
     func testWindowLayoutRestoresOnceAndPreservesEveryProjectTab() throws {
