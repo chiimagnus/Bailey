@@ -590,26 +590,6 @@
         }
       }
     },
-    "Clear Filter" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "清除筛选"
-          }
-        }
-      }
-    },
-    "Clear Git Filter" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "清除 Git 筛选"
-          }
-        }
-      }
-    },
     "Close Project" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1079,26 +1059,6 @@
         }
       }
     },
-    "Filter Changed Files" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "筛选已更改的文件"
-          }
-        }
-      }
-    },
-    "Filter changed files" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "筛选已更改的文件"
-          }
-        }
-      }
-    },
     "Finding repository…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1305,16 +1265,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新建文件夹…"
-          }
-        }
-      }
-    },
-    "No changed files match “%@”" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有与“%@”匹配的已更改文件"
           }
         }
       }

@@ -457,16 +457,9 @@ final class GitChangesUITests: XCTestCase {
         let historical = window.descendants(matching: .any).matching(identifier: "bailey.git.history.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", review.txt")).firstMatch
         waitForAction(historical, "Open a committed file rather than any working-tree file.", in: graphScroll)
-        window.buttons["Filter Changed Files"].click()
-        let filter = window.textFields["Filter changed files"]
-        XCTAssertTrue(filter.waitForExistence(timeout: 5))
-        filter.click()
-        filter.typeText("no-such-working-file")
-        XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
-        waitForAction(commit, "Filtering Changes must not hide Graph.", in: graphScroll)
-        waitForAction(historical, "Filtering Changes must preserve expanded history.", in: graphScroll)
-        window.buttons["Filter Changed Files"].click()
-        waitForAction(existing, "Clearing the filter must restore the Changes rows.", in: gitScroll)
+        XCTAssertFalse(window.buttons["Filter Changed Files"].exists)
+        XCTAssertFalse(window.textFields["Filter changed files"].exists)
+        waitForAction(existing, "Changes must remain visible while browsing history.", in: gitScroll)
         historical.click()
         let displayedHistory = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             window.textViews.allElementsBoundByIndex.contains {
