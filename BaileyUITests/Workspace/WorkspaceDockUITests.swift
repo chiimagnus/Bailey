@@ -530,7 +530,7 @@ final class WorkspaceDockUITests: XCTestCase {
             in: window, within: window.frame.minX..<boundary
         ))
         XCTAssertEqual(addControl.label, "New Tab")
-        XCTAssertEqual(addControl.frame.minX - files.frame.maxX, 4, accuracy: 2)
+        XCTAssertEqual(boundary - addControl.frame.maxX, 4, accuracy: 2)
         addControl.click()
         let terminalAction = app.menuItems["New Terminal"].firstMatch
         XCTAssertTrue(terminalAction.waitForExistence(timeout: 8))
@@ -592,7 +592,7 @@ final class WorkspaceDockUITests: XCTestCase {
         )).hover()
         let empty = try XCTUnwrap(try expectAction(in: 1, visible: true),
                                   "An unfocused empty split reveals New Tab only while hovered")
-        let emptyControlY = empty.frame.midY
+        let emptyControlFrame = empty.frame
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 12))
         row.doubleClick()
@@ -606,7 +606,10 @@ final class WorkspaceDockUITests: XCTestCase {
         _ = try expectAction(in: 0, visible: false)
         _ = try expectAction(in: 2, visible: false)
         let middle = try XCTUnwrap(try expectAction(in: 1, visible: true))
-        XCTAssertEqual(middle.frame.midY, emptyControlY, accuracy: 0.5)
+        XCTAssertEqual(middle.frame.midY, emptyControlFrame.midY, accuracy: 0.5)
+        XCTAssertEqual(middle.frame.maxX, emptyControlFrame.maxX, accuracy: 0.5,
+                       "Opening the first tab must not move the trailing New Tab button")
+        XCTAssertEqual(ranges[1].upperBound - middle.frame.maxX, 4, accuracy: 2)
 
         git.hover()
         let right = try XCTUnwrap(try expectAction(in: 2, visible: true))
@@ -782,10 +785,12 @@ final class WorkspaceDockUITests: XCTestCase {
         let rightPlus = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabMenu(
             in: window, within: rightBoundary..<expanded.maxX
         ))
-        XCTAssertEqual(rightPlus.frame.minX - git.frame.maxX, 4, accuracy: 2)
-        let rightGap = expanded.maxX - rightPlus.frame.maxX
+        let rightSidebar = window.buttons["bailey.dock.sidebar.right"]
+        XCTAssertTrue(rightSidebar.exists)
+        XCTAssertEqual(rightSidebar.frame.minX - rightPlus.frame.maxX, 4, accuracy: 2)
+        let rightGap = rightPlus.frame.minX - git.frame.maxX
         XCTAssertGreaterThan(rightGap, 8, "The right group must retain a hittable blank header")
-        doubleClickBlank(at: rightPlus.frame.maxX + rightGap / 2)
+        doubleClickBlank(at: git.frame.maxX + rightGap / 2)
         expectResize(from: expanded, label: "Right")
         let restored = window.frame
         let restoredDividers = try dividers()
@@ -799,10 +804,10 @@ final class WorkspaceDockUITests: XCTestCase {
         let leftPlus = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabMenu(
             in: window, within: expandedAgain.minX..<leftBoundary
         ))
-        XCTAssertEqual(leftPlus.frame.minX - projects.frame.maxX, 4, accuracy: 2)
-        let leftGap = leftBoundary - leftPlus.frame.maxX
+        XCTAssertEqual(leftBoundary - leftPlus.frame.maxX, 4, accuracy: 2)
+        let leftGap = leftPlus.frame.minX - projects.frame.maxX
         XCTAssertGreaterThan(leftGap, 8, "The left group must retain a hittable blank header")
-        doubleClickBlank(at: leftPlus.frame.maxX + leftGap / 2)
+        doubleClickBlank(at: projects.frame.maxX + leftGap / 2)
         expectResize(from: expandedAgain, label: "Left")
     }
 

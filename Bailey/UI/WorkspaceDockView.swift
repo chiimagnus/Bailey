@@ -719,16 +719,18 @@ struct DockTabGroupView: View {
             let tabWidth = group.items.isEmpty ? 0
                 : tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
             HStack(spacing: 0) {
-                HStack(spacing: spacing) {
-                    tabStrip(maxWidth: tabWidth)
-                    if fitsAdd { headerAction(.newTab) { headerNewTabMenu } }
-                    if fitsDiff, let (tabID, diff) = comparison {
-                        headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
-                    }
-                }
+                tabStrip(maxWidth: tabWidth)
                 WindowDragArea()
                     .frame(maxWidth: .infinity)
                     .frame(height: metrics.headerHeight)
+                if fitsDiff, let (tabID, diff) = comparison {
+                    headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
+                        .padding(.leading, spacing)
+                }
+                if fitsAdd {
+                    headerAction(.newTab) { headerNewTabMenu }
+                        .padding(.leading, spacing)
+                }
             }
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
