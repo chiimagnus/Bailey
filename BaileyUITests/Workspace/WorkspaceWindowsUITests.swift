@@ -113,7 +113,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         row.doubleClick()
         let tab = WorkspaceUITestSupport.fileTab(file, in: owner)
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
-        tab.click()
+        try WorkspaceUITestSupport.clickVisible(tab, in: owner)
 
         // Neither an open panel nor Settings can send Close to the background editor.
         app.typeKey("o", modifierFlags: .command)
@@ -142,7 +142,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertTrue(empty.waitForNonExistence(timeout: 10))
         XCTAssertTrue(tab.exists && owner.exists)
 
-        tab.click()
+        try WorkspaceUITestSupport.clickVisible(tab, in: owner)
         let editor = owner.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let directoryMode = try XCTUnwrap(FileManager.default.attributesOfItem(

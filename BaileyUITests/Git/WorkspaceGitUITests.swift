@@ -374,7 +374,8 @@ final class WorkspaceGitUITests: XCTestCase {
         app.typeKey("g", modifierFlags: [.command, .shift])
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
-        change.click()
+        try WorkspaceUITestSupport.clickVisible(change, in: window,
+                                                viewport: window.scrollViews["bailey.git.changes.scroll"])
         let layout = window.buttons["bailey.diff.layout"]
         XCTAssertFalse(window.radioGroups["bailey.diff.mode"].exists)
         XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
@@ -579,7 +580,8 @@ final class WorkspaceGitUITests: XCTestCase {
         app.typeKey("g", modifierFlags: [.command, .shift])
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
-        change.click()
+        try WorkspaceUITestSupport.clickVisible(change, in: window,
+                                                viewport: window.scrollViews["bailey.git.changes.scroll"])
         let layout = window.buttons["bailey.diff.layout"]
         XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
         WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)

@@ -1591,6 +1591,105 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertEqual(project.tabs.count, 120)
     }
 
+    func testRenderedGitRowsAndFileTabsPressTheirExactDocuments() async throws {
+        let (root, changedURL) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stagedURL = root.appendingPathComponent("staged 中文.txt")
+        try "staged text\n".write(to: stagedURL, atomically: true, encoding: .utf8)
+        let stage = GitCommandExecution.run(["add", "--", stagedURL.lastPathComponent], in: root.path)
+        XCTAssertEqual(stage.status, 0, stage.stderr)
+        try "worktree change\n".write(to: changedURL, atomically: true, encoding: .utf8)
+
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let fileTabs = try [changedURL, stagedURL].map { url -> PaneTab in
+            manager.openFile(url.path)
+            return try XCTUnwrap(project.selectedTab)
+        }
+        project.dock.select(.git)
+        let model = GitStatusModel()
+        defer { model.sync(root: "") }
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: model))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1200, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        manager.syncGitStatus(model)
+        try await wait {
+            model.hasResolvedStatus && !model.isRefreshing
+                && model.stagedEntries.count == 1 && model.changedEntries.count == 1
+        }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+
+        func attribute(_ node: NSObject, _ key: String) -> Any? {
+            guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+            return node.value(forKey: key)
+        }
+        func matching(_ node: NSObject, id: String, matches: (NSObject) -> Bool) -> NSObject? {
+            if attribute(node, "accessibilityIdentifier") as? String == id, matches(node) { return node }
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            for child in children {
+                if let found = matching(child, id: id, matches: matches) { return found }
+            }
+            return nil
+        }
+        func press(_ id: String, matches: (NSObject) -> Bool) async throws {
+            var element: NSObject?
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                element = matching(host, id: id, matches: matches)
+                return element != nil
+            }
+            let target = try XCTUnwrap(element)
+            XCTAssertEqual(attribute(target, "accessibilityRole") as? String, "AXButton")
+            let frame = try XCTUnwrap(attribute(target, "accessibilityFrame") as? NSRect)
+            let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+            XCTAssertTrue(host.bounds.contains(host.convert(point, from: nil)))
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            XCTAssertTrue(target.responds(to: selector))
+            typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+            let invoke = unsafeBitCast(target.method(for: selector), to: Press.self)
+            XCTAssertTrue(invoke(target, selector))
+        }
+        for (url, source) in [(changedURL, DiffTab.Source.worktree), (stagedURL, .staged)] {
+            let path = url.lastPathComponent
+            try await press("bailey.tree.file") {
+                (attribute($0, "accessibilityLabel") as? String)?.hasSuffix(", " + path) == true
+            }
+            try await wait {
+                guard case .diff(let diff)? = project.selectedTab?.content else { return false }
+                return diff.path == path && diff.source == source && diff.display != nil
+            }
+        }
+        for tab in fileTabs {
+            guard case .file(let file) = tab.content else { return XCTFail("Expected source tab") }
+            try await press("bailey.tab.file") {
+                attribute($0, "accessibilityValue") as? String == file.path
+            }
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return project.selectedTabID == tab.id && file.editorView?.window === window
+            }
+            XCTAssertEqual(file.text, try String(contentsOfFile: file.path, encoding: .utf8))
+        }
+        XCTAssertEqual(try Data(contentsOf: changedURL), Data("worktree change\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: stagedURL), Data("staged text\n".utf8))
+    }
+
     func testFileDiffFileReturnsToSameEditorAndDiffDocument() async throws {
         let (root, fileURL) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
