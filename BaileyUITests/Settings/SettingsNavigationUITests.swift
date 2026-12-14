@@ -3,6 +3,109 @@ import XCTest
 
 @MainActor
 final class SettingsNavigationUITests: XCTestCase {
+    func testAppIconDisclosurePreviewConfirmationAndRelaunch() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: "font-size = 19\n")
+        let original = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+
+        func openSettings() -> XCUIElement {
+            app.typeKey(",", modifierFlags: .command)
+            let window = WorkspaceUITestSupport.settingsWindow(in: app)
+            XCTAssertTrue(window.waitForExistence(timeout: 10))
+            XCTAssertEqual(window.title, "General")
+            return window
+        }
+        func waitForButton(_ button: XCUIElement, enabled: Bool) {
+            let predicate = NSPredicate { _, _ in button.exists && button.isEnabled == enabled }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)],
+                                          timeout: 8), .completed, button.debugDescription)
+        }
+
+        func assertPreview(_ window: XCUIElement, selected: String, side: String, name: String) {
+            let center = window.buttons["bailey.settings.appIcon.toggle"]
+            let main = window.buttons["bailey.settings.appIcon.preview.\(selected)"]
+            let other = window.buttons["bailey.settings.appIcon.preview.\(side)"]
+            let predicate = NSPredicate { _, _ in
+                main.exists && other.exists
+                    && abs(main.frame.midX - center.frame.midX) < 3
+                    && main.frame.width > other.frame.width * 1.5
+                    && main.frame.height > other.frame.height * 1.2
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)],
+                                          timeout: 5), .completed, window.debugDescription)
+            let attachment = XCTAttachment(screenshot: window.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        var window = openSettings()
+        var toggle = window.buttons["bailey.settings.appIcon.toggle"]
+        var choose = window.buttons["bailey.settings.appIcon.choose"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), window.debugDescription)
+        XCTAssertFalse(choose.exists, "The carousel is collapsed by default")
+        XCTAssertFalse(window.outlines.staticTexts["App Icon"].exists)
+        XCTAssertEqual(try Data(contentsOf: config), original)
+
+        toggle.click()
+        waitForButton(choose, enabled: false)
+        let defaultPage = window.buttons["bailey.settings.appIcon.page.default"]
+        let waxPage = window.buttons["bailey.settings.appIcon.page.wax-seal"]
+        XCTAssertTrue(defaultPage.exists)
+        XCTAssertTrue(waxPage.exists)
+        XCTAssertTrue(window.buttons["bailey.settings.appIcon.preview.default"].exists)
+        XCTAssertTrue(window.buttons["bailey.settings.appIcon.preview.wax-seal"].exists)
+        assertPreview(window, selected: "default", side: "wax-seal", name: "Default icon centered")
+        waxPage.click()
+        waitForButton(choose, enabled: true)
+        assertPreview(window, selected: "wax-seal", side: "default", name: "Wax seal centered")
+        XCTAssertEqual(try Data(contentsOf: config), original, "Browsing must not persist an icon")
+        toggle.click()
+        XCTAssertTrue(choose.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(try Data(contentsOf: config), original)
+        toggle.click()
+        waitForButton(choose, enabled: false)
+
+        waxPage.click()
+        waitForButton(choose, enabled: true)
+        choose.click()
+        waitForButton(choose, enabled: false)
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains(#"app-icon = "wax-seal""#))
+        defaultPage.click()
+        waitForButton(choose, enabled: true)
+        toggle.click()
+        XCTAssertTrue(choose.waitForNonExistence(timeout: 5))
+        toggle.click()
+        waitForButton(choose, enabled: false)
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains(#"app-icon = "wax-seal""#))
+
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
+                                                object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 20), .completed)
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15))
+        window = openSettings()
+        toggle = window.buttons["bailey.settings.appIcon.toggle"]
+        choose = window.buttons["bailey.settings.appIcon.choose"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertFalse(choose.exists)
+        toggle.click()
+        waitForButton(choose, enabled: false)
+        window.buttons["bailey.settings.appIcon.page.default"].click()
+        waitForButton(choose, enabled: true)
+        choose.click()
+        waitForButton(choose, enabled: false)
+        let saved = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("app-icon", in: saved))
+        XCTAssertTrue(saved.contains("font-size = 19"))
+    }
+
     func testOpenSettingsFileUsesCurrentInstanceWithoutAProject() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
