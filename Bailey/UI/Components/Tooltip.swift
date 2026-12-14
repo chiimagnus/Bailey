@@ -103,7 +103,7 @@ private final class TooltipPresenter {
     private var reveal: Task<Void, Never>?
     private var panel: NSPanel?
     private var eventMonitor: Any?
-    private var windowObserver: NSObjectProtocol?
+    private var invalidationObservers: [NSObjectProtocol] = []
 
     func hover(_ candidate: TooltipTrackingView) {
         guard anchor !== candidate, let window = candidate.window, window.isKeyWindow,
@@ -111,15 +111,35 @@ private final class TooltipPresenter {
         clear()
         anchor = candidate
         eventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel,
+                       .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .magnify, .rotate, .swipe]
         ) { [weak self] event in
             self?.clear()
             return event
         }
-        windowObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clear() }
+        // Only the active anchor observes geometry. Scrolling or moving the
+        // window invalidates the hit, even when no mouse event is delivered.
+        func observe(_ name: Notification.Name, _ object: AnyObject) {
+            invalidationObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: object, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clear() }
+            })
+        }
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
+                     NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification] {
+            observe(name, window)
+        }
+        candidate.postsFrameChangedNotifications = true
+        observe(NSView.frameDidChangeNotification, candidate)
+        var ancestor = candidate.superview
+        while let view = ancestor {
+            if let clip = view as? NSClipView {
+                clip.postsBoundsChangedNotifications = true
+                observe(NSView.boundsDidChangeNotification, clip)
+            }
+            ancestor = view.superview
         }
         reveal = Task { [weak self, weak candidate] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -146,15 +166,22 @@ private final class TooltipPresenter {
         guard rect.contains(NSEvent.mouseLocation), let screen = window.screen else { clear(); return }
         let screenFrame = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame
             ?? screen.visibleFrame
-        let host = NSHostingView(rootView: TooltipBubble(
-            text: candidate.text, shortcut: candidate.shortcut, maxWidth: max(0, screenFrame.width - 16),
+        let available = TooltipGeometry.availableSize(anchor: rect, in: screenFrame)
+        guard available.height >= 28 * AppSettings.shared.interfaceChromeScale else { clear(); return }
+        let controller = NSHostingController(rootView: TooltipBubble(
+            text: candidate.text, shortcut: candidate.shortcut, maxWidth: available.width,
             onScaleChange: { [weak self, weak candidate] in
                 Task { @MainActor in
                     if let candidate { self?.refresh(candidate) }
                 }
             }
         ))
-        let frame = TooltipGeometry.frame(anchor: rect, size: host.fittingSize, in: screenFrame,
+        let size = controller.rootView.measuredSize(in: controller, availableHeight: available.height)
+        // Disable automatic resizing only after measuring the intrinsic width.
+        controller.sizingOptions = []
+        guard size.width > 0, size.height > 0, size.width <= available.width,
+              size.height <= available.height else { clear(); return }
+        let frame = TooltipGeometry.frame(anchor: rect, size: size, in: screenFrame,
                                           edge: candidate.edge, alignment: candidate.hintAlignment)
         let floating = panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                         backing: .buffered, defer: false)
@@ -173,7 +200,7 @@ private final class TooltipPresenter {
             floating.orderFront(nil)
             panel = floating
         }
-        floating.contentView = host
+        floating.contentViewController = controller
         // AppKit can place a newly ordered panel relative to its parent.
         // Apply the pointer anchor after attachment and ordering, before revealing it.
         floating.setFrame(frame, display: true)
@@ -193,18 +220,22 @@ private final class TooltipPresenter {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
-        if let windowObserver {
-            NotificationCenter.default.removeObserver(windowObserver)
-            self.windowObserver = nil
-        }
+        invalidationObservers.forEach(NotificationCenter.default.removeObserver)
+        invalidationObservers.removeAll()
     }
 }
 
 enum TooltipGeometry {
+    private static let gap: CGFloat = 4
+
+    static func availableSize(anchor: CGRect, in screen: CGRect) -> CGSize {
+        CGSize(width: max(0, screen.width - 16),
+               height: max(0, screen.maxY - anchor.maxY - gap, anchor.minY - screen.minY - gap))
+    }
+
     static func frame(anchor: CGRect, size: CGSize, in screen: CGRect,
                       edge: TooltipEdge, alignment: HorizontalAlignment) -> CGRect {
         let size = CGSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
-        let gap: CGFloat = 4
         let x = alignment == .center ? anchor.midX - size.width / 2
             : alignment == .trailing ? anchor.maxX - size.width : anchor.minX
         let above = anchor.maxY + gap
@@ -227,12 +258,19 @@ struct TooltipBubble: View {
     let maxWidth: CGFloat
     var onScaleChange: () -> Void = {}
 
+    /// Measure height with the exact width that the panel will use, not the
+    /// hosting view's unconstrained ideal height (which can be one line).
+    func measuredSize(in controller: NSHostingController<Self>, availableHeight: CGFloat) -> CGSize {
+        let width = min(maxWidth, ceil(controller.view.fittingSize.width))
+        let size = controller.sizeThatFits(in: CGSize(width: width, height: availableHeight))
+        return CGSize(width: width, height: ceil(size.height))
+    }
+
     var body: some View {
         let scale = AppSettings.shared.interfaceChromeScale
         HStack(spacing: 8 * scale) {
             Text(verbatim: text)
                 .lineLimit(8)
-                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("bailey.tooltip")
             if let shortcut {
                 HStack(spacing: 2 * scale) {

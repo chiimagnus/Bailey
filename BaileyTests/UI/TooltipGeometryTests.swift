@@ -93,6 +93,53 @@ final class TooltipGeometryTests: XCTestCase {
         }
     }
 
+    func testLongPathHeightMatchesItsFinalConstrainedWidth() throws {
+        let settings = AppSettings.shared
+        let previous = settings.panelFontSize
+        defer { settings.panelFontSize = previous }
+        let path = "/Users/chii_magnus/Github/HappyPianist/HappyPianistAVP/Views/Recital/RecitalVolumeStageView.swift"
+        for font in [8.0, 17, 32] {
+            settings.panelFontSize = font
+            for width: CGFloat in [240, 360, 600] {
+                let bubble = TooltipBubble(text: path, shortcut: nil, maxWidth: width)
+                let controller = NSHostingController(rootView: bubble)
+                let size = bubble.measuredSize(in: controller, availableHeight: 2000)
+                XCTAssertGreaterThan(size.width, 0)
+                XCTAssertLessThanOrEqual(size.width, width)
+                let wrapped = controller.sizeThatFits(in: CGSize(width: size.width, height: 2000))
+                XCTAssertGreaterThan(wrapped.height, 28 * settings.interfaceChromeScale,
+                                     "The actual path wraps at the measured width")
+                XCTAssertGreaterThanOrEqual(size.height + 0.5, wrapped.height,
+                                            "The panel must fit the wrapped text: font \(font), width \(width), natural \(size), wrapped \(wrapped)")
+            }
+        }
+    }
+
+    func testTallBubblesRespectAvailableHeightWithoutOverlappingAnchor() {
+        let settings = AppSettings.shared
+        let previous = settings.panelFontSize
+        defer { settings.panelFontSize = previous }
+        for font in [8.0, 17, 32] {
+            settings.panelFontSize = font
+            let screen = CGRect(x: -900, y: 30, width: 320, height: 300)
+            let anchor = CGRect(x: -750, y: 170, width: 40, height: 30)
+            let available = TooltipGeometry.availableSize(anchor: anchor, in: screen)
+            let bubble = TooltipBubble(text: String(repeating: "目录/文件名_λ_🚀\n", count: 30),
+                                       shortcut: nil, maxWidth: available.width)
+            let controller = NSHostingController(rootView: bubble)
+            let size = bubble.measuredSize(in: controller, availableHeight: available.height)
+            XCTAssertGreaterThan(size.width, 0)
+            XCTAssertGreaterThanOrEqual(size.height, 28 * settings.interfaceChromeScale)
+            XCTAssertLessThanOrEqual(size.height, available.height)
+            XCTAssertLessThanOrEqual(size.width, available.width)
+            let frame = TooltipGeometry.frame(anchor: anchor, size: size, in: screen,
+                                              edge: .above, alignment: .leading)
+            XCTAssertTrue(screen.contains(frame))
+            XCTAssertFalse(frame.intersects(anchor))
+            XCTAssertEqual(frame.size, size)
+        }
+    }
+
     func testOversizedBubbleStaysInsideVisibleScreen() {
         for screen in [CGRect(x: -900, y: 30, width: 900, height: 500),
                        CGRect(x: 200, y: -700, width: 220, height: 180)] {
