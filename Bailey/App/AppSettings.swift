@@ -203,6 +203,7 @@ final class AppSettings {
     private(set) var appIcon: AppIconChoice
 
     func selectAppIcon(_ icon: AppIconChoice) throws {
+        guard appIcon != icon else { return }
         try persist(exclude: filesExclude, appIcon: icon)
         appIcon = icon
         if controlsApplicationAppearance { applyAppIcon() }
@@ -565,7 +566,7 @@ final class AppSettings {
         section("Appearance and typography")
         setting("theme", TOML.quote(theme.rawValue), TOML.quote(AppTheme.system.rawValue),
                 "Appearance: system, light, dark.")
-        setting("app-icon", TOML.quote((appIcon ?? self.appIcon).rawValue), TOML.quote(AppIconChoice.standard.rawValue),
+        setting(AppIconChoice.configurationKey, TOML.quote((appIcon ?? self.appIcon).rawValue), TOML.quote(AppIconChoice.standard.rawValue),
                 "Dock icon: default, wax-seal.")
         setting("theme-dark", TOML.quote(themeDark), TOML.quote(Theme.defaultDarkThemeName),
                 "Dark palette name from Settings > General.")

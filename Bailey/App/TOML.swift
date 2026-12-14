@@ -2,8 +2,8 @@ import Foundation
 
 /// TOML subset used by Bailey: dotted keys, tables, primitive values,
 /// single- and multiline arrays, and comments.
-enum TOML {
-    enum Value: Equatable {
+nonisolated enum TOML {
+    enum Value: Equatable, Sendable {
         case string(String)
         case number(Double)
         case bool(Bool)
@@ -43,85 +43,98 @@ enum TOML {
         }
     }
 
-    static func parse(at url: URL) -> [String: Value]? {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-            return nil
-        }
+    static func parse(at url: URL, matching requestedKey: String? = nil) -> [String: Value]? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         var table = ""
         var result: [String: Value] = [:]
-        for line in statements(text) {
+        func qualifiedKey(_ key: String) -> String {
+            table.isEmpty ? key : "\(table).\(key)"
+        }
+        forEachStatement(text, including: { line in
+            guard let requestedKey else { return true }
+            if line.hasPrefix("[") { return true }
+            guard let eq = line.firstIndex(of: "=") else { return false }
+            return qualifiedKey(line[..<eq].trimmingCharacters(in: .whitespaces)) == requestedKey
+        }) { line in
             if line.hasPrefix("["), line.hasSuffix("]") {
-                table = String(line.dropFirst().dropLast())
-                    .trimmingCharacters(in: .whitespaces)
-                continue
+                table = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                return
             }
-            guard let eq = line.firstIndex(of: "=") else { continue }
+            guard let eq = line.firstIndex(of: "=") else { return }
             let key = line[..<eq].trimmingCharacters(in: .whitespaces)
-            let rawValue = line[line.index(after: eq)...]
-                .trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty, let value = parseValue(rawValue) else { continue }
-            result[table.isEmpty ? key : "\(table).\(key)"] = value
+            let qualified = qualifiedKey(key)
+            guard !key.isEmpty, requestedKey == nil || requestedKey == qualified else { return }
+            let rawValue = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            guard let value = parseValue(rawValue) else { return }
+            result[qualified] = value
         }
         return result
     }
 
-    /// Group array assignments across physical lines, ignoring comments only
-    /// outside strings. An unfinished array must not consume the next assignment.
-    static func statements(_ text: String) -> [String] {
-        var result: [String] = []
-        var pending = ""
+    /// Visit grouped assignments without retaining the document's statements.
+    /// A rejected array is still scanned for statement boundaries, but its
+    /// contents are never concatenated or decoded.
+    static func forEachStatement(_ text: String, including: (Substring) -> Bool = { _ in true },
+                                 _ consume: (Substring) -> Void) {
+        var pending: String?
         var depth = 0
-        for rawLine in text.split(whereSeparator: \.isNewline) {
+        let whitespace = CharacterSet.whitespaces
+        for scalars in text.unicodeScalars.split(whereSeparator: CharacterSet.newlines.contains) {
+            let rawLine = text[scalars.startIndex..<scalars.endIndex]
             var quoted = false
             var escaped = false
             var brackets = 0
             var assignment: String.Index?
             var end = rawLine.endIndex
-            scan: for index in rawLine.indices {
-                let ch = rawLine[index]
+            let bytes = rawLine.utf8
+            scan: for index in bytes.indices {
+                let byte = bytes[index]
                 if quoted {
                     if escaped { escaped = false }
-                    else if ch == "\\" { escaped = true }
-                    else if ch == "\"" { quoted = false }
+                    else if byte == 92 { escaped = true } // backslash
+                    else if byte == 34 { quoted = false } // quote
                     continue
                 }
-                switch ch {
-                case "#": end = index; break scan
-                case "\"": quoted = true
-                case "[": brackets += 1
-                case "]": brackets -= 1
-                case "=" where brackets == 0 && assignment == nil: assignment = index
+                switch byte {
+                case 35: end = index; break scan // comment
+                case 34: quoted = true
+                case 91: brackets += 1
+                case 93: brackets -= 1
+                case 61 where brackets == 0 && assignment == nil: assignment = index
                 default: break
                 }
             }
-            let line = rawLine[..<end].trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
+            let content = rawLine[..<end].unicodeScalars
+            guard let first = content.firstIndex(where: { !whitespace.contains($0) }),
+                  let last = content.lastIndex(where: { !whitespace.contains($0) }) else { continue }
+            let line = rawLine[first..<content.index(after: last)]
 
-            // A table header is not an array element of the supported value types.
-            if assignment != nil || (line.hasPrefix("[") && line.hasSuffix("]") && parseValue(line) == nil) {
-                pending = ""
+            // A new assignment or table ends an unfinished array.
+            if assignment != nil || (line.hasPrefix("[") && line.hasSuffix("]") && parseValue(String(line)) == nil) {
+                pending = nil
                 depth = 0
             }
-            if pending.isEmpty {
+            if depth == 0 {
+                let include = including(line)
                 if let assignment, brackets > 0, !quoted,
                    rawLine[rawLine.index(after: assignment)..<end]
                     .trimmingCharacters(in: .whitespaces).hasPrefix("[") {
-                    pending = line
+                    pending = include ? String(line) : nil
                     depth = brackets
-                } else {
-                    result.append(line)
+                } else if include {
+                    consume(line)
                 }
             } else {
-                pending += "\n" + line
+                pending?.append("\n")
+                pending?.append(contentsOf: line)
                 depth += brackets
                 if depth <= 0 || quoted {
-                    result.append(pending)
-                    pending = ""
+                    if let pending { consume(pending[...]) }
+                    pending = nil
                     depth = 0
                 }
             }
         }
-        return result
     }
 
     static func parseValue(_ raw: String) -> Value? {

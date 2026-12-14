@@ -71,6 +71,75 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings(configURL: configURL).appIcon, .standard)
     }
 
+    func testRepeatedIconSelectionDoesNotRewriteConfigurationOrReplaceTile() throws {
+        let settings = AppSettings(configURL: configURL)
+        let tile = NSApp.dockTile
+        let previous = tile.contentView
+        defer { tile.contentView = previous; tile.display() }
+        try settings.selectAppIcon(.waxSeal)
+        let attributes = try FileManager.default.attributesOfItem(atPath: configURL.path)
+        let original = try Data(contentsOf: configURL)
+        settings.appIcon.apply(to: tile, in: .main)
+        let firstView = try XCTUnwrap(tile.contentView)
+        for _ in 0..<10 {
+            try settings.selectAppIcon(.waxSeal)
+            settings.appIcon.apply(to: tile, in: .main)
+        }
+        let after = try FileManager.default.attributesOfItem(atPath: configURL.path)
+        XCTAssertEqual(attributes[.systemFileNumber] as? NSNumber, after[.systemFileNumber] as? NSNumber)
+        XCTAssertEqual(attributes[.modificationDate] as? Date, after[.modificationDate] as? Date)
+        XCTAssertEqual(try Data(contentsOf: configURL), original)
+        XCTAssertTrue(tile.contentView === firstView)
+        try settings.selectAppIcon(.standard)
+        settings.appIcon.apply(to: tile, in: .main)
+        XCTAssertNil(tile.contentView)
+    }
+
+    func testSelectiveIconParsingMatchesFullConfiguration() throws {
+        let cases: [(String, AppIconChoice)] = [
+            ("", .standard),
+            ("# app-icon = \"wax-seal\"", .standard),
+            ("app-icon = \"wax-seal\" # comment", .waxSeal),
+            ("app-icon = \"wax-seal\"\napp-icon = \"default\"", .standard),
+            ("app-icon = \"wax-seal\"\napp-icon = \"unterminated", .waxSeal),
+            ("app-icon = [\n    \"wax-seal\",\n]", .standard),
+            ("files.exclude = [\n    \"quoted # app-icon = \\\"default\\\"\",\n    [1, 2],\n]\napp-icon = \"wax-seal\"", .waxSeal),
+            ("files.exclude = [\n    \"unterminated\",\napp-icon = \"wax-seal\"", .waxSeal),
+            ("app-icon = \"wax-seal\"\n[other]\napp-icon = \"default\"", .waxSeal),
+            ("[other]\napp-icon = \"wax-seal\"", .standard),
+            ("other = [\n    \"ignored\",\n[other]\napp-icon = \"wax-seal\"", .standard),
+            ("app-icon = \"invalid\"\n[other]\napp-icon = \"wax-seal\"", .standard)
+        ]
+        for newline in ["\n", "\r", "\r\n", "\u{000B}", "\u{000C}", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            for (source, expected) in cases {
+                try source.replacingOccurrences(of: "\n", with: newline).write(to: configURL, atomically: true, encoding: .utf8)
+                let full = try XCTUnwrap(TOML.parse(at: configURL))
+                let selected = try XCTUnwrap(TOML.parse(at: configURL, matching: "app-icon"))
+                XCTAssertEqual(selected, full.filter { $0.key == "app-icon" }, source)
+                XCTAssertEqual(AppIconChoice.configured(in: selected), expected, source)
+            }
+        }
+        try "[other]\nvalues = [\n    \"路径\",\n    [1, 2],\n]\n".write(to: configURL, atomically: true, encoding: .utf8)
+        let full = try XCTUnwrap(TOML.parse(at: configURL))
+        XCTAssertEqual(TOML.parse(at: configURL, matching: "other.values"), full)
+        try FileManager.default.removeItem(at: configURL)
+        XCTAssertNil(TOML.parse(at: configURL, matching: "app-icon"))
+    }
+
+    func testSelectiveIconParsingSkipsLargeUnrelatedRules() throws {
+        let settings = AppSettings(configURL: configURL)
+        try settings.selectAppIcon(.waxSeal)
+        let normal = try String(contentsOf: configURL, encoding: .utf8)
+        let large = normal + "files.exclude = [\n" + (0..<10_000).map {
+            "    \"**/generated/路径/\($0)\", # generated\n"
+        }.joined() + "]\n"
+        try large.write(to: configURL, atomically: true, encoding: .utf8)
+        let full = try XCTUnwrap(TOML.parse(at: configURL))
+        XCTAssertEqual(full["files.exclude"]?.strings?.count, 10_000)
+        XCTAssertEqual(TOML.parse(at: configURL, matching: AppIconChoice.configurationKey),
+                       [AppIconChoice.configurationKey: .string("wax-seal")])
+    }
+
     func testAppIconWriteFailureKeepsTheSavedSelection() throws {
         let settings = AppSettings(configURL: configURL)
         try settings.selectAppIcon(.waxSeal)
@@ -116,6 +185,47 @@ final class AppSettingsTests: XCTestCase {
                           AppIconChoice.notificationName(for: "chiimagnus.bailey.dev"))
     }
 
+    func testEmbeddedPluginLoadsAsynchronouslyAndCancelsDetachedTile() async throws {
+        let bundle = Bundle.main
+        let name = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "NSDockTilePlugIn") as? String)
+        let pluginURL = try XCTUnwrap(bundle.builtInPlugInsURL).appendingPathComponent(name)
+        let plugin = try XCTUnwrap(Bundle(url: pluginURL))
+        try plugin.loadAndReturnError()
+        let principal = try XCTUnwrap(plugin.principalClass as? NSObject.Type)
+        let instance = try XCTUnwrap(principal.init() as? NSDockTilePlugIn)
+        let tile = NSApp.dockTile
+        let previous = tile.contentView
+        defer {
+            instance.setDockTile(nil)
+            tile.contentView = previous
+            tile.display()
+        }
+        // Only read this Dev process's configuration; do not write the user's settings.
+        let expected = AppIconChoice.configured(in: TOML.parse(at: AppIdentity.configURL(),
+            matching: AppIconChoice.configurationKey) ?? [:])
+        let sentinel = NSView(frame: NSRect(origin: .zero, size: tile.size))
+        tile.contentView = sentinel
+        instance.setDockTile(tile)
+        XCTAssertTrue(tile.contentView === sentinel, "Configuration is not read synchronously by the Dock callback")
+        func rendered() -> Bool {
+            expected == .standard ? tile.contentView == nil : tile.contentView is NSImageView
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !rendered(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(rendered())
+        if expected != .standard {
+            XCTAssertNotNil((tile.contentView as? NSImageView)?.image)
+        }
+        instance.setDockTile(nil)
+        tile.contentView = sentinel
+        instance.setDockTile(tile)
+        instance.setDockTile(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(tile.contentView === sentinel, "A detached tile must not receive a late redraw")
+    }
+
     func testAppIconResourcesAndRuntimeOverride() throws {
         let settings = AppSettings(configURL: configURL)
         let previous = NSApp.applicationIconImage
@@ -142,6 +252,11 @@ final class AppSettingsTests: XCTestCase {
                 Double(lhs.count * 255)
         }
 
+        for (choice, name) in [(AppIconChoice.standard, "AppIcon"), (.waxSeal, "AppIconWaxSeal")] {
+            let image = try XCTUnwrap(choice.image())
+            XCTAssertTrue(image === choice.image(), "AppKit must reuse the named image")
+            XCTAssertEqual(try pixels(image), try pixels(Bundle.main.image(forResource: NSImage.Name(name))))
+        }
         let original = try pixels(NSApp.applicationIconImage)
         let standard = try pixels(AppIconChoice.standard.image())
         let waxSeal = try pixels(AppIconChoice.waxSeal.image())
