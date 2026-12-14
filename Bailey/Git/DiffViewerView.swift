@@ -2600,7 +2600,7 @@ struct DiffViewerView: View {
         .onChange(of: settings.fontFamily) { _, _ in diff.refreshNativeAppearance() }
         .onChange(of: settings.editorFontSize) { _, _ in diff.refreshNativeAppearance() }
         .onChange(of: settings.longLineDisplayWidth) { _, _ in diff.nativeSurface?.render() }
-        .onChange(of: settings.wrapLines) { _, _ in diff.nativeSurface?.render() }
+        .onChange(of: settings.editorWrapMode.wraps(path: diff.path)) { _, _ in diff.nativeSurface?.render() }
         .onChange(of: themeChanges.revision) { _, _ in diff.refreshNativeAppearance() }
     }
 

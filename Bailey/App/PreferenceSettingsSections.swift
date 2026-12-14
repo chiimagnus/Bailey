@@ -248,13 +248,19 @@ struct TextEditorSettingsSections: View {
             SettingsFontSizeRow(String(localized: "Editor font size", table: "Settings"), role: .editor, settings: settings)
         }
         Section(String(localized: "Text Editing", table: "Settings")) {
-            Toggle(String(localized: "Wrap lines to editor width", table: "Settings"), isOn: $settings.wrapLines)
+            Picker(String(localized: "Word Wrap", table: "Settings"), selection: $settings.editorWrapMode) {
+                ForEach(EditorWrapMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .accessibilityIdentifier("bailey.settings.editorWrapMode")
             Picker(String(localized: "Long line display width", table: "Settings"),
                    selection: $settings.longLineDisplayWidth) {
                 ForEach(LongLineDisplayWidth.allCases) { width in
                     Text(width.title).tag(width)
                 }
             }
+            .accessibilityIdentifier("bailey.settings.longLineDisplayWidth")
             Text(String(localized: "Limits display only, never file content. Show all wraps lines beyond 24,576 pt.", table: "Settings"))
                 .font(.callout)
                 .foregroundStyle(.secondary)

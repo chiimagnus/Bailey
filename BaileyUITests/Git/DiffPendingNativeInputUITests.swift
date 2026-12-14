@@ -46,7 +46,8 @@ final class DiffPendingNativeInputUITests: XCTestCase {
         app.typeKey("g", modifierFlags: [.command, .shift])
         let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(row.waitForExistence(timeout: 20))
-        row.click()
+        try WorkspaceUITestSupport.clickVisible(row, in: window,
+                                                viewport: window.scrollViews["bailey.git.changes.scroll"])
         // Split keeps both columns aligned without wrapping: it has no Show All
         // typesetting to await. Select the real control instead of relying on
         // which layout the last user or test left selected.
@@ -69,7 +70,7 @@ final class DiffPendingNativeInputUITests: XCTestCase {
         let clock = ContinuousClock(), start = clock.now
         app.typeKey("x", modifierFlags: [])
         if closing { app.typeKey("w", modifierFlags: .command) }
-        neighbor.click()
+        try WorkspaceUITestSupport.clickVisible(neighbor, in: window)
         XCTAssertTrue(neighbor.isSelected)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, controlText)
         let leave = start.duration(to: clock.now)
@@ -97,7 +98,7 @@ final class DiffPendingNativeInputUITests: XCTestCase {
                 return
             }
         }
-        diffTab.click()
+        try WorkspaceUITestSupport.clickVisible(diffTab, in: window)
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertTrue(preparing.waitForNonExistence(timeout: 48))
         let changed = try XCTUnwrap(editor.value as? String)

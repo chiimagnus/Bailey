@@ -451,6 +451,28 @@ enum WorkspaceUITestSupport {
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 40))
     }
 
+    /// Click an already-visible row/tab at its real window-relative point.
+    /// XCTest's element click can attempt to scroll an already-visible SwiftUI
+    /// control and reject its hit point. Do not substitute AXPress or click
+    /// outside the current window/viewport; callers still verify the effect.
+    static func clickVisible(_ element: XCUIElement, in window: XCUIElement,
+                             viewport: XCUIElement? = nil,
+                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let frame = element.frame
+        let windowFrame = window.frame
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        let visible = viewport.map { windowFrame.intersection($0.frame) } ?? windowFrame
+        let coordinate = try XCTUnwrap(
+            element.exists && element.isEnabled && !frame.isEmpty && visible.contains(point)
+                ? window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: point.x - windowFrame.minX, dy: point.y - windowFrame.minY))
+                : nil,
+            "Expected visible control: \(element.identifier), frame=\(frame), viewport=\(visible)",
+            file: file, line: line
+        )
+        coordinate.click()
+    }
+
     enum DiffLayout: String {
         case unified = "Unified"
         case split = "Split"

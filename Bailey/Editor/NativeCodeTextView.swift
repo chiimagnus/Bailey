@@ -137,6 +137,7 @@ class NativeCodeTextView: NSTextView {
     func retireNativeDocument() {
         guard !nativeDocumentRetired else { return }
         nativeDocumentRetired = true
+        cancelSourceWidthPreparation()
         overviewRuler?.removeFromSuperview()
         overviewRuler = nil
         findOwner?.detach(from: self)
@@ -428,6 +429,57 @@ class NativeCodeTextView: NSTextView {
     private var sourceProjectionCache: (source: UInt, hidden: UInt, projection: SourceLineProjection)?
     private var hasFormFeed = false
     private var measuredLineWidths: NativeMeasuredLineWidths?
+    private var sourceWidthPreparation: (font: NSFont, limit: CGFloat, task: Task<Void, Never>)?
+
+    var isPreparingSourceWidths: Bool { sourceWidthPreparation != nil }
+
+    func cancelSourceWidthPreparation() {
+        sourceWidthPreparation?.task.cancel()
+        sourceWidthPreparation = nil
+    }
+
+    /// Resolve a source-editor preference without shaping an entire previously
+    /// wrapped document on the main actor. Keep its current wrapped layout until
+    /// the real width is ready; the native scroll view can continue resizing it.
+    func configureSourceWrapping(_ wraps: Bool, viewportWidth: CGFloat) {
+        let font = gutterNumberFont
+        let limit = max(viewportWidth, CGFloat(LongLineDisplayWidth.expanded.rawValue))
+        guard !wraps, let index = lineIndex,
+              cachedLineWidths(index: index, font: font, limit: limit) == nil,
+              wrapsAtViewport || index.lineCount >= 1_000 else {
+            cancelSourceWidthPreparation()
+            configureWrapping(wraps, viewportWidth: viewportWidth)
+            return
+        }
+        if let preparation = sourceWidthPreparation,
+           preparation.font.isEqual(font), preparation.limit >= limit { return }
+        cancelSourceWidthPreparation()
+        guard let descriptorData = try? NSKeyedArchiver.archivedData(
+            withRootObject: font.fontDescriptor, requiringSecureCoding: true
+        ) else {
+            configureWrapping(false, viewportWidth: viewportWidth)
+            return
+        }
+        let source = string
+        let revision = sourceLineRevision
+        configureWrapping(true, viewportWidth: viewportWidth)
+        let task = Task { [weak self] in
+            let widths = await NativeMeasuredLineWidths.prepareAsync(
+                source, index: index, descriptorData: descriptorData, fontSize: font.pointSize,
+                tabInterval: Self.tabInterval, measurementLimit: limit
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.sourceWidthPreparation = nil
+            let width = self.enclosingScrollView?.contentView.bounds.width ?? viewportWidth
+            guard self.sourceLineRevision == revision, self.gutterNumberFont.isEqual(font), width <= limit else {
+                self.configureSourceWrapping(false, viewportWidth: width)
+                return
+            }
+            if let widths { _ = self.installPreparedLineWidths(widths, font: font) }
+            self.configureWrapping(false, viewportWidth: width)
+        }
+        sourceWidthPreparation = (font, limit, task)
+    }
 
     func installPreparedLineWidths(_ prepared: NativeMeasuredLineWidths.Prepared,
                                   font: NSFont) -> Bool {
@@ -1357,17 +1409,23 @@ class NativeCodeTextView: NSTextView {
         // A wider viewport needs a new measurement if it exceeds the previous witness.
         let measurementLimit = source?.projectsLongParagraphs == true
             ? max(viewportWidth, CGFloat(LongLineDisplayWidth.expanded.rawValue)) : .greatestFiniteMagnitude
-        if let widths = measuredLineWidths, widths.font.isEqual(currentFont),
-           widths.count == index.lineCount, widths.measurementLimit >= measurementLimit,
-           !(source?.usesOnlyVerifiedTruncation == true
-             && measurementLimit < .greatestFiniteMagnitude
-             && widths.measurementLimit == .greatestFiniteMagnitude) {
+        if let widths = cachedLineWidths(index: index, font: currentFont, limit: measurementLimit) {
             return widths
         }
         let widths = NativeMeasuredLineWidths(
             index: index, text: string as NSString, font: currentFont, measurementLimit: measurementLimit
         )
         measuredLineWidths = widths
+        return widths
+    }
+
+    private func cachedLineWidths(index: NativeTextLineIndex, font: NSFont,
+                                  limit: CGFloat) -> NativeMeasuredLineWidths? {
+        guard let widths = measuredLineWidths, widths.font.isEqual(font),
+              widths.count == index.lineCount, widths.measurementLimit >= limit,
+              !((textContentStorage as? SourceContentStorage)?.usesOnlyVerifiedTruncation == true
+                && limit < .greatestFiniteMagnitude
+                && widths.measurementLimit == .greatestFiniteMagnitude) else { return nil }
         return widths
     }
 

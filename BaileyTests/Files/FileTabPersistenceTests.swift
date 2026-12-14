@@ -153,6 +153,159 @@ nonisolated func publishIndependentFile(_ source: URL, to path: String, replacin
 final class FileTabPersistenceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testDocumentWrappingDoesNotAffectCodeAndKeepsMountedSource() async throws {
+        let settings = AppSettings.shared
+        let previousWrap = settings.editorWrapMode
+        defer { settings.editorWrapMode = previousWrap }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = String(repeating: "word 中文 👋 ", count: 80) + "\r\n"
+        for (name, expectedWrap) in [("README.md", true), ("source.swift", false)] {
+            settings.editorWrapMode = .documents
+            let path = root.appendingPathComponent(name)
+            try Data(source.utf8).write(to: path)
+            let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            XCTAssertEqual(file.preparedLineWidths == nil, expectedWrap, name)
+            if file.canPreviewFile { XCTAssertTrue(file.setFilePreview(false)) }
+            file.autoSaveSuspendedForClose = true
+            let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 500, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close(); file.retireContent() }
+            try await waitForFileTabState {
+                host.layoutSubtreeIfNeeded()
+                return file.textView != nil
+            }
+            let editor = try XCTUnwrap(file.textView)
+            XCTAssertEqual(editor.wrapsAtViewport, expectedWrap, name)
+            let selection = NSRange(location: 5, length: 7)
+            editor.setSelectedRange(selection)
+            for (mode, wraps) in [(EditorWrapMode.all, true), (.off, false), (.documents, expectedWrap)] {
+                settings.editorWrapMode = mode
+                try await waitForFileTabState {
+                    host.layoutSubtreeIfNeeded()
+                    return editor.wrapsAtViewport == wraps
+                }
+                XCTAssertTrue(file.textView === editor)
+                XCTAssertEqual(editor.selectedRange(), selection)
+                XCTAssertEqual(editor.string, source)
+            }
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        }
+    }
+
+    func testDocumentWrapFollowsRenamesAndDirtyNativeEditorsInIndependentWindows() async throws {
+        let settings = AppSettings.shared
+        let previous = settings.editorWrapMode
+        settings.editorWrapMode = .documents
+        defer { settings.editorWrapMode = previous }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = String(repeating: "word 中文 👩🏽‍💻 é مرحبا\t ", count: 200) + "\r\nlast\n"
+        let bytes = Data(source.utf8)
+        let localPath = root.appendingPathComponent("说明.TXT")
+        let renamed = root.appendingPathComponent("source.swift")
+        let remotePath = "/workspace/remote source.swift"
+        let remoteRenamed = "/workspace/说明.txt"
+        try bytes.write(to: localPath)
+        let backend = EditorWorkspaceFixture(path: remotePath, contents: bytes)
+        let files = [
+            FileTab(path: localPath.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil),
+            FileTab(path: remotePath, backend: backend, workspaceIdentity: nil)
+        ]
+        defer { files.forEach { $0.retireContent() } }
+        var hosts = [NSHostingView<FileViewerView>]()
+        var windows = [NSWindow]()
+        defer { for window in windows { window.contentView = nil; window.close() } }
+        for (index, file) in files.enumerated() {
+            try await file.waitForText()
+            file.autoSaveSuspendedForClose = true
+            let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 520 + CGFloat(index) * 160, height: 300),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            hosts.append(host)
+            windows.append(window)
+            try await waitForFileTabState {
+                host.layoutSubtreeIfNeeded()
+                return file.textView != nil
+            }
+        }
+        let editors = try files.map { try XCTUnwrap($0.textView) }
+        let selection = NSRange(location: 7, length: 0)
+        func verify(_ expected: [Bool]) async throws {
+            try await waitForFileTabState {
+                hosts.forEach { $0.layoutSubtreeIfNeeded() }
+                return editors.enumerated().allSatisfy { index, editor in
+                    guard editor.wrapsAtViewport == expected[index],
+                          let viewport = editor.enclosingScrollView?.contentView.bounds.width,
+                          let width = editor.textContainer?.size.width else { return false }
+                    return expected[index] ? abs(width - viewport) <= 1 : width > viewport
+                }
+            }
+            for (index, editor) in editors.enumerated() {
+                XCTAssertTrue(files[index].textView === editor)
+                XCTAssertEqual(editor.wrapsAtViewport, expected[index])
+                XCTAssertEqual(editor.string, "X" + source)
+                XCTAssertTrue(files[index].isDirty)
+                XCTAssertEqual(editor.selectedRange(), selection)
+                let viewport = try XCTUnwrap(editor.enclosingScrollView).contentView.bounds.width
+                let width = try XCTUnwrap(editor.textContainer).size.width
+                if expected[index] {
+                    XCTAssertEqual(width, viewport, accuracy: 1)
+                } else {
+                    XCTAssertGreaterThan(width, viewport)
+                }
+            }
+        }
+        XCTAssertEqual(editors.map(\.wrapsAtViewport), [true, false])
+        for editor in editors {
+            editor.insertText("X", replacementRange: NSRange(location: 0, length: 0))
+            editor.setSelectedRange(selection)
+        }
+        try await verify([true, false])
+        try FileManager.default.moveItem(at: localPath, to: renamed)
+        files[0].updatePath(renamed.path)
+        try await backend.rename(from: remotePath, to: remoteRenamed)
+        files[1].updatePath(remoteRenamed)
+        try await verify([false, true])
+        for (mode, expected) in [(EditorWrapMode.all, [true, true]), (.off, [false, false]), (.documents, [false, true])] {
+            settings.editorWrapMode = mode
+            for width in [320.0, 980.0] {
+                for window in windows { window.setContentSize(NSSize(width: width, height: 300)) }
+                try await verify(expected)
+            }
+        }
+        await files[0].save()
+        let saving = Task { await files[1].save() }
+        try await waitForFileTabState { await backend.writingPath == remoteRenamed }
+        await backend.finishWrite()
+        await saving.value
+        let expected = Data(("X" + source).utf8)
+        XCTAssertEqual(try Data(contentsOf: renamed), expected)
+        let remote = await backend.data(at: remoteRenamed)
+        XCTAssertEqual(remote, expected)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: localPath.path))
+        let obsolete = await backend.data(at: remotePath)
+        XCTAssertNil(obsolete)
+        XCTAssertTrue(files.allSatisfy { !$0.isDirty })
+        for (index, file) in files.enumerated() {
+            file.retireContent()
+            XCTAssertEqual(file.nativeTextStorage.length, 0)
+            XCTAssertNil(file.editorCoordinator)
+            XCTAssertEqual(editors[index].string, "")
+        }
+    }
+
     func testConcurrentSourceQueryPreparesWhileReadsAreBlockedAndInputIsConsumedOnce() async throws {
         let fixtures = [
             ("/workspace/top.rs", "fn first() { let n = \"中文👋\"; }\rfn next() {}\r\n"),
@@ -5211,9 +5364,9 @@ final class NativeFileTabTests: XCTestCase {
     func testThirtyTwoMiBFileTabActuallyEditsAndPublishesExactLocalBytes() async throws {
         let limit = 32 << 20
         let settings = AppSettings.shared
-        let previousWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = previousWrap }
+        let previousWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = previousWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-filetab-32m-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5772,9 +5925,9 @@ final class NativeFileTabTests: XCTestCase {
 
     func testCanceledWidthPreparationCannotPublishObsoleteFileAfterRename() async throws {
         let settings = AppSettings.shared
-        let oldWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = oldWrap }
+        let oldWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = oldWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-width-rename-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5803,9 +5956,9 @@ final class NativeFileTabTests: XCTestCase {
 
     func testPreparedNativeWidthsInvalidateOnUnshownEditsAndFontMismatch() async throws {
         let settings = AppSettings.shared
-        let oldWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = oldWrap }
+        let oldWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = oldWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-prepared-width-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5860,9 +6013,9 @@ final class NativeFileTabTests: XCTestCase {
 
     func testFileTabColdUniqueUnicodeMountDoesNotBlockMainActorWithFullWidthShaping() async throws {
         let settings = AppSettings.shared
-        let oldWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = oldWrap }
+        let oldWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = oldWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-width-load-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5924,6 +6077,157 @@ final class NativeFileTabTests: XCTestCase {
                        accuracy: 1, "The background font must match exact on-screen glyph widths")
         XCTAssertLessThan(elapsedMs, 3_000,
                           "Full-document font shaping must not block the actual file view")
+    }
+
+    func testLargeDocumentUnwrapKeepsTheMainActorResponsiveAndMeasuresActualWidth() async throws {
+        let settings = AppSettings.shared
+        let previous = settings.editorWrapMode
+        settings.editorWrapMode = .documents
+        defer { settings.editorWrapMode = previous }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("long-document.txt")
+        let tail = String(repeating: "中文👋\t", count: 80)
+        let source = (0..<100_000).map { row -> String in
+            let first = String(UnicodeScalar(0x4E00 + row % 20_000)!)
+            let second = String(UnicodeScalar(0x4E00 + row / 20_000)!)
+            return "语言\(second)\(first)👋\t// 中文\r\n"
+        }.joined() + tail
+        try source.write(to: path, atomically: true, encoding: .utf8)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 520, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = host
+        window.orderFront(nil)
+        try await waitForFileTabState {
+            host.layoutSubtreeIfNeeded()
+            return file.textView?.wrapsAtViewport == true
+        }
+        let editor = try XCTUnwrap(file.textView)
+        let font = TerminalFont.editor()
+        let style = NSParagraphStyle.default.mutableCopy() as! NSMutableParagraphStyle
+        style.defaultTabInterval = NativeCodeTextView.tabInterval
+        let expectedWidth = ceil((tail as NSString).size(withAttributes: [.font: font, .paragraphStyle: style]).width
+            + (editor.textContainer?.lineFragmentPadding ?? 5) * 2)
+        let heartbeat = Task { @MainActor in
+            var last = CFAbsoluteTimeGetCurrent()
+            var longest = 0.0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+                let now = CFAbsoluteTimeGetCurrent()
+                longest = max(longest, (now - last) * 1_000)
+                last = now
+            }
+            return longest
+        }
+        defer { heartbeat.cancel() }
+        await Task.yield()
+        let start = CFAbsoluteTimeGetCurrent()
+        settings.editorWrapMode = .off
+        try await waitForFileTabState {
+            host.layoutSubtreeIfNeeded()
+            return !editor.wrapsAtViewport && abs(editor.frame.width - expectedWidth) <= 1
+        }
+        let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+        heartbeat.cancel()
+        let gap = await heartbeat.value
+        print("WRAP_TOGGLE rows=100000 elapsed_ms=\(elapsed) main_tick_max_ms=\(gap)")
+        XCTAssertLessThan(gap, 500, "Changing a display preference must not synchronously shape the whole document")
+        XCTAssertFalse(editor.wrapsAtViewport)
+        XCTAssertEqual(editor.frame.width, expectedWidth, accuracy: 1)
+        XCTAssertTrue(file.textView === editor)
+        XCTAssertEqual(editor.string, source)
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+    }
+
+    func testUnwrapPreparationFollowsTheLatestEditFontAndModeAndStopsOnRetirement() async throws {
+        let settings = AppSettings.shared
+        let previous = (settings.editorWrapMode, settings.editorFontSize)
+        settings.editorWrapMode = .documents
+        settings.editorFontSize = 13
+        defer {
+            settings.editorWrapMode = previous.0
+            settings.editorFontSize = previous.1
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("document.txt")
+        let prefix = (0..<100_000).map { row in
+            "row \(row) 中文\(String(UnicodeScalar(0x4E00 + row % 20_000)!)) 👋\t\r\n"
+        }.joined()
+        let oldTail = String(repeating: "i", count: 400)
+        let newTail = String(repeating: "港", count: 400)
+        let original = prefix + oldTail
+        let edited = prefix + newTail
+        try original.write(to: path, atomically: true, encoding: .utf8)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        file.autoSaveSuspendedForClose = true
+        let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 520, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = host
+        window.orderFront(nil)
+        try await waitForFileTabState {
+            host.layoutSubtreeIfNeeded()
+            return file.textView?.wrapsAtViewport == true
+        }
+        let editor = try XCTUnwrap(file.textView)
+        func waitForPreparation() async throws {
+            try await waitForFileTabState {
+                host.layoutSubtreeIfNeeded()
+                return editor.isPreparingSourceWidths
+            }
+            XCTAssertTrue(editor.isPreparingSourceWidths)
+        }
+        settings.editorWrapMode = .off
+        try await waitForPreparation()
+        XCTAssertTrue(editor.replaceDocumentText(in: NSRange(location: prefix.utf16.count, length: oldTail.utf16.count),
+                                                 with: newTail))
+        XCTAssertEqual(editor.string.utf16.count, original.utf16.count)
+        settings.editorFontSize = 18
+        settings.editorWrapMode = .all
+        try await waitForFileTabState {
+            host.layoutSubtreeIfNeeded()
+            return editor.wrapsAtViewport && !editor.isPreparingSourceWidths && editor.font == TerminalFont.editor()
+        }
+        settings.editorWrapMode = .off
+        try await waitForPreparation()
+        let expectedWidth = ceil((newTail as NSString).size(withAttributes: [.font: TerminalFont.editor()]).width
+            + (editor.textContainer?.lineFragmentPadding ?? 5) * 2)
+        try await waitForFileTabState {
+            host.layoutSubtreeIfNeeded()
+            return !editor.wrapsAtViewport && !editor.isPreparingSourceWidths
+        }
+        XCTAssertEqual(editor.frame.width, expectedWidth, accuracy: 1)
+        XCTAssertEqual(editor.string, edited)
+        XCTAssertTrue(file.textView === editor)
+        XCTAssertTrue(file.isDirty)
+        await file.save()
+        XCTAssertEqual(try Data(contentsOf: path), Data(edited.utf8))
+        settings.editorWrapMode = .all
+        try await waitForFileTabState {
+            host.layoutSubtreeIfNeeded()
+            return editor.wrapsAtViewport
+        }
+        settings.editorFontSize = 20
+        settings.editorWrapMode = .off
+        try await waitForPreparation()
+        file.retireContent()
+        XCTAssertFalse(editor.isPreparingSourceWidths)
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(try Data(contentsOf: path), Data(edited.utf8))
     }
 
     func testNativeEditorResignFirstResponderWritesRealFile() async throws {

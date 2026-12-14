@@ -95,6 +95,41 @@ nonisolated enum GitViewMode: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+/// Shared viewport wrapping policy for source text and Git comparisons.
+nonisolated enum EditorWrapMode: String, CaseIterable, Identifiable, Sendable {
+    case documents
+    case all
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .documents: String(localized: "Documents Only", table: "Settings")
+        case .all: String(localized: "All Text Files", table: "Settings")
+        case .off: String(localized: "Off", table: "Settings")
+        }
+    }
+
+    func wraps(path: String) -> Bool {
+        switch self {
+        case .all: return true
+        case .off: return false
+        case .documents:
+            let name = (path as NSString).lastPathComponent.lowercased()
+            switch (name as NSString).pathExtension {
+            case "md", "markdown", "mdown", "mkd", "mdx", "txt", "text", "rst", "adoc", "asciidoc":
+                return true
+            case "":
+                return ["readme", "license", "licence", "copying", "changelog", "authors",
+                        "contributing", "notice", "news", "install", "thanks"].contains(name)
+            default:
+                return false
+            }
+        }
+    }
+}
+
 /// The five user-adjustable text sizes. Each role is a single persisted preference.
 enum FontSizeRole: CaseIterable {
     case panel, terminal, editor, table, reader
@@ -303,9 +338,8 @@ final class AppSettings {
         didSet { save() }
     }
 
-    /// Soft-wrap file editor lines to the viewport width. Off by default so
-    /// long lines scroll horizontally.
-    var wrapLines: Bool {
+    /// Viewport wrapping defaults to prose documents; source and Diff share this policy.
+    var editorWrapMode: EditorWrapMode {
         didSet { save() }
     }
 
@@ -432,7 +466,7 @@ final class AppSettings {
         ) ?? .block
         cursorBlinking = toml["terminal.cursor-blinking"]?.bool ?? true
         macosOptionAsAlt = toml["terminal.macos-option-as-alt"]?.bool ?? false
-        wrapLines = toml["editor.wrap-lines"]?.bool ?? false
+        editorWrapMode = EditorWrapMode(rawValue: toml["editor.wrap-mode"]?.string ?? "") ?? .documents
         longLineDisplayWidth = LongLineDisplayWidth(
             rawValue: toml["editor.long-line-width"]?.double.flatMap { number in
                 guard number.isFinite, number >= Double(Int.min), number < Double(Int.max) else {
@@ -597,7 +631,8 @@ final class AppSettings {
                 "Save scrollback to disk and restore it on launch.")
 
         section("Editor")
-        setting("editor.wrap-lines", String(wrapLines), "false", "Soft-wrap long source and Diff lines.")
+        setting("editor.wrap-mode", TOML.quote(editorWrapMode.rawValue), TOML.quote(EditorWrapMode.documents.rawValue),
+                "Viewport wrapping for source and Diff: documents, all, off.")
         setting("editor.long-line-width", String(longLineDisplayWidth.rawValue),
                 String(LongLineDisplayWidth.standard.rawValue),
                 "Unwrapped width in pt: 8192, 12288, 24576, or -1 (show all).")

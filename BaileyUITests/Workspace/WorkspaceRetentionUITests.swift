@@ -94,11 +94,11 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(editorPage.waitForExistence(timeout: 10))
         editorPage.click()
         XCTAssertTrue(window.staticTexts["Long line display width"].waitForExistence(timeout: 10))
-        let picker = window.popUpButtons.firstMatch
+        let picker = window.popUpButtons["bailey.settings.longLineDisplayWidth"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertTrue((picker.value as? String)?.contains("12,288") == true)
         picker.click()
-        let showAll = app.menuItems["Show all (wrap extra-long lines)"]
+        let showAll = picker.menuItems["Show all (wrap extra-long lines)"]
         XCTAssertTrue(showAll.waitForExistence(timeout: 10))
         showAll.click()
         XCTAssertTrue((picker.value as? String)?.contains("Show all") == true)
@@ -117,7 +117,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let asset = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Bailey/Resources/AppIcon.icon/Assets/Bailey.svg")
+            .appendingPathComponent("BaileyTests/Fixtures/SVG/long-path-regression.svg")
         let source = try String(contentsOf: asset, encoding: .utf8)
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("workspace/long-paths.svg", text: source)
