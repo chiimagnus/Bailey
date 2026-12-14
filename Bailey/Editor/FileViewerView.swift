@@ -2249,7 +2249,7 @@ final class FileTab: nonisolated Identifiable {
                     }
                     self.sourceInputPreparation?.source.coordinates = .pending(task)
                 }
-                if let index = geometry?.index, !Task.isCancelled, !AppSettings.shared.wrapLines {
+                if let index = geometry?.index, !Task.isCancelled, !AppSettings.shared.editorWrapMode.wraps(path: expectedPath) {
                     let font = TerminalFont.editor()
                     if let descriptorData = try? NSKeyedArchiver.archivedData(
                         withRootObject: font.fontDescriptor, requiringSecureCoding: true
@@ -2672,7 +2672,7 @@ struct FileViewerView: View {
                             file: file,
                             font: TerminalFont.editor(),
                             palette: .theme(dark: colorScheme == .dark),
-                            wrapLines: settings.wrapLines,
+                            wrapLines: settings.editorWrapMode.wraps(path: file.path),
                             longLineDisplayWidth: settings.longLineDisplayWidth,
                             isFocused: isFocused,
                             canFocus: canFocus,

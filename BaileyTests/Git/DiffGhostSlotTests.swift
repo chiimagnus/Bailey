@@ -244,6 +244,10 @@ final class DiffGhostSlotTests: XCTestCase {
     }
 
     func testFiveSourceFormatsKeepNativeFoldsAndGitRowsAlignedInBothLayouts() async throws {
+        let settings = AppSettings.shared
+        let previous = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = previous }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -270,14 +274,15 @@ final class DiffGhostSlotTests: XCTestCase {
         try git(["add", "."], at: root)
         try git(["-c", "user.name=Bailey Test", "-c", "user.email=test@example.test",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "Baseline"], at: root)
-        for format in formats {
+        for (format, mode) in formats.map({ ($0, EditorWrapMode.off) }) + [("md", .documents)] {
+            settings.editorWrapMode = mode
             for layout in [DiffLayoutStyle.unified, .split] {
                 do {
                     try await verifyFoldedFile(root: root, path: "fixture.\(format)", layout: layout,
                                                original: source(for: format, changed: false),
                                                changed: source(for: format, changed: true))
                 } catch {
-                    XCTFail("\(format) \(layout): \(error)")
+                    XCTFail("\(format) \(layout) \(mode): \(error)")
                 }
             }
         }
@@ -285,7 +290,7 @@ final class DiffGhostSlotTests: XCTestCase {
 
     private func verifyFoldedFile(root: URL, path: String, layout: DiffLayoutStyle,
                                   original: String, changed: String) async throws {
-        let label = "\(path) \(layout)"
+        let label = "\(path) \(layout) \(AppSettings.shared.editorWrapMode)"
         let file = root.appendingPathComponent(path)
         try Data(changed.utf8).write(to: file, options: .atomic)
         let domain = "bailey-folded-format-\(UUID().uuidString)"
@@ -398,8 +403,14 @@ final class DiffGhostSlotTests: XCTestCase {
             if style == .unified {
                 let ghost = try XCTUnwrap(right.decorations.positionedGhosts.first { $0.block.anchorLine == last }, label)
                 XCTAssertEqual(ghost.block.firstOldLine, oldLine, label)
-                XCTAssertEqual(CGFloat(ghost.visibleStartRow + ghost.block.lines.count) * rowHeight,
-                               current.frame.minY, accuracy: 0.5, label)
+                let ghostTop = try XCTUnwrap(editor.ghostStartY?(ghost), label)
+                let start = ghost.visibleStartRow
+                let ghostHeight = CGFloat(editor.virtualRowExpansion.count(in: start..<(start + ghost.block.lines.count))) * rowHeight
+                XCTAssertEqual(ghostTop + ghostHeight, current.frame.minY, accuracy: 0.5, label)
+                if !editor.wrapsAtViewport {
+                    XCTAssertEqual(CGFloat(start + ghost.block.lines.count) * rowHeight,
+                                   current.frame.minY, accuracy: 0.5, label)
+                }
                 try assertPaint(rightImage, of: right, y: y - rowHeight,
                                 height: rowHeight, tint: scheme.removedRow)
             } else {
@@ -424,6 +435,7 @@ final class DiffGhostSlotTests: XCTestCase {
             && (next == .unified || diff.editableBaseline != nil) }
         surface.render()
         surface.layoutSubtreeIfNeeded()
+        if editor.wrapsAtViewport { scroll(to: editor.frame.height) }
         try verifyVisibleChange(style: next)
         XCTAssertTrue(editor.textStorage === storage, label)
         XCTAssertEqual(editor.editingFolds.reduce(0) { $0 + $1.range.count - 1 }, remaining, label)

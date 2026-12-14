@@ -153,6 +153,53 @@ nonisolated func publishIndependentFile(_ source: URL, to path: String, replacin
 final class FileTabPersistenceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testDocumentWrappingDoesNotAffectCodeAndKeepsMountedSource() async throws {
+        let settings = AppSettings.shared
+        let previousWrap = settings.editorWrapMode
+        defer { settings.editorWrapMode = previousWrap }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = String(repeating: "word 中文 👋 ", count: 80) + "\r\n"
+        for (name, expectedWrap) in [("README.md", true), ("source.swift", false)] {
+            settings.editorWrapMode = .documents
+            let path = root.appendingPathComponent(name)
+            try Data(source.utf8).write(to: path)
+            let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            XCTAssertEqual(file.preparedLineWidths == nil, expectedWrap, name)
+            if file.canPreviewFile { XCTAssertTrue(file.setFilePreview(false)) }
+            file.autoSaveSuspendedForClose = true
+            let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 500, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close(); file.retireContent() }
+            try await waitForFileTabState {
+                host.layoutSubtreeIfNeeded()
+                return file.textView != nil
+            }
+            let editor = try XCTUnwrap(file.textView)
+            XCTAssertEqual(editor.wrapsAtViewport, expectedWrap, name)
+            let selection = NSRange(location: 5, length: 7)
+            editor.setSelectedRange(selection)
+            for (mode, wraps) in [(EditorWrapMode.all, true), (.off, false), (.documents, expectedWrap)] {
+                settings.editorWrapMode = mode
+                try await waitForFileTabState {
+                    host.layoutSubtreeIfNeeded()
+                    return editor.wrapsAtViewport == wraps
+                }
+                XCTAssertTrue(file.textView === editor)
+                XCTAssertEqual(editor.selectedRange(), selection)
+                XCTAssertEqual(editor.string, source)
+            }
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        }
+    }
+
     func testConcurrentSourceQueryPreparesWhileReadsAreBlockedAndInputIsConsumedOnce() async throws {
         let fixtures = [
             ("/workspace/top.rs", "fn first() { let n = \"中文👋\"; }\rfn next() {}\r\n"),
@@ -5211,9 +5258,9 @@ final class NativeFileTabTests: XCTestCase {
     func testThirtyTwoMiBFileTabActuallyEditsAndPublishesExactLocalBytes() async throws {
         let limit = 32 << 20
         let settings = AppSettings.shared
-        let previousWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = previousWrap }
+        let previousWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = previousWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-filetab-32m-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5772,9 +5819,9 @@ final class NativeFileTabTests: XCTestCase {
 
     func testCanceledWidthPreparationCannotPublishObsoleteFileAfterRename() async throws {
         let settings = AppSettings.shared
-        let oldWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = oldWrap }
+        let oldWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = oldWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-width-rename-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5803,9 +5850,9 @@ final class NativeFileTabTests: XCTestCase {
 
     func testPreparedNativeWidthsInvalidateOnUnshownEditsAndFontMismatch() async throws {
         let settings = AppSettings.shared
-        let oldWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = oldWrap }
+        let oldWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = oldWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-prepared-width-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -5860,9 +5907,9 @@ final class NativeFileTabTests: XCTestCase {
 
     func testFileTabColdUniqueUnicodeMountDoesNotBlockMainActorWithFullWidthShaping() async throws {
         let settings = AppSettings.shared
-        let oldWrap = settings.wrapLines
-        settings.wrapLines = false
-        defer { settings.wrapLines = oldWrap }
+        let oldWrap = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = oldWrap }
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-width-load-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

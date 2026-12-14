@@ -516,7 +516,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         let style = DiffTypography.paragraphStyle(for: font)
         let settings = AppSettings.shared
         let longLineDisplayWidth = settings.longLineDisplayWidth
-        let wrapLines = settings.wrapLines
+        let wrapLines = settings.editorWrapMode.wraps(path: diff.path)
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let palette = EditorPalette.theme(dark: dark)
         let editing = showsEditor

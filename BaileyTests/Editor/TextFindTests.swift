@@ -526,12 +526,12 @@ final class TextFindTests: XCTestCase {
 
     func testDenseLongLineFindPaintsWithoutReflowOrExhaustingTheViewport() async throws {
         let settings = AppSettings.shared
-        let previousWrap = settings.wrapLines
+        let previousWrap = settings.editorWrapMode
         let previousWidth = settings.longLineDisplayWidth
-        settings.wrapLines = false
+        settings.editorWrapMode = .off
         settings.longLineDisplayWidth = .standard
         defer {
-            settings.wrapLines = previousWrap
+            settings.editorWrapMode = previousWrap
             settings.longLineDisplayWidth = previousWidth
         }
         let source = String(repeating: "a ", count: 40_001) + "\n"
@@ -562,12 +562,12 @@ final class TextFindTests: XCTestCase {
 
     func testLongBidirectionalLineHighlightsAfterHorizontalScroll() async throws {
         let settings = AppSettings.shared
-        let previousWrap = settings.wrapLines
+        let previousWrap = settings.editorWrapMode
         let previousWidth = settings.longLineDisplayWidth
-        settings.wrapLines = false
+        settings.editorWrapMode = .off
         settings.longLineDisplayWidth = .standard
         defer {
-            settings.wrapLines = previousWrap
+            settings.editorWrapMode = previousWrap
             settings.longLineDisplayWidth = previousWidth
         }
         let unit = "a אבג 漢字 "

@@ -172,7 +172,7 @@ final class MarkdownScrollPrecisionUITests: XCTestCase {
         let guide = "first\n🧪second\nlast\n"
         let index = try fixture.file("workspace/ReaderNavigation.md", text: source)
         let destination = try fixture.file("workspace/Guide.txt", text: guide)
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: "editor.wrap-lines = true\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "editor.wrap-mode = \"all\"\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
             project: index.deletingLastPathComponent(), clipboardIsReadOnly: true)
         let window = app.windows.firstMatch

@@ -1179,6 +1179,62 @@ final class NativeDiffTabTests: XCTestCase {
                    distinctColors(at: bitmap.pixelsHigh - 1 - centerY))
     }
 
+    func testDocumentWrapModeUpdatesMountedUnifiedAndSplitDiffsByPath() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = AppSettings.shared
+        let previous = settings.editorWrapMode
+        defer { settings.editorWrapMode = previous }
+        let documents = [("README.md", true), ("notes.txt", true), ("source.swift", false)]
+        let old = String(repeating: "baseline 中文 word ", count: 80) + "\n"
+        let new = String(repeating: "updated 中文 word ", count: 80) + "\n"
+        for (name, _) in documents { try Data(old.utf8).write(to: root.appendingPathComponent(name)) }
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+        XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "base"], in: root.path).status, 0)
+        for (name, _) in documents { try Data(new.utf8).write(to: root.appendingPathComponent(name)) }
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+
+        for (name, isDocument) in documents {
+            for style in [DiffLayoutStyle.unified, .split] {
+                settings.editorWrapMode = .documents
+                let preferences = try isolatedPreferences()
+                preferences.diffStyle = style
+                let diff = DiffTab(repoRoot: root.path, path: name, source: .staged,
+                                   untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                                   workspaceIdentity: nil, preferences: preferences)
+                let host = NSHostingView(rootView: DiffViewerView(diff: diff))
+                let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 700, height: 340),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                window.orderFront(nil)
+                defer { window.contentView = nil; window.close(); diff.retireContent() }
+                func visiblePanes() -> [DiffCodePaneView] {
+                    diff.nativeSurface?.subviews.compactMap { $0 as? DiffCodePaneView }
+                        .filter { !$0.isHidden } ?? []
+                }
+                try await wait {
+                    host.layoutSubtreeIfNeeded()
+                    return visiblePanes().count == (style == .split ? 2 : 1)
+                }
+                let panes = visiblePanes()
+                let originals = panes.map { $0.textView.string }
+                XCTAssertTrue(panes.allSatisfy { $0.textView.wrapsAtViewport == isDocument }, name)
+                for (mode, wraps) in [(EditorWrapMode.all, true), (.off, false), (.documents, isDocument)] {
+                    settings.editorWrapMode = mode
+                    try await wait {
+                        host.layoutSubtreeIfNeeded()
+                        return panes.allSatisfy { $0.textView.wrapsAtViewport == wraps }
+                    }
+                    XCTAssertEqual(visiblePanes().map(ObjectIdentifier.init), panes.map(ObjectIdentifier.init))
+                    XCTAssertEqual(panes.map { $0.textView.string }, originals)
+                }
+                XCTAssertFalse(diff.isDirty)
+                XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(name)), Data(new.utf8))
+            }
+        }
+    }
+
     func testSingleColumnDiffFollowsViewportWrappingAcrossReloadAndResize() async throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1194,16 +1250,16 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
 
         let settings = AppSettings.shared
-        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        let originalWrap = settings.editorWrapMode, originalWidth = settings.longLineDisplayWidth
         defer {
-            settings.wrapLines = originalWrap
+            settings.editorWrapMode = originalWrap
             settings.longLineDisplayWidth = originalWidth
         }
         settings.longLineDisplayWidth = .compact
         let preferences = try isolatedPreferences()
         preferences.diffStyle = .unified
         for source: DiffTab.Source in [.worktree, .staged, .revision(hash: hash)] {
-            settings.wrapLines = false
+            settings.editorWrapMode = .off
             let diff = DiffTab(repoRoot: root.path, path: "long.txt", source: source,
                                untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
                                workspaceIdentity: nil, preferences: preferences)
@@ -1221,7 +1277,7 @@ final class NativeDiffTabTests: XCTestCase {
             let editor = pane.textView
             let original = editor.string
             XCTAssertFalse(editor.wrapsAtViewport)
-            settings.wrapLines = true
+            settings.editorWrapMode = .documents
             surface.render()
             surface.layoutSubtreeIfNeeded()
             XCTAssertTrue(editor.wrapsAtViewport, "\(source)")
@@ -1235,7 +1291,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertLessThan(try XCTUnwrap(editor.textContainer).size.width, firstWidth)
             XCTAssertGreaterThan(try XCTUnwrap(editor.overrideContentHeight), firstHeight)
             XCTAssertEqual(editor.string, original)
-            settings.wrapLines = false
+            settings.editorWrapMode = .off
             surface.render()
             surface.layoutSubtreeIfNeeded()
             XCTAssertFalse(editor.wrapsAtViewport)
@@ -1246,9 +1302,9 @@ final class NativeDiffTabTests: XCTestCase {
 
     func testSplitDiffAlignsVariableHeightRowsAcrossSourcesAndWidthModes() async throws {
         let settings = AppSettings.shared
-        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        let originalWrap = settings.editorWrapMode, originalWidth = settings.longLineDisplayWidth
         defer {
-            settings.wrapLines = originalWrap
+            settings.editorWrapMode = originalWrap
             settings.longLineDisplayWidth = originalWidth
         }
         let preferences = try isolatedPreferences()
@@ -1268,7 +1324,7 @@ final class NativeDiffTabTests: XCTestCase {
             if source == .staged {
                 XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
             }
-            settings.wrapLines = true
+            settings.editorWrapMode = .documents
             settings.longLineDisplayWidth = .compact
             let diff = DiffTab(repoRoot: root.path, path: "long.txt", source: source,
                                untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
@@ -1310,7 +1366,7 @@ final class NativeDiffTabTests: XCTestCase {
                 }
                 XCTAssertEqual(left.textView.frame.height, right.textView.frame.height, accuracy: 1)
             }
-            settings.wrapLines = false
+            settings.editorWrapMode = .off
             settings.longLineDisplayWidth = .showAll
             surface.render()
             surface.layoutSubtreeIfNeeded()
@@ -1327,10 +1383,10 @@ final class NativeDiffTabTests: XCTestCase {
 
     func testSplitGeometryMatrixAcrossHistoricalLiveSourcesHardBreaksAndSettings() async throws {
         let settings = AppSettings.shared
-        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        let originalWrap = settings.editorWrapMode, originalWidth = settings.longLineDisplayWidth
         let originalFontSize = settings.editorFontSize
         defer {
-            settings.wrapLines = originalWrap
+            settings.editorWrapMode = originalWrap
             settings.longLineDisplayWidth = originalWidth
             settings.editorFontSize = originalFontSize
         }
@@ -1370,7 +1426,7 @@ final class NativeDiffTabTests: XCTestCase {
                     source = .commit(hash: try git(["rev-parse", "HEAD"]), parent: base, status: "M")
                 }
                 preferences.diffStyle = .split
-                settings.wrapLines = true
+                settings.editorWrapMode = .all
                 let diff = DiffTab(repoRoot: root.path, path: "matrix.txt", source: source,
                                    untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
                                    workspaceIdentity: nil, preferences: preferences)
@@ -1397,7 +1453,7 @@ final class NativeDiffTabTests: XCTestCase {
                 for (wrap, width) in [(true, LongLineDisplayWidth.compact), (false, .compact),
                                       (true, .standard), (false, .standard), (true, .expanded),
                                       (false, .expanded), (true, .showAll), (false, .showAll)] {
-                    settings.wrapLines = wrap
+                    settings.editorWrapMode = wrap ? .all : .off
                     settings.longLineDisplayWidth = width
                     for (size, appearance, windowWidth) in [
                         (12.0, NSAppearance.Name.aqua, 520.0), (18.0, .darkAqua, 880.0)

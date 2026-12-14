@@ -469,6 +469,10 @@ final class NativeEditorLayoutTests: XCTestCase {
     }
 
     func testLongMixedGlyphWidthsAreExactUntilTheLargestDrawableWidthAndTailStillWorks() async throws {
+        let settings = AppSettings.shared
+        let previous = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = previous }
         // A single non-ASCII glyph at the end must not make CoreText shape
         // an invisible 8 MiB paragraph just to decide it exceeds 24,576 pt.
         let bytes = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] == nil
@@ -649,7 +653,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Bailey/Resources/AppIcon.icon/Assets/Bailey.svg")
+            .appendingPathComponent("BaileyTests/Fixtures/SVG/long-path-regression.svg")
     }
 
     private func assertSVGPathsPaint(in view: NSView, editor: NativeCodeTextView,

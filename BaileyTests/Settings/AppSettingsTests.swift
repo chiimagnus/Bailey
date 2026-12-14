@@ -35,6 +35,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# files.exclude = ["))
         XCTAssertTrue(source.contains("#     \"**/.git\","))
         XCTAssertTrue(source.contains("# terminal.cursor-shape = \"block\""))
+        XCTAssertTrue(source.contains("# editor.wrap-mode = \"documents\""))
         for command in ShortcutCommand.allCases where command.isSettingsEntry {
             XCTAssertTrue(source.contains("# shortcuts.\(command.configurationKey) = "),
                           "The reference must document every configurable shortcut")
@@ -381,6 +382,34 @@ final class AppSettingsTests: XCTestCase {
         }
     }
 
+    func testEditorWrapModesPersistAndClassifyDocumentsWithoutInspectingContents() throws {
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertEqual(settings.editorWrapMode, .documents)
+        XCTAssertNil(TOML.parse(at: configURL)?["editor.wrap-mode"])
+        let documents = ["README.md", "a.MARKDOWN", "中文.MD", "a.mdown", "a.mkd", "a.mdx",
+                         "a.txt", "a.TEXT", "a.rst", "a.adoc", "a.asciidoc",
+                         "README", "LICENSE", "licence", "COPYING", "CHANGELOG", "AUTHORS",
+                         "CONTRIBUTING", "NOTICE", "NEWS", "INSTALL", "THANKS"]
+        let others = ["source.swift", "code.py", "a.js", "a.json", "a.yaml", "a.toml", "a.html",
+                      "a.css", "a.xml", "a.svg", "a.csv", "a.tsv", "a.log", "Makefile",
+                      "Dockerfile", ".gitignore", "README.py", "LICENSE.json", "unknown", "file.xyz", ""]
+        for mode in EditorWrapMode.allCases {
+            settings.editorWrapMode = mode
+            XCTAssertEqual(AppSettings(configURL: configURL).editorWrapMode, mode)
+            for name in documents + others {
+                let expected = mode == .all || (mode == .documents && documents.contains(name))
+                XCTAssertEqual(mode.wraps(path: name), expected, "\(mode): \(name)")
+                if !name.isEmpty {
+                    XCTAssertEqual(mode.wraps(path: "/远端 project/README.md/" + name), expected)
+                }
+            }
+        }
+        for invalid in ["true", "false", "1", "\"unknown\"", "[]"] {
+            try "editor.wrap-mode = \(invalid)\n".write(to: configURL, atomically: true, encoding: .utf8)
+            XCTAssertEqual(AppSettings(configURL: configURL).editorWrapMode, .documents)
+        }
+    }
+
     func testLongLineRenderingWidthPersistsValidModesAndRejectsBadValues() throws {
         let settings = AppSettings(configURL: configURL)
         XCTAssertEqual(settings.longLineDisplayWidth, .standard)
@@ -391,12 +420,12 @@ final class AppSettingsTests: XCTestCase {
                            Double(width.rawValue))
             XCTAssertEqual(AppSettings(configURL: configURL).longLineDisplayWidth, width)
         }
-        settings.wrapLines = true
+        settings.editorWrapMode = .all
         XCTAssertEqual(AppSettings(configURL: configURL).longLineDisplayWidth, .showAll,
                        "Wrapping and the long-line rendering preference are independent")
         settings.longLineDisplayWidth = .standard
         XCTAssertEqual(AppSettings(configURL: configURL).longLineDisplayWidth, .standard)
-        XCTAssertTrue(AppSettings(configURL: configURL).wrapLines)
+        XCTAssertEqual(AppSettings(configURL: configURL).editorWrapMode, .all)
         XCTAssertNil(TOML.parse(at: configURL)?["editor.long-line-width"])
 
         for invalid in ["0", "-2", "12000", "65536", "12288.5", "1e300", "true", "\"unlimited\""] {
