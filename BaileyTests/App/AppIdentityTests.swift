@@ -983,14 +983,19 @@ final class AppIdentityTests: XCTestCase {
     func testStableStorageLocations() {
         let home = FileManager.default.homeDirectoryForCurrentUser
         XCTAssertEqual(
-            AppIdentity.configDirectory,
+            AppIdentity.configDirectory(),
             home.appendingPathComponent(AppIdentity.isDevelopment
                 ? ".config/bailey-dev" : ".config/bailey", isDirectory: true)
         )
+        XCTAssertEqual(AppIdentity.configURL(for: "chiimagnus.bailey"),
+                       home.appendingPathComponent(".config/bailey/config.toml"))
+        XCTAssertEqual(AppIdentity.configURL(for: "chiimagnus.bailey.dev"),
+                       home.appendingPathComponent(".config/bailey-dev/config.toml"))
+        XCTAssertEqual(AppIdentity.configURL(), AppIdentity.configURL(for: AppIdentity.bundleIdentifier))
         XCTAssertEqual(AppIdentity.historyDirectory.lastPathComponent,
                        AppIdentity.isDevelopment ? "bailey-dev" : "bailey")
         if AppIdentity.isDevelopment {
-            XCTAssertNotEqual(AppIdentity.configDirectory,
+            XCTAssertNotEqual(AppIdentity.configDirectory(),
                               home.appendingPathComponent(".config/bailey"))
             XCTAssertNotEqual(AppIdentity.historyDirectory.lastPathComponent, "bailey")
         }

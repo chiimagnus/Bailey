@@ -60,15 +60,60 @@ final class AppSettingsTests: XCTestCase {
         let settings = AppSettings(configURL: configURL)
         XCTAssertEqual(settings.appIcon, .standard)
         XCTAssertNil(TOML.parse(at: configURL)?["app-icon"])
-        settings.appIcon = .waxSeal
+        try settings.selectAppIcon(.waxSeal)
         XCTAssertEqual(TOML.parse(at: configURL)?["app-icon"]?.string, "wax-seal")
         let reopened = AppSettings(configURL: configURL)
         XCTAssertEqual(reopened.appIcon, .waxSeal)
-        reopened.appIcon = .standard
+        try reopened.selectAppIcon(.standard)
         XCTAssertNil(TOML.parse(at: configURL)?["app-icon"])
         XCTAssertEqual(AppSettings(configURL: configURL).appIcon, .standard)
         try "app-icon = \"unknown\"\n".write(to: configURL, atomically: true, encoding: .utf8)
         XCTAssertEqual(AppSettings(configURL: configURL).appIcon, .standard)
+    }
+
+    func testAppIconWriteFailureKeepsTheSavedSelection() throws {
+        let settings = AppSettings(configURL: configURL)
+        try settings.selectAppIcon(.waxSeal)
+        let original = try Data(contentsOf: configURL)
+        let backup = directory.appendingPathComponent("saved.toml")
+        try FileManager.default.moveItem(at: configURL, to: backup)
+        try FileManager.default.createDirectory(at: configURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try settings.selectAppIcon(.standard))
+        XCTAssertEqual(settings.appIcon, .waxSeal)
+        XCTAssertEqual(try Data(contentsOf: backup), original)
+    }
+
+    func testEmbeddedDockTileUsesTheSamePersistedIconAndRestoresSystemDefault() throws {
+        let bundle = Bundle.main
+        let name = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "NSDockTilePlugIn") as? String)
+        let pluginURL = try XCTUnwrap(bundle.builtInPlugInsURL).appendingPathComponent(name)
+        let plugin = try XCTUnwrap(Bundle(url: pluginURL))
+        XCTAssertEqual(plugin.bundleIdentifier, AppIdentity.bundleIdentifier + ".docktile")
+        XCTAssertEqual(plugin.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                       bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+        XCTAssertEqual(plugin.object(forInfoDictionaryKey: "NSPrincipalClass") as? String, "BaileyDockTilePlugin")
+        let tile = NSApp.dockTile
+        let previous = tile.contentView
+        defer { tile.contentView = previous; tile.display() }
+        let settings = AppSettings(configURL: configURL)
+        for icon in [AppIconChoice.waxSeal, .standard, .waxSeal, .standard] {
+            try settings.selectAppIcon(icon)
+            let choice = AppIconChoice.configured(in: try XCTUnwrap(TOML.parse(at: configURL)))
+            XCTAssertEqual(choice, icon)
+            choice.apply(to: tile, in: bundle)
+            if icon == .standard {
+                XCTAssertNil(tile.contentView)
+            } else {
+                let view = try XCTUnwrap(tile.contentView as? NSImageView)
+                XCTAssertNotNil(view.image)
+                XCTAssertEqual(view.image?.size, icon.image()?.size)
+                XCTAssertEqual(view.autoresizingMask, [.width, .height])
+            }
+        }
+        XCTAssertEqual(AppIconChoice.configured(in: [:]), .standard)
+        XCTAssertEqual(AppIconChoice.configured(in: ["app-icon": .string("unknown")]), .standard)
+        XCTAssertNotEqual(AppIconChoice.notificationName(for: "chiimagnus.bailey"),
+                          AppIconChoice.notificationName(for: "chiimagnus.bailey.dev"))
     }
 
     func testAppIconResourcesAndRuntimeOverride() throws {
@@ -98,10 +143,10 @@ final class AppSettingsTests: XCTestCase {
         }
 
         let original = try pixels(NSApp.applicationIconImage)
-        let standard = try pixels(AppIconChoice.standard.image)
-        let waxSeal = try pixels(AppIconChoice.waxSeal.image)
+        let standard = try pixels(AppIconChoice.standard.image())
+        let waxSeal = try pixels(AppIconChoice.waxSeal.image())
         XCTAssertGreaterThan(distance(standard, waxSeal), 0.06)
-        settings.appIcon = .waxSeal
+        try settings.selectAppIcon(.waxSeal)
         XCTAssertEqual(try pixels(NSApp.applicationIconImage), original,
                        "Independent settings must not change the running app")
         settings.applyAppIcon()
@@ -109,7 +154,7 @@ final class AppSettingsTests: XCTestCase {
         // AppKit may resample the image and discard extra TIFF representations.
         XCTAssertLessThan(distance(applied, waxSeal), 0.035)
         XCTAssertGreaterThan(distance(applied, original), 0.06)
-        settings.appIcon = .standard
+        try settings.selectAppIcon(.standard)
         settings.applyAppIcon()
         XCTAssertEqual(try pixels(NSApp.applicationIconImage), original)
     }

@@ -149,7 +149,7 @@ nonisolated struct TunnelDefinition: Identifiable, Equatable {
 /// remote forwards existed still read the same.
 enum TunnelStore {
     static var fileURL: URL {
-        AppSettings.configURL.deletingLastPathComponent()
+        AppIdentity.configDirectory()
             .appendingPathComponent("tunnels.toml")
     }
 
