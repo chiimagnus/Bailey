@@ -958,10 +958,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let tabElement = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.tab.diff"))
         let tabFrame = try XCTUnwrap(tabElement.value(forKey: "accessibilityFrame") as? NSRect)
         XCTAssertEqual(viewport.maxX, tabFrame.maxX, accuracy: 0.5)
-        XCTAssertEqual(addFrame.minX - viewport.maxX, 4, accuracy: 0.5)
-        XCTAssertEqual(diffFrame.minX - addFrame.maxX, 4, accuracy: 0.5)
-        XCTAssertGreaterThan(header.maxX - diffFrame.maxX, 40,
-                             "Short tab strips leave the remaining header free for window dragging")
+        XCTAssertEqual(header.maxX - addFrame.maxX, 4, accuracy: 0.5)
+        XCTAssertEqual(addFrame.minX - diffFrame.maxX, 4, accuracy: 0.5)
+        XCTAssertGreaterThan(diffFrame.minX - viewport.maxX, 40,
+                             "Short tab strips leave the blank window drag surface before the trailing actions")
         let wideTabWidth = strip.bounds.width
         let press = NSSelectorFromString("accessibilityPerformPress")
         XCTAssertTrue(button.responds(to: press))
@@ -984,8 +984,19 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 return abs(host.bounds.width - width) < 0.5 && abs(strip.bounds.width - tabWidth) < 0.5
             }
             XCTAssertTrue(dockTabViewport(in: host) === strip)
-            XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.diff.layout") != nil, hasDiff)
-            XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.dock.newTab") != nil, hasAdd)
+            let layout = dockAccessibilityElement(in: host, identifier: "bailey.diff.layout")
+            let newTab = dockAccessibilityElement(in: host, identifier: "bailey.dock.newTab")
+            XCTAssertEqual(layout != nil, hasDiff)
+            XCTAssertEqual(newTab != nil, hasAdd)
+            if let newTab {
+                let frame = try XCTUnwrap(newTab.value(forKey: "accessibilityFrame") as? NSRect)
+                let header = window.convertToScreen(host.convert(host.bounds, to: nil))
+                XCTAssertEqual(header.maxX - frame.maxX, 4, accuracy: 0.5)
+                if let layout {
+                    let diff = try XCTUnwrap(layout.value(forKey: "accessibilityFrame") as? NSRect)
+                    XCTAssertEqual(frame.minX - diff.maxX, 4, accuracy: 0.5)
+                }
+            }
         }
         // Inactive comparisons are still real AX buttons. The accessible
         // press must activate the existing document, not merely its paint.

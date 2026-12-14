@@ -390,6 +390,7 @@ final class WorkspaceFilesUITests: XCTestCase {
             let paneBoundaries = [beforeDrag.minX]
                 + dividers.allElementsBoundByIndex.map(\.frame.midX).sorted() + [beforeDrag.maxX]
             let titleY = beforeDrag.minY + 19
+            let tabs = [files, WorkspaceUITestSupport.element("bailey.dock.git", in: app), firstTab, secondTab]
             var blanks: [(start: CGFloat, length: CGFloat)] = []
             for (left, right) in zip(paneBoundaries, paneBoundaries.dropFirst()) {
                 let safeLeft = max(left + 2, safeScreen.minX)
@@ -398,8 +399,11 @@ final class WorkspaceFilesUITests: XCTestCase {
                 window.coordinate(withNormalizedOffset: .zero)
                     .withOffset(CGVector(dx: (safeLeft + safeRight) / 2 - beforeDrag.minX, dy: 19)).hover()
                 guard let add = WorkspaceUITestSupport.dockNewTabMenu(in: window, within: left..<right) else { continue }
-                let start = max(add.frame.maxX, safeLeft)
-                blanks.append((start, safeRight - start))
+                let tabEnd = tabs.filter { $0.exists && (left..<right).contains($0.frame.midX) }
+                    .map(\.frame.maxX).max() ?? left
+                let start = max(tabEnd, safeLeft)
+                let end = min(add.frame.minX, safeRight)
+                if end > start { blanks.append((start, end - start)) }
             }
             let blank = try XCTUnwrap(blanks.max { $0.length < $1.length })
             XCTAssertGreaterThan(blank.length, 8)

@@ -13,7 +13,7 @@ final class ProjectRowReorderTests: XCTestCase {
         owner.selectProject(id: ids[1])
         var drag = fixture(ids)
         drag.update(ids[0], at: CGPoint(x: 40, y: 100), ids: ids)
-        let offsets = drag.previewOffsets(owner.projects)
+        let offsets = drag.previewOffsets(owner.projects.map(\.id))
         let preview = ids.sorted {
             drag.frames[$0]!.top + offsets[$0, default: 0] < drag.frames[$1]!.top + offsets[$1, default: 0]
         }
@@ -30,25 +30,56 @@ final class ProjectRowReorderTests: XCTestCase {
         if let target { XCTAssertTrue(owner.moveProject(ids[0], to: target)) }
         XCTAssertEqual(owner.projects.map(\.id), preview)
         XCTAssertEqual(owner.selectedProjectID, ids[1])
-        XCTAssertTrue(drag.previewOffsets(owner.projects).isEmpty)
+        XCTAssertTrue(drag.previewOffsets(owner.projects.map(\.id)).isEmpty)
     }
 
     func testExpandedRootPreviewMovesTheWholeSection() {
         let layout = DockWindowLayout()
         let projects = ["A", "B", "C"].map { Project(customDirectory: "/fixture/" + $0, layout: layout) }
         let ids = projects.map(\.id)
-        var drag = ProjectRowReorder()
+        var drag = RowReorder()
         for (index, height) in [200.0, 30.0, 90.0].enumerated() {
             let top = [0.0, 200.0, 230.0][index]
             drag.frames[ids[index]] = .init(slot: index, top: top,
                 bounds: CGRect(x: 0, y: top, width: 200, height: height), height: height)
         }
         drag.update(ids[0], at: CGPoint(x: 50, y: 250), ids: ids)
-        let offsets = drag.previewOffsets(projects)
+        let offsets = drag.previewOffsets(ids)
         XCTAssertEqual(offsets[ids[0]], 120)
         XCTAssertEqual(offsets[ids[1]], -200)
         XCTAssertEqual(offsets[ids[2]], -200)
-        XCTAssertTrue(drag.previewOffsets(Array(projects.dropLast())).isEmpty)
+        XCTAssertTrue(drag.previewOffsets(Array(ids.dropLast())).isEmpty)
+    }
+
+    func testVariableHeightPreviewsMatchEveryInsertionLayout() {
+        let ids = (0..<4).map { _ in UUID() }
+        let heights: [CGFloat] = [200, 30, 90, 54]
+        let gap: CGFloat = 4
+        var original = RowReorder()
+        var top: CGFloat = 0
+        for (index, id) in ids.enumerated() {
+            original.frames[id] = .init(slot: index, top: top,
+                bounds: CGRect(x: 25, y: top, width: 240, height: heights[index]), height: heights[index])
+            top += heights[index] + gap
+        }
+        for (start, id) in ids.enumerated() {
+            for (slot, target) in ids.enumerated() {
+                var drag = original
+                let point = CGPoint(x: 40, y: original.frames[target]!.bounds.midY)
+                drag.update(id, at: point, ids: ids)
+                let offsets = drag.previewOffsets(ids)
+                var expected = ids
+                expected.remove(at: start)
+                expected.insert(id, at: slot)
+                var expectedTop: CGFloat = 0
+                for item in expected {
+                    let frame = original.frames[item]!
+                    XCTAssertEqual(frame.top + offsets[item, default: 0], expectedTop)
+                    expectedTop += frame.height + gap
+                }
+                XCTAssertEqual(drag.finish(id, at: point, ids: ids), start == slot ? nil : target)
+            }
+        }
     }
 
     func testOutsideReleaseAndStaleListsCannotCommit() {
@@ -63,6 +94,64 @@ final class ProjectRowReorderTests: XCTestCase {
             XCTAssertNil(drag.finish(ids[0], at: point, ids: current))
             XCTAssertNil(drag.source)
         }
+    }
+
+    func testSpacePreviewReversesWithoutChangingCommittedOrder() throws {
+        let owner = application.makeWindow()
+        defer { owner.windowClosed() }
+        let first = owner.selectedSpaceID
+        let second = try XCTUnwrap(owner.addSpace(named: "Design", icon: "folder"))
+        let third = try XCTUnwrap(owner.addSpace(named: "Research", icon: "book"))
+        owner.selectSpace(second)
+        let ids = [first, second, third]
+        XCTAssertEqual(owner.spaces.map(\.id), ids)
+        var drag = fixture(ids)
+        func visibleOrder() -> [UUID] {
+            let offsets = drag.previewOffsets(owner.spaces.map(\.id))
+            return ids.sorted {
+                drag.frames[$0]!.top + offsets[$0, default: 0] < drag.frames[$1]!.top + offsets[$1, default: 0]
+            }
+        }
+
+        drag.update(third, at: CGPoint(x: 40, y: 20), ids: ids)
+        XCTAssertEqual(visibleOrder(), [third, first, second])
+        XCTAssertEqual(drag.previewOffsets(ids)[third], -80)
+        drag.update(third, at: CGPoint(x: 40, y: 60), ids: ids)
+        XCTAssertEqual(visibleOrder(), [first, third, second])
+        drag.update(third, at: CGPoint(x: 40, y: 100), ids: ids)
+        XCTAssertEqual(visibleOrder(), ids)
+        drag.update(third, at: CGPoint(x: 40, y: 20), ids: ids)
+        XCTAssertEqual(owner.spaces.map(\.id), ids)
+        XCTAssertEqual(owner.selectedSpaceID, second)
+        XCTAssertNil(drag.finish(third, at: CGPoint(x: 5, y: 20), ids: ids))
+        XCTAssertEqual(visibleOrder(), ids)
+
+        drag.update(third, at: CGPoint(x: 40, y: 20), ids: ids)
+        let preview = visibleOrder()
+        let target = try XCTUnwrap(drag.finish(third, at: CGPoint(x: 40, y: 20), ids: ids))
+        XCTAssertTrue(owner.moveSpace(third, to: target))
+        XCTAssertEqual(owner.spaces.map(\.id), preview)
+        XCTAssertEqual(owner.selectedSpaceID, second)
+        XCTAssertFalse(owner.canRemoveSpace(first))
+        XCTAssertTrue(drag.previewOffsets(preview).isEmpty)
+    }
+
+    func testHitGeometryIgnoresRowsFromAnotherListAndStaleSlots() {
+        let ids = [UUID(), UUID(), UUID()]
+        var drag = fixture(ids)
+        let unrelated = UUID()
+        drag.frames[unrelated] = .init(slot: 1, top: 180,
+            bounds: CGRect(x: 25, y: 180, width: 240, height: 38), height: 38)
+        drag.update(ids[0], at: CGPoint(x: 40, y: 200), ids: ids)
+        XCTAssertTrue(drag.previewOffsets(ids).isEmpty)
+        XCTAssertNil(drag.finish(ids[0], at: CGPoint(x: 40, y: 200), ids: ids))
+
+        drag = fixture(ids)
+        drag.frames[ids[1]] = .init(slot: 2, top: 40,
+            bounds: CGRect(x: 25, y: 40, width: 240, height: 38), height: 38)
+        drag.update(ids[0], at: CGPoint(x: 40, y: 60), ids: ids)
+        XCTAssertTrue(drag.previewOffsets(ids).isEmpty)
+        XCTAssertNil(drag.finish(ids[0], at: CGPoint(x: 40, y: 60), ids: ids))
     }
 
     func testProjectRootSelectionUsesStableIDsAndIndependentContextTargets() {
@@ -132,8 +221,8 @@ final class ProjectRowReorderTests: XCTestCase {
         XCTAssertEqual(manager.selectedProjectID, a.id)
     }
 
-    private func fixture(_ ids: [UUID]) -> ProjectRowReorder {
-        var drag = ProjectRowReorder()
+    private func fixture(_ ids: [UUID]) -> RowReorder {
+        var drag = RowReorder()
         for (slot, id) in ids.enumerated() {
             let top = CGFloat(slot * 40)
             drag.frames[id] = .init(slot: slot, top: top, bounds: CGRect(x: 25, y: top, width: 240, height: 38), height: 38)
