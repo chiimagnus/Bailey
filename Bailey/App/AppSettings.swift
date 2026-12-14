@@ -69,24 +69,6 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-enum AppIconChoice: String, CaseIterable, Identifiable {
-    case standard = "default"
-    case waxSeal = "wax-seal"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .standard: String(localized: "Default", table: "Settings")
-        case .waxSeal: String(localized: "Wax Seal", table: "Settings")
-        }
-    }
-
-    var image: NSImage? {
-        Bundle.main.image(forResource: NSImage.Name(self == .standard ? "AppIcon" : "AppIconWaxSeal"))
-    }
-}
-
 /// File presentation for working-tree changes and commit history in Git; not Files.
 nonisolated enum GitViewMode: String, CaseIterable, Identifiable, Sendable {
     case tree
@@ -192,8 +174,6 @@ enum ContentZoomAction {
 final class AppSettings {
     static let shared = AppSettings(controlsApplicationAppearance: true)
 
-    nonisolated static let configURL = AppIdentity.configDirectory
-        .appendingPathComponent("config.toml")
     let settingsURL: URL
     private let languageDefaults: UserDefaults
     private let controlsApplicationAppearance: Bool
@@ -220,11 +200,13 @@ final class AppSettings {
         }
     }
 
-    var appIcon: AppIconChoice {
-        didSet {
-            if controlsApplicationAppearance { applyAppIcon() }
-            save()
-        }
+    private(set) var appIcon: AppIconChoice
+
+    func selectAppIcon(_ icon: AppIconChoice) throws {
+        guard appIcon != icon else { return }
+        try persist(exclude: filesExclude, appIcon: icon)
+        appIcon = icon
+        if controlsApplicationAppearance { applyAppIcon() }
     }
 
     /// Color theme names, one per appearance; the terminal, window chrome,
@@ -410,7 +392,7 @@ final class AppSettings {
         fileExclusions = rules
     }
 
-    init(configURL: URL = AppSettings.configURL,
+    init(configURL: URL = AppIdentity.configURL(),
          languageDefaults: UserDefaults = .standard,
          languageDomain: String = AppIdentity.bundleIdentifier,
          controlsApplicationAppearance: Bool = false) {
@@ -429,7 +411,7 @@ final class AppSettings {
         })
         shortcutPreferences = ShortcutPreferences(overrides: shortcuts)
         theme = toml["theme"]?.string.flatMap(AppTheme.init(rawValue:)) ?? .system
-        appIcon = toml["app-icon"]?.string.flatMap(AppIconChoice.init(rawValue:)) ?? .standard
+        appIcon = AppIconChoice.configured(in: toml)
         themeDark = Self.knownTheme(
             toml["theme-dark"]?.string,
             dark: true,
@@ -508,9 +490,15 @@ final class AppSettings {
         NSApp?.appearance = theme.nsAppearance
     }
 
-    /// AppKit's runtime override affects the Dock, not the signed app bundle.
+    /// Update the live tile and ask the system-owned tile to read the same
+    /// persisted preference, including when Bailey subsequently quits.
     func applyAppIcon() {
-        NSApp?.applicationIconImage = appIcon == .standard ? nil : appIcon.image
+        NSApp?.applicationIconImage = appIcon.overrideImage(in: .main)
+        if controlsApplicationAppearance, !BaileyInstanceMode.isIsolated {
+            DistributedNotificationCenter.default().postNotificationName(
+                AppIconChoice.notificationName(for: AppIdentity.bundleIdentifier),
+                object: nil, userInfo: nil, deliverImmediately: true)
+        }
     }
 
     private func save() {
@@ -551,7 +539,7 @@ final class AppSettings {
     /// The same key definitions produce both the editable examples and saved values.
     private func configurationContents(
         exclude: [String], hostingRules: [String]? = nil,
-        shortcutOverrides: [String: TOML.Value]? = nil
+        shortcutOverrides: [String: TOML.Value]? = nil, appIcon: AppIconChoice? = nil
     ) -> (reference: String, values: String) {
         var guide = [
             Self.configurationReferenceStart.dropLast().description,
@@ -578,7 +566,7 @@ final class AppSettings {
         section("Appearance and typography")
         setting("theme", TOML.quote(theme.rawValue), TOML.quote(AppTheme.system.rawValue),
                 "Appearance: system, light, dark.")
-        setting("app-icon", TOML.quote(appIcon.rawValue), TOML.quote(AppIconChoice.standard.rawValue),
+        setting(AppIconChoice.configurationKey, TOML.quote((appIcon ?? self.appIcon).rawValue), TOML.quote(AppIconChoice.standard.rawValue),
                 "Dock icon: default, wax-seal.")
         setting("theme-dark", TOML.quote(themeDark), TOML.quote(Theme.defaultDarkThemeName),
                 "Dark palette name from Settings > General.")
@@ -671,241 +659,14 @@ final class AppSettings {
 
     private func persist(
         exclude: [String], hostingRules: [String]? = nil,
-        shortcutOverrides: [String: TOML.Value]? = nil
+        shortcutOverrides: [String: TOML.Value]? = nil, appIcon: AppIconChoice? = nil
     ) throws {
         let document = configurationContents(exclude: exclude, hostingRules: hostingRules,
-                                             shortcutOverrides: shortcutOverrides)
+                                             shortcutOverrides: shortcutOverrides, appIcon: appIcon)
         try FileManager.default.createDirectory(
             at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (document.reference + document.values)
             .write(to: settingsURL, atomically: true, encoding: .utf8)
     }
 
-}
-
-/// TOML subset used by Bailey: dotted keys, tables, primitive values,
-/// single- and multiline arrays, and comments.
-enum TOML {
-    enum Value: Equatable {
-        case string(String)
-        case number(Double)
-        case bool(Bool)
-        case array([Value])
-
-        var encoded: String {
-            switch self {
-            case .string(let value): TOML.quote(value)
-            case .number(let value): TOML.number(value)
-            case .bool(let value): String(value)
-            case .array(let values):
-                values.isEmpty ? "[]" : "[\n" + values.map {
-                    "    " + $0.encoded.replacingOccurrences(of: "\n", with: "\n    ") + ","
-                }.joined(separator: "\n") + "\n]"
-            }
-        }
-
-        var string: String? {
-            if case .string(let s) = self { return s }
-            return nil
-        }
-
-        var double: Double? {
-            if case .number(let n) = self { return n }
-            return nil
-        }
-
-        var bool: Bool? {
-            if case .bool(let b) = self { return b }
-            return nil
-        }
-
-        var strings: [String]? {
-            guard case .array(let values) = self else { return nil }
-            let strings = values.compactMap(\.string)
-            return strings.count == values.count ? strings : nil
-        }
-    }
-
-    static func parse(at url: URL) -> [String: Value]? {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-            return nil
-        }
-        var table = ""
-        var result: [String: Value] = [:]
-        for line in statements(text) {
-            if line.hasPrefix("["), line.hasSuffix("]") {
-                table = String(line.dropFirst().dropLast())
-                    .trimmingCharacters(in: .whitespaces)
-                continue
-            }
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
-            let rawValue = line[line.index(after: eq)...]
-                .trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty, let value = parseValue(rawValue) else { continue }
-            result[table.isEmpty ? key : "\(table).\(key)"] = value
-        }
-        return result
-    }
-
-    /// Group array assignments across physical lines, ignoring comments only
-    /// outside strings. An unfinished array must not consume the next assignment.
-    static func statements(_ text: String) -> [String] {
-        var result: [String] = []
-        var pending = ""
-        var depth = 0
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            var quoted = false
-            var escaped = false
-            var brackets = 0
-            var assignment: String.Index?
-            var end = rawLine.endIndex
-            scan: for index in rawLine.indices {
-                let ch = rawLine[index]
-                if quoted {
-                    if escaped { escaped = false }
-                    else if ch == "\\" { escaped = true }
-                    else if ch == "\"" { quoted = false }
-                    continue
-                }
-                switch ch {
-                case "#": end = index; break scan
-                case "\"": quoted = true
-                case "[": brackets += 1
-                case "]": brackets -= 1
-                case "=" where brackets == 0 && assignment == nil: assignment = index
-                default: break
-                }
-            }
-            let line = rawLine[..<end].trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-
-            // A table header is not an array element of the supported value types.
-            if assignment != nil || (line.hasPrefix("[") && line.hasSuffix("]") && parseValue(line) == nil) {
-                pending = ""
-                depth = 0
-            }
-            if pending.isEmpty {
-                if let assignment, brackets > 0, !quoted,
-                   rawLine[rawLine.index(after: assignment)..<end]
-                    .trimmingCharacters(in: .whitespaces).hasPrefix("[") {
-                    pending = line
-                    depth = brackets
-                } else {
-                    result.append(line)
-                }
-            } else {
-                pending += "\n" + line
-                depth += brackets
-                if depth <= 0 || quoted {
-                    result.append(pending)
-                    pending = ""
-                    depth = 0
-                }
-            }
-        }
-        return result
-    }
-
-    static func parseValue(_ raw: String) -> Value? {
-        if raw.hasPrefix("[") {
-            var values: [Value] = []
-            var token = ""
-            var depth = 0
-            var quoted = false
-            var escaped = false
-            var closed = false
-            for ch in raw {
-                if closed {
-                    guard ch.isWhitespace else { return nil }
-                    continue
-                }
-                if quoted {
-                    guard !ch.isNewline else { return nil }
-                    token.append(ch)
-                    if escaped { escaped = false }
-                    else if ch == "\\" { escaped = true }
-                    else if ch == "\"" { quoted = false }
-                    continue
-                }
-                switch ch {
-                case "\"": quoted = true; token.append(ch)
-                case "[":
-                    depth += 1
-                    if depth > 1 { token.append(ch) }
-                case "]":
-                    depth -= 1
-                    guard depth >= 0 else { return nil }
-                    if depth == 0 {
-                        let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !value.isEmpty {
-                            guard let item = parseValue(value) else { return nil }
-                            values.append(item)
-                        }
-                        closed = true
-                    } else { token.append(ch) }
-                case "," where depth == 1:
-                    let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !value.isEmpty, let item = parseValue(value) else { return nil }
-                    values.append(item)
-                    token = ""
-                default: token.append(ch)
-                }
-            }
-            return closed && !quoted && depth == 0 ? .array(values) : nil
-        }
-        if raw.hasPrefix("\"") {
-            var out = ""
-            var escaped = false
-            for index in raw.indices.dropFirst() {
-                let ch = raw[index]
-                guard !ch.isNewline else { return nil }
-                if escaped {
-                    switch ch {
-                    case "n": out.append("\n")
-                    case "t": out.append("\t")
-                    default: out.append(ch)
-                    }
-                    escaped = false
-                } else if ch == "\\" {
-                    escaped = true
-                } else if ch == "\"" {
-                    let remainder = raw[raw.index(after: index)...].trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard remainder.isEmpty else { return nil }
-                    return .string(out)
-                } else {
-                    out.append(ch)
-                }
-            }
-            return nil
-        }
-        let bare = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch bare {
-        case "true": return .bool(true)
-        case "false": return .bool(false)
-        default: return Double(bare).map(Value.number)
-        }
-    }
-
-    static func list(_ values: [String]) -> String {
-        Value.array(values.map(Value.string)).encoded
-    }
-
-    static func quote(_ s: String) -> String {
-        var out = "\""
-        for ch in s {
-            switch ch {
-            case "\"", "\\": out.append("\\\(ch)")
-            case "\n": out.append("\\n")
-            case "\t": out.append("\\t")
-            default: out.append(ch)
-            }
-        }
-        return out + "\""
-    }
-
-    static func number(_ n: Double) -> String {
-        n == n.rounded() && abs(n) < 1e15
-            ? String(Int(n)) : String(n)
-    }
 }

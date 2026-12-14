@@ -149,7 +149,7 @@ nonisolated struct TunnelDefinition: Identifiable, Equatable {
 /// remote forwards existed still read the same.
 enum TunnelStore {
     static var fileURL: URL {
-        AppSettings.configURL.deletingLastPathComponent()
+        AppIdentity.configDirectory()
             .appendingPathComponent("tunnels.toml")
     }
 
@@ -181,13 +181,13 @@ enum TunnelStore {
     static func parse(_ text: String) -> [TunnelDefinition] {
         var tables: [[String: TOML.Value]] = []
         var current: [String: TOML.Value]?
-        for line in TOML.statements(text) {
+        TOML.forEachStatement(text) { line in
             if line.hasPrefix("[") {
                 if let current { tables.append(current) }
                 current = line == "[[tunnel]]" ? [:] : nil
-                continue
+                return
             }
-            guard current != nil, let eq = line.firstIndex(of: "=") else { continue }
+            guard current != nil, let eq = line.firstIndex(of: "=") else { return }
             let key = line[..<eq].trimmingCharacters(in: .whitespaces)
             let raw = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
             if let value = TOML.parseValue(raw) { current?[key] = value }

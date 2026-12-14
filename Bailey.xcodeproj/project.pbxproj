@@ -23,6 +23,11 @@
 		AA70000000000000000000A2 /* TreeSitterClient in Frameworks */ = {isa = PBXBuildFile; productRef = AA70000000000000000000A1 /* TreeSitterClient */; };
 		BC1000000000000000000053 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000052 /* Markdown */; };
 		BC1000000000000000000063 /* SwiftUIMath in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000062 /* SwiftUIMath */; };
+		BD0100000000000000000001 /* BaileyDockTilePlugin.docktileplugin in PlugIns */ = {isa = PBXBuildFile; fileRef = BD0100000000000000000002; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		BD0100000000000000000003 /* BaileyDockTilePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0100000000000000000004; };
+		BD0100000000000000000005 /* AppIconChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0100000000000000000006; };
+		BD0100000000000000000007 /* TOML.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0100000000000000000008; };
+		BD0100000000000000000009 /* AppIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD010000000000000000000A; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -30,6 +35,12 @@
 		FF3FDD73300B6A7400112486 /* Bailey.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Bailey.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA8000000000000000000002 /* BaileyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BaileyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA9000000000000000000002 /* BaileyUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BaileyUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BD0100000000000000000002 /* BaileyDockTilePlugin.docktileplugin */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BaileyDockTilePlugin.docktileplugin; sourceTree = BUILT_PRODUCTS_DIR; };
+		BD0100000000000000000004 /* BaileyDockTilePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaileyDockTilePlugin.swift; sourceTree = "<group>"; };
+		BD0100000000000000000006 /* AppIconChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bailey/App/AppIconChoice.swift; sourceTree = SOURCE_ROOT; };
+		BD0100000000000000000008 /* TOML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bailey/App/TOML.swift; sourceTree = SOURCE_ROOT; };
+		BD010000000000000000000A /* AppIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bailey/App/AppIdentity.swift; sourceTree = SOURCE_ROOT; };
+		BD010000000000000000000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -97,16 +108,19 @@
 			files = (AA40000000000000000000B4 /* .zshenv in Copy Files */);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BD010000000000000000000C /* Embed Dock Tile Plug-in */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (BD0100000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXContainerItemProxy section */
 		AA8000000000000000000008 = {isa = PBXContainerItemProxy; containerPortal = FF3FDD6B300B6A7400112486; proxyType = 1; remoteGlobalIDString = FF3FDD72300B6A7400112486; remoteInfo = bailey; };
 		AA9000000000000000000008 = {isa = PBXContainerItemProxy; containerPortal = FF3FDD6B300B6A7400112486; proxyType = 1; remoteGlobalIDString = FF3FDD72300B6A7400112486; remoteInfo = bailey; };
+		BD010000000000000000000D = {isa = PBXContainerItemProxy; containerPortal = FF3FDD6B300B6A7400112486; proxyType = 1; remoteGlobalIDString = BD010000000000000000000F; remoteInfo = BaileyDockTilePlugin; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXTargetDependency section */
 		AA8000000000000000000007 = {isa = PBXTargetDependency; target = FF3FDD72300B6A7400112486; targetProxy = AA8000000000000000000008; };
 		AA9000000000000000000007 = {isa = PBXTargetDependency; target = FF3FDD72300B6A7400112486; targetProxy = AA9000000000000000000008; };
+		BD010000000000000000000E = {isa = PBXTargetDependency; target = BD010000000000000000000F; targetProxy = BD010000000000000000000D; };
 /* End PBXTargetDependency section */
 
 /* Begin PBXGroup section */
@@ -117,6 +131,7 @@
 				AA40000000000000000000B6 /* .zshenv */,
 				AA8000000000000000000003 /* BaileyTests */,
 				AA9000000000000000000003 /* BaileyUITests */,
+				BD0100000000000000000010 /* BaileyDockTilePlugin */,
 				FF3FDD74300B6A7400112486 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -127,10 +142,12 @@
 				FF3FDD73300B6A7400112486 /* Bailey.app */,
 				AA8000000000000000000002 /* BaileyTests.xctest */,
 				AA9000000000000000000002 /* BaileyUITests.xctest */,
+				BD0100000000000000000002 /* BaileyDockTilePlugin.docktileplugin */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
+		BD0100000000000000000010 /* BaileyDockTilePlugin */ = {isa = PBXGroup; children = (BD0100000000000000000004, BD010000000000000000000B); path = BaileyDockTilePlugin; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -143,12 +160,14 @@
 				FF3FDD71300B6A7400112486 /* Resources */,
 				AA40000000000000000000B2 /* Copy zsh integration */,
 				AA40000000000000000000A1 /* Link ssh helper */,
+				BD010000000000000000000C /* Embed Dock Tile Plug-in */,
 			);
 			buildRules = (
 			);
 			fileSystemSynchronizedGroups = (
 				FF3FDD75300B6A7400112486 /* Bailey */,
 			);
+			dependencies = (BD010000000000000000000E);
 			name = Bailey;
 			packageProductDependencies = (
 				BC1000000000000000000082 /* ZIPFoundation */,
@@ -194,6 +213,17 @@
 			productName = BaileyUITests;
 			productReference = AA9000000000000000000002;
 			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		BD010000000000000000000F /* BaileyDockTilePlugin */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BD0100000000000000000012;
+			buildPhases = (BD0100000000000000000011);
+			buildRules = ();
+			dependencies = ();
+			name = BaileyDockTilePlugin;
+			productName = BaileyDockTilePlugin;
+			productReference = BD0100000000000000000002;
+			productType = "com.apple.product-type.bundle";
 		};
 /* End PBXNativeTarget section */
 
@@ -248,6 +278,7 @@
 				FF3FDD72300B6A7400112486 /* Bailey */,
 				AA8000000000000000000001 /* BaileyTests */,
 				AA9000000000000000000001 /* BaileyUITests */,
+				BD010000000000000000000F /* BaileyDockTilePlugin */,
 			);
 		};
 /* End PBXProject section */
@@ -281,12 +312,18 @@
 		};
 		AA8000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; files = (); };
 		AA9000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; files = (); };
+		BD0100000000000000000011 /* Sources */ = {isa = PBXSourcesBuildPhase; files = (BD0100000000000000000003, BD0100000000000000000005, BD0100000000000000000007, BD0100000000000000000009); };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
 		FF3FDD7C300B6A7600112486 /* Debug configuration for PBXProject "bailey" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				DEVELOPMENT_TEAM = RDQHYSDFFG;
+				SWIFT_VERSION = 6.0;
+				CURRENT_PROJECT_VERSION = 56;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -355,11 +392,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Bailey/Resources/bailey.entitlements;
-				CODE_SIGN_STYLE = Manual;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				DEVELOPMENT_TEAM = RDQHYSDFFG;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 56;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -383,7 +416,6 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 6.0;
 				WRAPPER_NAME = "$(BAILEY_APP_NAME).app";
 			};
 			name = Debug;
@@ -391,6 +423,11 @@
 		AA7000000000000000000001 /* Release configuration for PBXProject "bailey" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				DEVELOPMENT_TEAM = RDQHYSDFFG;
+				SWIFT_VERSION = 6.0;
+				CURRENT_PROJECT_VERSION = 56;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_COVERAGE_MAPPING = NO;
@@ -420,11 +457,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Bailey/Resources/bailey.entitlements;
-				CODE_SIGN_STYLE = Manual;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				DEVELOPMENT_TEAM = RDQHYSDFFG;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 56;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -447,7 +480,6 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 6.0;
 				WRAPPER_NAME = "$(BAILEY_APP_NAME).app";
 			};
 			name = Release;
@@ -456,15 +488,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGN_STYLE = Manual;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				DEVELOPMENT_TEAM = RDQHYSDFFG;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.6;
 				PRODUCT_BUNDLE_IDENTIFIER = chiimagnus.bailey.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 6.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(BAILEY_APP_NAME).app/Contents/MacOS/bailey";
 			};
 			name = Debug;
@@ -473,9 +501,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGN_STYLE = Manual;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				DEVELOPMENT_TEAM = RDQHYSDFFG;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.6;
@@ -483,7 +508,6 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_COMPILATION_MODE = singlefile;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_VERSION = 6.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(BAILEY_APP_NAME).app/Contents/MacOS/bailey";
 			};
 			name = Release;
@@ -491,14 +515,10 @@
 		AA900000000000000000000A /* Debug BaileyUITests */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Manual;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				DEVELOPMENT_TEAM = RDQHYSDFFG;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.6;
 				PRODUCT_BUNDLE_IDENTIFIER = chiimagnus.bailey.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 6.0;
 				TEST_TARGET_NAME = Bailey;
 			};
 			name = Debug;
@@ -506,15 +526,41 @@
 		AA900000000000000000000B /* Release BaileyUITests */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Manual;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				DEVELOPMENT_TEAM = RDQHYSDFFG;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.6;
 				PRODUCT_BUNDLE_IDENTIFIER = chiimagnus.bailey.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 6.0;
 				TEST_TARGET_NAME = Bailey;
+			};
+			name = Release;
+		};
+		BD0100000000000000000013 /* Debug BaileyDockTilePlugin */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_CODE_COVERAGE = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BaileyDockTilePlugin/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "chiimagnus.bailey$(BAILEY_BUNDLE_SUFFIX).docktile";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				WRAPPER_EXTENSION = docktileplugin;
+			};
+			name = Debug;
+		};
+		BD0100000000000000000014 /* Release BaileyDockTilePlugin */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_CODE_COVERAGE = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BaileyDockTilePlugin/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "chiimagnus.bailey$(BAILEY_BUNDLE_SUFFIX).docktile";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				WRAPPER_EXTENSION = docktileplugin;
 			};
 			name = Release;
 		};
@@ -539,6 +585,7 @@
 		};
 		AA8000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (AA800000000000000000000A, AA800000000000000000000B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 		AA9000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (AA900000000000000000000A, AA900000000000000000000B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		BD0100000000000000000012 = {isa = XCConfigurationList; buildConfigurations = (BD0100000000000000000013, BD0100000000000000000014); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */

@@ -76,7 +76,8 @@ private struct AppIconSettingsRow: View {
                 let selected = preview ?? settings.appIcon
                 Button(selected == settings.appIcon ? String(localized: "In the Dock", table: "Settings")
                                                     : String(localized: "Choose", table: "Settings")) {
-                    settings.appIcon = selected
+                    do { try settings.selectAppIcon(selected) }
+                    catch { NSApp.presentError(error) }
                 }
                 .buttonStyle(.bordered)
                 .disabled(selected == settings.appIcon)
@@ -88,7 +89,7 @@ private struct AppIconSettingsRow: View {
     }
 
     @ViewBuilder private func image(_ icon: AppIconChoice, size: CGFloat) -> some View {
-        if let image = icon.image {
+        if let image = icon.image() {
             Image(nsImage: image).resizable().scaledToFit().frame(width: size, height: size)
                 .accessibilityHidden(true)
         }

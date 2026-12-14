@@ -561,7 +561,7 @@ final class SessionStoreTests: XCTestCase {
             throw XCTSkip("Set BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 with an isolated history-enabled home")
         }
         let home = try XCTUnwrap(environment["CFFIXED_USER_HOME"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let actualConfig = AppSettings.configURL.resolvingSymlinksInPath().path
+        let actualConfig = AppIdentity.configURL().resolvingSymlinksInPath().path
         let expectedConfig = URL(fileURLWithPath: home).resolvingSymlinksInPath()
             .appendingPathComponent(".config/bailey-dev/config.toml").path
         _ = try XCTUnwrap(BaileyInstanceMode.isIsolated && !home.isEmpty
