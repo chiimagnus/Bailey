@@ -289,6 +289,8 @@ struct GitPanel: View {
         }
     }
 
+    private static let regionHeaderFontSize: CGFloat = 10
+
     // The branch and Graph are the only top-level disclosures. Their row
     // metrics are shared; file-status sections retain their own chevrons.
     private func regionHeader<Trailing: View>(
@@ -304,7 +306,7 @@ struct GitPanel: View {
                         .lineLimit(1)
                     if count > 0, region == .graph || collapsed {
                         Text(count, format: .number)
-                            .panelFont(size: 9, weight: .medium)
+                            .panelFont(size: Self.regionHeaderFontSize, weight: .medium)
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
@@ -326,7 +328,7 @@ struct GitPanel: View {
                 .contentShape(Rectangle())
                 .onTapGesture { toggleRegion(region, collapsed: collapsed) }
         }
-        .panelFont(size: 9.5, weight: .medium)
+        .panelFont(size: Self.regionHeaderFontSize, weight: .semibold)
         .foregroundStyle(Color.secondary.opacity(0.7))
         .frame(height: PanelSectionHeader.rowHeight(panelFontScale))
         .padding(.horizontal, 14)
@@ -454,7 +456,7 @@ struct GitPanel: View {
         if let upstream = model.upstream {
             HStack(spacing: 4) {
                 Text(verbatim: upstream)
-                    .panelFont(size: 9.5)
+                    .panelFont(size: Self.regionHeaderFontSize)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -3141,7 +3143,7 @@ struct GitPanel: View {
 
     private func badge(_ text: String, label: String) -> some View {
         Text(verbatim: text)
-            .panelFont(size: 10, weight: .medium)
+            .panelFont(size: Self.regionHeaderFontSize, weight: .medium)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
