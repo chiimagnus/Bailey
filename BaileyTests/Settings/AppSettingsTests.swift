@@ -25,6 +25,7 @@ final class AppSettingsTests: XCTestCase {
         let source = try String(contentsOf: configURL, encoding: .utf8)
         XCTAssertTrue(source.hasPrefix("# Bailey configuration reference"))
         XCTAssertTrue(source.contains("# theme = \"system\""))
+        XCTAssertTrue(source.contains("# app-icon = \"default\""))
         XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
         XCTAssertTrue(source.contains("# git.smart-scroll = true"))
         XCTAssertTrue(source.contains("# files.auto-collapse-previous-project = true"))
@@ -52,6 +53,64 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(TOML.parse(at: configURL)?["files.exclude"]?.strings, settings.filesExclude)
         XCTAssertTrue(saved.contains("files.exclude = [\n    \"**/build_*\",\n    \"!**/build_docs\",\n]"))
         XCTAssertEqual(saved.components(separatedBy: "# Bailey configuration reference").count, 2)
+    }
+
+    func testAppIconChoicePersistsAndResets() throws {
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertEqual(settings.appIcon, .standard)
+        XCTAssertNil(TOML.parse(at: configURL)?["app-icon"])
+        settings.appIcon = .waxSeal
+        XCTAssertEqual(TOML.parse(at: configURL)?["app-icon"]?.string, "wax-seal")
+        let reopened = AppSettings(configURL: configURL)
+        XCTAssertEqual(reopened.appIcon, .waxSeal)
+        reopened.appIcon = .standard
+        XCTAssertNil(TOML.parse(at: configURL)?["app-icon"])
+        XCTAssertEqual(AppSettings(configURL: configURL).appIcon, .standard)
+        try "app-icon = \"unknown\"\n".write(to: configURL, atomically: true, encoding: .utf8)
+        XCTAssertEqual(AppSettings(configURL: configURL).appIcon, .standard)
+    }
+
+    func testAppIconResourcesAndRuntimeOverride() throws {
+        let settings = AppSettings(configURL: configURL)
+        let previous = NSApp.applicationIconImage
+        defer { NSApp.applicationIconImage = previous }
+        settings.applyAppIcon()
+        func pixels(_ image: NSImage?) throws -> [UInt8] {
+            let image = try XCTUnwrap(image)
+            let size = 128
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+            NSGraphicsContext.current?.imageInterpolation = .high
+            image.draw(in: NSRect(x: 0, y: 0, width: size, height: size),
+                       from: .zero, operation: .copy, fraction: 1)
+            return Array(UnsafeBufferPointer(start: try XCTUnwrap(bitmap.bitmapData),
+                                             count: size * size * 4))
+        }
+        func distance(_ lhs: [UInt8], _ rhs: [UInt8]) -> Double {
+            Double(zip(lhs, rhs).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) /
+                Double(lhs.count * 255)
+        }
+
+        let original = try pixels(NSApp.applicationIconImage)
+        let standard = try pixels(AppIconChoice.standard.image)
+        let waxSeal = try pixels(AppIconChoice.waxSeal.image)
+        XCTAssertGreaterThan(distance(standard, waxSeal), 0.06)
+        settings.appIcon = .waxSeal
+        XCTAssertEqual(try pixels(NSApp.applicationIconImage), original,
+                       "Independent settings must not change the running app")
+        settings.applyAppIcon()
+        let applied = try pixels(NSApp.applicationIconImage)
+        // AppKit may resample the image and discard extra TIFF representations.
+        XCTAssertLessThan(distance(applied, waxSeal), 0.035)
+        XCTAssertGreaterThan(distance(applied, original), 0.06)
+        settings.appIcon = .standard
+        settings.applyAppIcon()
+        XCTAssertEqual(try pixels(NSApp.applicationIconImage), original)
     }
 
     func testDocumentingExistingConfigurationPreservesAssignmentsAndHandwrittenNotes() throws {

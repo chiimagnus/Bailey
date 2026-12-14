@@ -41,6 +41,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppSettings.shared.applyAppIcon()
         NSApp.servicesProvider = self
         sidedShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, NSApp.isActive, NSApp.modalWindow == nil,

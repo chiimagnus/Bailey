@@ -69,6 +69,24 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
+enum AppIconChoice: String, CaseIterable, Identifiable {
+    case standard = "default"
+    case waxSeal = "wax-seal"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: String(localized: "Default", table: "Settings")
+        case .waxSeal: String(localized: "Wax Seal", table: "Settings")
+        }
+    }
+
+    var image: NSImage? {
+        Bundle.main.image(forResource: NSImage.Name(self == .standard ? "AppIcon" : "AppIconWaxSeal"))
+    }
+}
+
 /// File presentation for working-tree changes and commit history in Git; not Files.
 nonisolated enum GitViewMode: String, CaseIterable, Identifiable, Sendable {
     case tree
@@ -163,6 +181,13 @@ final class AppSettings {
     var theme: AppTheme {
         didSet {
             if controlsApplicationAppearance { applyAppearance() }
+            save()
+        }
+    }
+
+    var appIcon: AppIconChoice {
+        didSet {
+            if controlsApplicationAppearance { applyAppIcon() }
             save()
         }
     }
@@ -370,6 +395,7 @@ final class AppSettings {
         })
         shortcutPreferences = ShortcutPreferences(overrides: shortcuts)
         theme = toml["theme"]?.string.flatMap(AppTheme.init(rawValue:)) ?? .system
+        appIcon = toml["app-icon"]?.string.flatMap(AppIconChoice.init(rawValue:)) ?? .standard
         themeDark = Self.knownTheme(
             toml["theme-dark"]?.string,
             dark: true,
@@ -448,6 +474,11 @@ final class AppSettings {
         NSApp?.appearance = theme.nsAppearance
     }
 
+    /// AppKit's runtime override affects the Dock, not the signed app bundle.
+    func applyAppIcon() {
+        NSApp?.applicationIconImage = appIcon == .standard ? nil : appIcon.image
+    }
+
     private func save() {
         do { try persist(exclude: filesExclude) }
         catch { NSLog("bailey: failed to write \(settingsURL.path): \(error)") }
@@ -513,6 +544,8 @@ final class AppSettings {
         section("Appearance and typography")
         setting("theme", TOML.quote(theme.rawValue), TOML.quote(AppTheme.system.rawValue),
                 "Appearance: system, light, dark.")
+        setting("app-icon", TOML.quote(appIcon.rawValue), TOML.quote(AppIconChoice.standard.rawValue),
+                "Dock icon: default, wax-seal.")
         setting("theme-dark", TOML.quote(themeDark), TOML.quote(Theme.defaultDarkThemeName),
                 "Dark palette name from Settings > General.")
         setting("theme-light", TOML.quote(themeLight), TOML.quote(Theme.defaultLightThemeName),

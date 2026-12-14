@@ -2,6 +2,105 @@ import AppKit
 import GhosttyTheme
 import SwiftUI
 
+private struct AppIconSettingsRow: View {
+    let settings: AppSettings
+    @State private var expanded = false
+    @State private var preview: AppIconChoice?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                if !expanded { preview = settings.appIcon }
+                withAnimation(reduceMotion ? nil : .smooth) { expanded.toggle() }
+            } label: {
+                HStack {
+                    Text("App Icon", tableName: "Settings")
+                    Spacer()
+                    image(settings.appIcon, size: 34)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(settings.appIcon.title)
+            .accessibilityIdentifier("bailey.settings.appIcon.toggle")
+
+            if expanded {
+                GeometryReader { geometry in
+                    let center = geometry.size.width / 2
+                    let reduced = reduceMotion
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            ForEach(AppIconChoice.allCases) { icon in
+                                Button { browse(icon) } label: { image(icon, size: 240) }
+                                    .buttonStyle(.plain)
+                                    .frame(width: 155, height: 222)
+                                    .visualEffect { content, proxy in
+                                        let d = (proxy.frame(in: .named("appIconCarousel")).midX - center) / 155
+                                        let t = max(-1, min(1, d))
+                                        return content.scaleEffect(1 - 0.33 * abs(t))
+                                            .rotation3DEffect(.degrees(reduced ? 0 : -49.5 * Double(t)),
+                                                              axis: (x: 0, y: 1, z: 0), perspective: 0.35)
+                                    }
+                                    .accessibilityLabel(icon.title)
+                                    .accessibilityIdentifier("bailey.settings.appIcon.preview.\(icon.rawValue)")
+                                    .id(icon)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .contentMargins(.horizontal, max(0, center - 77.5), for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne))
+                    .scrollPosition(id: $preview, anchor: .center)
+                    .scrollIndicators(.hidden)
+                    .coordinateSpace(name: "appIconCarousel")
+                }
+                .frame(height: 222)
+
+                HStack(spacing: 0) {
+                    ForEach(AppIconChoice.allCases) { icon in
+                        Button { browse(icon) } label: {
+                            Circle().fill(Color.primary.opacity(icon == preview ? 1 : 0.13))
+                                .frame(width: 6, height: 6)
+                                .frame(width: 15, height: 26).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(icon.title)
+                        .accessibilityAddTraits(icon == preview ? .isSelected : [])
+                        .accessibilityIdentifier("bailey.settings.appIcon.page.\(icon.rawValue)")
+                    }
+                }
+                let selected = preview ?? settings.appIcon
+                Button(selected == settings.appIcon ? String(localized: "In the Dock", table: "Settings")
+                                                    : String(localized: "Choose", table: "Settings")) {
+                    settings.appIcon = selected
+                }
+                .buttonStyle(.bordered)
+                .disabled(selected == settings.appIcon)
+                .padding(.bottom, 8)
+                .accessibilityIdentifier("bailey.settings.appIcon.choose")
+            }
+        }
+        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification) { expanded = false })
+    }
+
+    @ViewBuilder private func image(_ icon: AppIconChoice, size: CGFloat) -> some View {
+        if let image = icon.image {
+            Image(nsImage: image).resizable().scaledToFit().frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func browse(_ icon: AppIconChoice) {
+        withAnimation(reduceMotion ? nil : .interpolatingSpring(stiffness: 370, damping: 23)) {
+            preview = icon
+        }
+    }
+}
+
 struct GeneralSettingsSections: View {
     @Bindable var settings: AppSettings
     @Binding var monospaceFontFamilies: [String]?
@@ -34,6 +133,7 @@ struct GeneralSettingsSections: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            AppIconSettingsRow(settings: settings)
         }
 
         Section(String(localized: "Colors", table: "Settings")) {
