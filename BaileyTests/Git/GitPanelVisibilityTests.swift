@@ -254,11 +254,20 @@ final class GitPanelVisibilityTests: XCTestCase {
             XCTAssertTrue(views(host).contains { $0 === peer })
             try verifyHeading(0)
         }
+        let branchLabel = String(localized: "Current branch, \("main")", table: "Sidebar")
+        let graphLabel = String(localized: "GIT GRAPH", table: "Git")
+        let branchFrame = try rowFrame(label: branchLabel)
+        let graphTitleFrame = try rowFrame(label: graphLabel)
+        XCTAssertEqual(branchFrame.minX, graphTitleFrame.minX, accuracy: 1)
+        XCTAssertEqual(branchFrame.height, graphTitleFrame.height, accuracy: 1)
+        XCTAssertGreaterThan(branchFrame.minY, changes.convert(changes.bounds, to: nil).maxY)
+        let controlsHeight = branchFrame.minY - changes.convert(changes.bounds, to: nil).maxY - 3
+        XCTAssertGreaterThan(controlsHeight, 20, "The commit control belongs to the upper body")
         try assertCenteredGraphHeader("Initial layout", viewport: graph)
         try await verifyReadingRoute(changes, peer: graph)
         try await verifyReadingRoute(graph, peer: changes)
-        let available = changes.frame.height + graph.frame.height
-        XCTAssertEqual(changes.frame.height / available, 0.75, accuracy: 0.02,
+        let available = changes.frame.height + controlsHeight + graph.frame.height
+        XCTAssertEqual((changes.frame.height + controlsHeight) / available, 0.75, accuracy: 0.02,
                        "The default allocation must favor Changes")
         func resizeHandle() throws -> NSObject {
             let nodes = (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants)
@@ -351,9 +360,8 @@ final class GitPanelVisibilityTests: XCTestCase {
         try await scroll(changes, to: 0)
         try await adjustGraph("accessibilityPerformIncrement")
         try await adjustGraph("accessibilityPerformIncrement")
-        let chosenFraction = changes.frame.height / (changes.frame.height + graph.frame.height)
+        let chosenFraction = (changes.frame.height + controlsHeight) / (changes.frame.height + controlsHeight + graph.frame.height)
         let changesLabel = String(localized: "CHANGES", table: "Sidebar")
-        let graphLabel = String(localized: "GIT GRAPH", table: "Git")
         try await pressDisclosure(changesLabel, collapsed: true)
         try await pressDisclosure(graphLabel, collapsed: true)
         for height: CGFloat in [780, 560, 900] {
@@ -379,13 +387,29 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertTrue(reopenedAnchors.contains { $0 === reopenedGraph })
         XCTAssertTrue(reopenedAnchors.contains { $0 === changes })
         XCTAssertGreaterThan(reopenedGraph.contentSize.height, 100)
-        XCTAssertEqual(changes.frame.height / (changes.frame.height + reopenedGraph.frame.height),
+        XCTAssertEqual((changes.frame.height + controlsHeight) / (changes.frame.height + controlsHeight + reopenedGraph.frame.height),
                        chosenFraction, accuracy: 0.02, "Reopening must restore the chosen proportion")
         XCTAssertEqual(reopenedGraph.convert(reopenedGraph.bounds, to: nil).minY,
                        host.convert(host.bounds, to: nil).minY, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === changes })
         try await scroll(reopenedGraph, to: 0)
         try await verifyReadingRoute(reopenedGraph, peer: changes)
+
+        let graphHeight = reopenedGraph.frame.height
+        try await pressDisclosure(branchLabel, collapsed: true)
+        XCTAssertTrue(project.gitChangesCollapsed)
+        XCTAssertFalse(project.gitGraphCollapsed)
+        XCTAssertTrue(wheelHosts().isEmpty)
+        XCTAssertGreaterThan(reopenedGraph.frame.height, graphHeight)
+        XCTAssertTrue(project.gitCollapsedSections.contains(.unstaged))
+        try await pressDisclosure(graphLabel, collapsed: true)
+        XCTAssertTrue(project.gitGraphCollapsed)
+        try await pressDisclosure(branchLabel, collapsed: false)
+        XCTAssertFalse(project.gitChangesCollapsed)
+        XCTAssertEqual(attribute(try button(label: changesLabel), "accessibilityValue") as? String, "Collapsed")
+        try await pressDisclosure(graphLabel, collapsed: false)
+        XCTAssertFalse(project.gitGraphCollapsed)
+        XCTAssertEqual(wheelHosts().count, 1)
     }
 
     func testLoadedCodeProjectsAndSplitGitPanelsSwitchUnderRealHistoryLoad() async throws {

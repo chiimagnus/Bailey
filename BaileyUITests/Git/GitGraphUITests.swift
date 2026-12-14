@@ -228,7 +228,7 @@ final class GitGraphUITests: XCTestCase {
         let more = app.descendants(matching: .any)
             .matching(identifier: "bailey.git.branch-menu").firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 12))
-        more.click()
+        more.rightClick()
         XCTAssertFalse(app.menuItems["Manage Remotes…"].exists,
                        "Repository configuration must not create a separate sheet in Git Graph")
         XCTAssertFalse(app.menuItems["Open Remote in Browser"].exists,

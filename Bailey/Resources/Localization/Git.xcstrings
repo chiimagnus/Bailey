@@ -639,12 +639,22 @@
     "Resize Git Graph" : {
       "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "调整 Git 图谱高度"}}}
     },
-    "GIT CHANGES" : {
+    "No commits yet" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Git 更改"
+            "value" : "暂无提交"
+          }
+        }
+      }
+    },
+    "Right-click to switch or create branch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右键切换或创建分支"
           }
         }
       }

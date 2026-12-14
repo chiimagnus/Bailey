@@ -56,6 +56,7 @@ struct GitPanel: View {
     @State private var remoteDiscardPreparation: Task<Void, Never>?
     @State private var scrollFocus = GitScrollFocus()
     @State private var changesContentHeight: CGFloat?
+    @State private var changesControlsHeight: CGFloat = 0
     @State private var changesViewportFraction: CGFloat?
     @GestureState private var graphResizeTranslation: CGFloat?
     @State private var remoteURLs: [String: String] = [:]
@@ -146,6 +147,7 @@ struct GitPanel: View {
         )
     }
 
+    private var changesCollapsed: Bool { project?.gitChangesCollapsed ?? false }
     private var graphCollapsed: Bool { project?.gitGraphCollapsed ?? false }
 
     private var isGitActive: Bool {
@@ -174,7 +176,9 @@ struct GitPanel: View {
         let statisticsRequest = hasCurrentPanelTarget && lineStatisticsEnabled ? model.changeLineCountsRequest : nil
         let _ = themeChanges.revision
         VStack(spacing: 0) {
-            header.disabled(!hasCurrentPanelTarget)
+            if !hasCurrentPanelTarget || !model.isRepo {
+                header.disabled(!hasCurrentPanelTarget)
+            }
             operationFailureBanner.disabled(!hasCurrentPanelTarget)
 
             if !hasCurrentPanelTarget {
@@ -201,9 +205,7 @@ struct GitPanel: View {
                         } else if let detailError = model.detailError {
                             statusWarning(detailError, isDetail: true)
                         }
-                        repositoryOperationBanner
-                        commitBox
-                        changeList
+                        repositoryRegions
                     }
                 }
                 .disabled(!hasCurrentPanelTarget)
@@ -258,87 +260,141 @@ struct GitPanel: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            if model.isRepo {
-                branchMenu
-                trackingSummary
-            } else {
-                Image(systemName: "arrow.triangle.branch")
-                    .panelFont(size: 11, weight: .medium)
-                    .foregroundStyle(themeAccent)
-                headerTitle(String(localized: "Git Manager", table: "Sidebar"))
-            }
-            // User operations surface progress in their initiating control.
-            // Keep repository discovery here because it has no trigger button.
-            if model.isResolvingInitialStatus || model.needsCoreVerification {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.6)
-                    .frame(width: 12, height: 12)
-                    .accessibilityLabel(String(localized: "Refreshing Git status", table: "Sidebar"))
-            }
-            if preparingDiscard {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel(String(localized: "Verifying remote files", table: "Sidebar"))
-            }
+            Image(systemName: "arrow.triangle.branch")
+                .panelFont(size: 11, weight: .medium)
+                .foregroundStyle(themeAccent)
+            Text("Git Manager", tableName: "Sidebar")
+                .panelFont(size: 12, weight: .semibold)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            headerProgress
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
 
-    private func headerTitle(_ title: String) -> some View {
-        Text(title)
-            .panelFont(size: 12, weight: .semibold)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder
+    private var headerProgress: some View {
+        if model.isResolvingInitialStatus || model.needsCoreVerification {
+            ProgressView()
+                .controlSize(.small)
+                .scaleEffect(0.6)
+                .frame(width: 12, height: 12)
+                .accessibilityLabel(String(localized: "Refreshing Git status", table: "Sidebar"))
+        }
+        if preparingDiscard {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel(String(localized: "Verifying remote files", table: "Sidebar"))
+        }
     }
 
-    private var branchMenu: some View {
-        Menu {
-            if !model.branches.isEmpty {
-                ForEach(model.branches, id: \.self) { branch in
-                    let expectedOID = model.refsByName["refs/heads/" + branch]?.oid
-                    Button {
-                        switchBranchSafely(to: branch, expectedOID: expectedOID)
-                    } label: {
-                        if branch == model.branch {
-                            Label(branch, systemImage: "checkmark")
-                        } else {
-                            Text(branch)
-                        }
+    private static let regionHeaderFontSize: CGFloat = 10
+
+    // The branch and Graph are the only top-level disclosures. Their row
+    // metrics are shared; file-status sections retain their own chevrons.
+    private func regionHeader<Trailing: View>(
+        _ region: GitScrollFocus.Region, title: String, accessibilityLabel: String,
+        count: Int, collapsed: Bool, @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                toggleRegion(region, collapsed: collapsed)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: title)
+                        .lineLimit(1)
+                    if count > 0, region == .graph || collapsed {
+                        Text(count, format: .number)
+                            .panelFont(size: Self.regionHeaderFontSize, weight: .medium)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                            .fixedSize()
                     }
-                    .disabled(branch == model.branch || model.isBusy || !model.canUseCurrentReferences)
+                    Spacer(minLength: 0)
                 }
-                Divider()
+                .frame(height: PanelSectionHeader.rowHeight(panelFontScale))
+                .contentShape(Rectangle())
             }
-            Button(String(localized: "Create New Branch…", table: "Sidebar")) {
-                presentCreateBranchDialog()
-            }
-            .disabled(model.isBusy || !model.canUseCurrentReferences)
-            repositoryMenuActions
-        } label: {
-            HStack(spacing: 6) {
-                ZStack {
-                    Image(systemName: "arrow.triangle.branch")
-                        .panelFont(size: 11, weight: .medium)
-                        .foregroundStyle(themeAccent)
-                        .opacity(operationIsLoading(.branchMenu) ? 0 : 1)
-                    if operationIsLoading(.branchMenu) {
-                        operationProgressView()
-                    }
-                }
-                headerTitle(model.branch ?? String(localized: "Detached HEAD", table: "Sidebar"))
-            }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityIdentifier(region == .changes ? "bailey.git.branch-menu" : "bailey.git.graph.header")
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+
+            trailing()
+                .contentShape(Rectangle())
+                .onTapGesture { toggleRegion(region, collapsed: collapsed) }
         }
-        .buttonStyle(.plain)
-        .pointerStyle(model.canUseCurrentStatus ? .link : .default)
-        .tooltip(String(localized: "Switch or Create Branch", table: "Sidebar"))
-        .disabled(!model.canUseCurrentStatus)
-        .accessibilityIdentifier("bailey.git.branch-menu")
-        .accessibilityLabel(
-            String(localized: "Current branch, \(model.branch ?? String(localized: "detached HEAD", table: "Sidebar"))", table: "Sidebar")
-        )
+        .panelFont(size: Self.regionHeaderFontSize, weight: .semibold)
+        .foregroundStyle(Color.secondary.opacity(0.7))
+        .frame(height: PanelSectionHeader.rowHeight(panelFontScale))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "\(title), \(count) items", table: "Sidebar"))
+        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+    }
+
+    private func toggleRegion(_ region: GitScrollFocus.Region, collapsed: Bool) {
+        let manuallyCollapsed = region == .changes ? changesCollapsed : graphCollapsed
+        if scrollFocus.reading != nil, collapsed, !manuallyCollapsed {
+            restoreReadingSpace()
+            return
+        }
+        scrollFocus.reset()
+        if region == .changes {
+            project?.gitChangesCollapsed = !manuallyCollapsed
+        } else {
+            project?.gitGraphCollapsed = !manuallyCollapsed
+        }
+    }
+
+    private func branchHeader(collapsed: Bool) -> some View {
+        let title = model.branch ?? String(localized: "Detached HEAD", table: "Sidebar")
+        return regionHeader(
+            .changes, title: title,
+            accessibilityLabel: String(localized: "Current branch, \(title)", table: "Sidebar"),
+            count: model.totalChangeCount, collapsed: collapsed
+        ) {
+            HStack(spacing: 4) {
+                trackingSummary
+                if operationIsLoading(.branchMenu) { operationProgressView() }
+                headerProgress
+            }
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if model.canUseCurrentStatus { branchMenuActions }
+        }
+        .tooltip(String(localized: "Right-click to switch or create branch", table: "Git"))
+    }
+
+    @ViewBuilder
+    private var branchMenuActions: some View {
+        if !model.branches.isEmpty {
+            ForEach(model.branches, id: \.self) { branch in
+                let expectedOID = model.refsByName["refs/heads/" + branch]?.oid
+                Button {
+                    switchBranchSafely(to: branch, expectedOID: expectedOID)
+                } label: {
+                    if branch == model.branch {
+                        Label(branch, systemImage: "checkmark")
+                    } else {
+                        Text(branch)
+                    }
+                }
+                .disabled(branch == model.branch || model.isBusy || !model.canUseCurrentReferences)
+            }
+            Divider()
+        }
+        Button(String(localized: "Create New Branch…", table: "Sidebar")) {
+            presentCreateBranchDialog()
+        }
+        .disabled(model.isBusy || !model.canUseCurrentReferences)
+        repositoryMenuActions
     }
 
     @ViewBuilder
@@ -400,7 +456,7 @@ struct GitPanel: View {
         if let upstream = model.upstream {
             HStack(spacing: 4) {
                 Text(verbatim: upstream)
-                    .panelFont(size: 9.5)
+                    .panelFont(size: Self.regionHeaderFontSize)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1564,7 +1620,7 @@ struct GitPanel: View {
 
     // The default allocation favors Changes without wasting space on short lists.
     // An explicit resize overrides it until the handle is double-clicked or the panel is remounted.
-    private var changeList: some View {
+    private var repositoryRegions: some View {
         let changes = changesDisplay
         let selected = model.selectedChanges
         let allowsBatchMutation = selected.count < 2 || (
@@ -1572,12 +1628,13 @@ struct GitPanel: View {
                 && changes.selections.uniquelyContains(selected)
         )
         let graphCommits = model.graphCommits
-        let showsGraph = model.hasHead || !graphCommits.isEmpty
-        let graphExpanded = showsGraph && !graphCollapsed
+        let changesExpanded = !changesCollapsed
+        let graphExpanded = !graphCollapsed
+        let bothExpanded = changesExpanded && graphExpanded
         return GeometryReader { geometry in
             let headerHeight = PanelSectionHeader.viewportHeight(panelFontScale)
-            let available = max(0, geometry.size.height - headerHeight)
-            let minimumChanges = min(available / 4, TreeRowStyle.rowHeight(panelFontScale) * 2)
+            let available = max(0, geometry.size.height - 2 * headerHeight)
+            let minimumChanges = min(available / 4, changesControlsHeight + TreeRowStyle.rowHeight(panelFontScale) * 2)
             let minimumGraph = min(available - minimumChanges,
                                    RecentCommitsView.commitRowHeight(panelFontScale) * 2)
             let maximumChanges = available - minimumGraph
@@ -1585,82 +1642,70 @@ struct GitPanel: View {
                 min(max($0, minimumChanges), maximumChanges)
             }
             let baseline = changesViewportFraction.map { clamped($0 * available) }
-                ?? min(changesContentHeight ?? .infinity, available * 0.75, maximumChanges)
+                ?? min(changesControlsHeight + (changesContentHeight ?? .infinity), available * 0.75, maximumChanges)
             let split = GitScrollFocus.Split(
                 available: available,
                 baselineChangesHeight: graphResizeTranslation.map { clamped(baseline + $0) } ?? baseline,
-                changesHeaderHeight: headerHeight
+                headerHeight: headerHeight
             )
             let layout = scrollFocus.layout(in: split)
-            let readingRegion = layout.reading?.region
-            let height = layout.baselineChangesHeight
-            let changesVisible = layout.changesVisible
-            let graphVisible = layout.graphVisible
-            let graphHidden = layout.graphHidden
-            let changesHidden = layout.changesHidden
+            let readingRegion = bothExpanded ? layout.reading?.region : nil
+            let changesVisible = bothExpanded ? layout.changesVisible : available
+            let graphVisible = bothExpanded ? layout.graphVisible : available
+            let graphHidden = bothExpanded && layout.graphHidden
+            let changesHidden = bothExpanded && layout.changesHidden
+            let graphTitle = String(localized: "GIT GRAPH", table: "Git")
             VStack(spacing: 0) {
-                ZStack(alignment: .top) {
-                    changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
-                                  width: geometry.size.width)
-                        .frame(height: graphExpanded ? (readingRegion == .graph ? height : changesVisible) : nil)
-                        .frame(maxHeight: graphExpanded ? nil : .infinity)
-                        .frame(height: graphExpanded ? changesVisible : nil, alignment: .top)
-                        .clipped()
-                        .contentShape(Rectangle())
-                        .opacity(changesHidden ? 0 : 1)
-                        .accessibilityHidden(changesHidden)
-                        .allowsHitTesting(!changesHidden)
-                    if changesHidden {
-                        PanelSectionHeader(
-                            title: String(localized: "GIT CHANGES", table: "Git"),
-                            count: model.totalChangeCount,
-                            isCollapsed: Binding(get: { true }, set: { _ in restoreReadingSpace() }),
-                            actions: [],
-                            isViewportHeader: true
-                        )
-                        .padding(.horizontal, 6)
+                branchHeader(collapsed: changesCollapsed || changesHidden)
+                if changesExpanded {
+                    VStack(spacing: 0) {
+                        VStack(spacing: 0) {
+                            repositoryOperationBanner
+                            commitBox
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                            changesControlsHeight = $0
+                        }
+                        changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
+                                      width: geometry.size.width)
+                        .frame(maxHeight: .infinity)
                     }
+                    .frame(height: readingRegion == .graph ? layout.baselineChangesHeight : changesVisible)
+                    .frame(height: changesVisible, alignment: .top)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(changesHidden)
+                    .allowsHitTesting(!changesHidden)
                 }
-                if showsGraph {
-                    PanelSectionHeader(
-                        title: String(localized: "GIT GRAPH", table: "Git"),
-                        count: graphCommits.count,
-                        isCollapsed: Binding(
-                            get: { graphCollapsed || graphHidden },
-                            set: { collapsed in
-                                if scrollFocus.reading != nil {
-                                    restoreReadingSpace()
-                                } else {
-                                    project?.gitGraphCollapsed = collapsed
-                                }
-                            }
-                        ),
-                        actions: [],
-                        actionsDisabled: model.isBusy,
-                        isViewportHeader: true
-                    )
-                    .padding(.horizontal, 6)
-                    .overlay(alignment: .top) {
-                        if graphExpanded, readingRegion == nil, available > 0 {
-                            graphResizeHandle { translation in
-                                changesViewportFraction = clamped(baseline + translation) / available
-                            }
+                regionHeader(.graph, title: graphTitle, accessibilityLabel: graphTitle,
+                             count: graphCommits.count, collapsed: graphCollapsed || graphHidden) {
+                    EmptyView()
+                }
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Color(nsColor: Theme.divider))
+                        .frame(height: 1)
+                        .allowsHitTesting(false)
+                    if bothExpanded, readingRegion == nil, available > 0 {
+                        graphResizeHandle { translation in
+                            changesViewportFraction = clamped(baseline + translation) / available
                         }
                     }
-                    if graphExpanded {
-                        graphScroll(graphCommits, width: geometry.size.width)
-                            .frame(height: readingRegion == .changes ? available - height : graphVisible)
-                            .frame(height: graphVisible, alignment: .top)
-                            .clipped()
-                            .contentShape(Rectangle())
-                            .accessibilityHidden(graphHidden)
-                            .allowsHitTesting(!graphHidden)
-                    }
+                }
+                if graphExpanded {
+                    graphScroll(graphCommits, width: geometry.size.width)
+                        .frame(height: readingRegion == .changes ? available - layout.baselineChangesHeight : graphVisible)
+                        .frame(height: graphVisible, alignment: .top)
+                        .clipped()
+                        .contentShape(Rectangle())
+                        .accessibilityHidden(graphHidden)
+                        .allowsHitTesting(!graphHidden)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background {
-                if graphExpanded && settings.gitSmartScroll && hasCurrentPanelTarget && graphResizeTranslation == nil {
+                if bothExpanded && settings.gitSmartScroll && hasCurrentPanelTarget && graphResizeTranslation == nil {
                     GitScrollWheelHost(focus: scrollFocus, split: split, layout: layout,
                                        restoreAnimation: readingRestoreAnimation)
                 }
@@ -1671,8 +1716,19 @@ struct GitPanel: View {
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
                 if note.object as? NSWindow === manager.attachedWindow { scrollFocus.reset() }
             }
-            .onChange(of: graphExpanded) { _, expanded in
+            .onChange(of: bothExpanded) { _, expanded in
                 if !expanded { scrollFocus.reset() }
+            }
+            .onChange(of: changesExpanded) { _, expanded in
+                if !expanded {
+                    isCommitFieldFocused = false
+                    if lastKeyboardRegion == .changes {
+                        lastKeyboardRegion = .graph
+                        focusGitChanges()
+                    }
+                }
+            }
+            .onChange(of: graphExpanded) { _, expanded in
                 if !expanded, lastKeyboardRegion == .graph {
                     lastKeyboardRegion = .changes
                     focusGitChanges()
@@ -1690,9 +1746,7 @@ struct GitPanel: View {
     }
 
     private func graphResizeHandle(resize: @escaping (CGFloat) -> Void) -> some View {
-        Rectangle()
-            .fill(Color(nsColor: Theme.divider))
-            .frame(height: 1)
+        Color.clear
             .frame(height: 7)
             .contentShape(Rectangle())
             .pointerStyle(.rowResize)
@@ -1911,7 +1965,9 @@ struct GitPanel: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 16)
                     } else {
-                        Text(String(localized: "Unable to read Git history.", table: "Git"))
+                        Text(model.hasHead
+                             ? String(localized: "Unable to read Git history.", table: "Git")
+                             : String(localized: "No commits yet", table: "Git"))
                             .panelFont(size: 11)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
@@ -2069,17 +2125,18 @@ struct GitPanel: View {
     }
 
     private func focusGitChanges() {
-        guard isGitActive, hasCurrentPanelTarget else { return }
+        guard isGitActive, hasCurrentPanelTarget, !changesCollapsed || !graphCollapsed else { return }
         let visible = changesDisplay.selections
-        if !visible.isEmpty, selectedChange.map({ visible.contains($0) }) != true {
+        if !changesCollapsed, !visible.isEmpty, selectedChange.map({ visible.contains($0) }) != true {
             selectedChange = visible.first
         }
         let prefersGraph = !graphCollapsed && (
-            scrollFocus.reading?.region == .graph
+            changesCollapsed || scrollFocus.reading?.region == .graph
                 || (scrollFocus.reading == nil && (lastKeyboardRegion == .graph || visible.isEmpty))
         )
         let owner = prefersGraph && graphKeyboardOwner.view?.window != nil
             ? graphKeyboardOwner : keyboardOwner
+        guard owner !== keyboardOwner || !changesCollapsed else { return }
         if let tree = owner.view, let project {
             manager.registerTreeResponder(tree, for: .git, in: project)
         }
@@ -2438,12 +2495,18 @@ struct GitPanel: View {
     }
 
     private var cleanState: some View {
-        inlinePlaceholder(
-            icon: model.ahead > 0 || model.behind > 0 ? "arrow.triangle.2.circlepath" : "checkmark.circle",
-            text: model.ahead > 0 || model.behind > 0
-                ? String(localized: "Working tree clean, sync is pending", table: "Sidebar")
-                : String(localized: "Working tree clean", table: "Sidebar")
-        )
+        let pending = model.ahead > 0 || model.behind > 0
+        return HStack(spacing: 6) {
+            Image(systemName: pending ? "arrow.triangle.2.circlepath" : "checkmark.circle")
+            Text(pending ? String(localized: "Working tree clean, sync is pending", table: "Sidebar")
+                 : String(localized: "Working tree clean", table: "Sidebar"))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .panelFont(size: 10.5)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
     }
 
     private func row(
@@ -2992,21 +3055,6 @@ struct GitPanel: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func inlinePlaceholder(icon: String, text: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .panelFont(size: 18, weight: .light)
-                .foregroundStyle(.quaternary)
-            Text(verbatim: text)
-                .panelFont(size: 10.5)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .padding(.horizontal, 12)
-    }
-
     private var notRepository: some View {
         VStack(spacing: 9) {
             Spacer()
@@ -3095,7 +3143,7 @@ struct GitPanel: View {
 
     private func badge(_ text: String, label: String) -> some View {
         Text(verbatim: text)
-            .panelFont(size: 10, weight: .medium)
+            .panelFont(size: Self.regionHeaderFontSize, weight: .medium)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)

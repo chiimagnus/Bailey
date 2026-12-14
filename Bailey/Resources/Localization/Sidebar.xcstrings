@@ -1508,16 +1508,6 @@
         }
       }
     },
-    "Switch or Create Branch" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换或创建分支"
-          }
-        }
-      }
-    },
     "Undo Rename" : {
       "localizations" : {
         "zh-Hans" : {

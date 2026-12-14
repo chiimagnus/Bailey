@@ -12,7 +12,6 @@ struct PanelSectionHeader: View {
     @Binding var isCollapsed: Bool
     let actions: [PanelInlineActions.Action]
     var actionsDisabled = false
-    var isViewportHeader = false
     /// When set, a small "?" after the title opens this in a popover.
     var helpText: String?
     var menuActions: [MenuAction] = []
@@ -25,7 +24,7 @@ struct PanelSectionHeader: View {
     @Environment(\.panelFontScale) private var fontScale
 
     private static let bottomPadding: CGFloat = 3
-    private static func rowHeight(_ scale: CGFloat) -> CGFloat { 16 * max(1, scale) }
+    static func rowHeight(_ scale: CGFloat) -> CGFloat { 16 * max(1, scale) }
     static func viewportHeight(_ scale: CGFloat) -> CGFloat { rowHeight(scale) + 2 * bottomPadding }
 
     var body: some View {
@@ -100,7 +99,7 @@ struct PanelSectionHeader: View {
         // Fixed height so the taller hover buttons don't grow the header.
         .frame(height: Self.rowHeight(fontScale))
         .padding(.horizontal, 8)
-        .padding(.top, isViewportHeader ? Self.bottomPadding : 8)
+        .padding(.top, 8)
         .padding(.bottom, Self.bottomPadding)
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }

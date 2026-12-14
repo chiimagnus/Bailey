@@ -570,7 +570,7 @@ final class GitGraphGeometryUITests: XCTestCase {
 
         let more = app.descendants(matching: .any).matching(identifier: "bailey.git.branch-menu").firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 12))
-        more.click()
+        more.rightClick()
         let fetch = app.menuItems["Fetch"]
         XCTAssertTrue(fetch.waitForExistence(timeout: 8))
         XCTAssertTrue(fetch.isEnabled)

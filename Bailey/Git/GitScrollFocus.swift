@@ -10,7 +10,7 @@ final class GitScrollFocus {
     struct Split: Equatable {
         let available: CGFloat
         let baselineChangesHeight: CGFloat
-        let changesHeaderHeight: CGFloat
+        let headerHeight: CGFloat
 
         var baseline: CGFloat { min(max(0, baselineChangesHeight), available) }
     }
@@ -24,7 +24,7 @@ final class GitScrollFocus {
     struct Layout: Equatable {
         let available: CGFloat
         let baselineChangesHeight: CGFloat
-        let changesHeaderHeight: CGFloat
+        let headerHeight: CGFloat
         let reading: Reading?
 
         var changesVisible: CGFloat {
@@ -36,10 +36,18 @@ final class GitScrollFocus {
         var changesHidden: Bool { reading?.region == .graph && reading?.progress == 1 }
         var graphHidden: Bool { reading?.region == .changes && reading?.progress == 1 }
 
+        // Both fixed headers are outside the body-height budget.
+        func region(at y: CGFloat) -> Region? {
+            if y >= headerHeight, y < headerHeight + changesVisible { return .changes }
+            let graphTop = 2 * headerHeight + changesVisible
+            if y >= graphTop, y < 2 * headerHeight + available { return .graph }
+            return nil
+        }
+
         func collapseDistance(for region: Region) -> CGFloat {
             switch region {
             case .changes: available - baselineChangesHeight
-            case .graph: max(0, baselineChangesHeight - changesHeaderHeight)
+            case .graph: baselineChangesHeight
             }
         }
     }
@@ -64,7 +72,7 @@ final class GitScrollFocus {
     func layout(in split: Split) -> Layout {
         let base = reading.map { $0.baselineFraction * split.available } ?? split.baseline
         return Layout(available: split.available, baselineChangesHeight: base,
-                      changesHeaderHeight: split.changesHeaderHeight, reading: reading)
+                      headerHeight: split.headerHeight, reading: reading)
     }
 
     /// Positive distance scrolls toward the end of the document. Allocate it
