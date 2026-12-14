@@ -10620,6 +10620,10 @@ final class NativeDiffTabTests: XCTestCase {
     }
 
     func testSplitDiffSynchronizesHorizontalAndVerticalScrolling() async throws {
+        let settings = AppSettings.shared
+        let previousWrapMode = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = previousWrapMode }
         let directory = try repository()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("wide.txt")

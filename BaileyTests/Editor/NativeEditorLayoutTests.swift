@@ -1808,6 +1808,10 @@ final class NativeEditorLayoutTests: XCTestCase {
     }
 
     func testSourceRestoresScrollSelectionAndResizesWithoutRecreatingDocument() async throws {
+        let settings = AppSettings.shared
+        let previousWrapMode = settings.editorWrapMode
+        settings.editorWrapMode = .off
+        defer { settings.editorWrapMode = previousWrapMode }
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
         let text = String(repeating: "let value = 1 // " + String(repeating: "wide", count: 40) + "\n",
                           count: 1_000)

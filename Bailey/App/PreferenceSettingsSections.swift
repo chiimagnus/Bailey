@@ -260,6 +260,7 @@ struct TextEditorSettingsSections: View {
                     Text(width.title).tag(width)
                 }
             }
+            .accessibilityIdentifier("bailey.settings.longLineDisplayWidth")
             Text(String(localized: "Limits display only, never file content. Show all wraps lines beyond 24,576 pt.", table: "Settings"))
                 .font(.callout)
                 .foregroundStyle(.secondary)

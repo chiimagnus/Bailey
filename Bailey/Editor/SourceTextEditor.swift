@@ -108,7 +108,7 @@ struct SourceTextEditor: NSViewRepresentable {
         let textView = FocusReportingTextView(contentStorage: file.nativeContentStorage,
                                               undoManager: file.documentUndoManager)
         if let snapshot = file.preparedLineWidths {
-            if !wrapLines, snapshot.font.isEqual(font) {
+            if snapshot.font.isEqual(font) {
                 _ = textView.installPreparedLineWidths(snapshot.widths, font: font)
             }
             file.preparedLineWidths = nil
@@ -220,6 +220,7 @@ struct SourceTextEditor: NSViewRepresentable {
     static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
         guard let container = container as? SourceEditorContainer,
               container.scrollView.superview === container else { return }
+        (container.scrollView.documentView as? NativeCodeTextView)?.cancelSourceWidthPreparation()
         (container.scrollView.documentView as? FocusReportingTextView)?.onBecomeFirstResponder = nil
         (container.scrollView.documentView as? FocusReportingTextView)?.onResignFirstResponder = nil
         (container.scrollView.documentView as? FocusReportingTextView)?.onFileHistory = nil
@@ -272,9 +273,9 @@ struct SourceTextEditor: NSViewRepresentable {
         }
         textView.insertionPointColor = palette.insertionPoint
         textView.selectedLineHighlightColor = palette.lineHighlight
-        if reconfigureWidth {
+        if reconfigureWidth || textView.isPreparingSourceWidths {
             textView.longLineDisplayWidth = longLineDisplayWidth
-            textView.configureWrapping(wrapLines, viewportWidth: scrollView.contentView.bounds.width)
+            textView.configureSourceWrapping(wrapLines, viewportWidth: scrollView.contentView.bounds.width)
         }
         if let gutter = textView.gutterView {
             gutter.backgroundColor = palette.background
