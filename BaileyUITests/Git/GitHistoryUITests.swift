@@ -4,6 +4,119 @@ import XCTest
 
 @MainActor
 final class GitHistoryUITests: XCTestCase {
+    func testHistoricalMultilineTOMLColorsAllVisibleRowsBeforeAndAfterScrolling() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\n")
+        // Three separated hunks of a multiline string, including context whose
+        // opening quote is folded away, replacement rows and inserted rows.
+        func revision(revised: Bool) -> Data {
+            var lines: [String] = []
+            for block in 0..<16 {
+                lines += ["[[tasks]]", "id = \"task-\(block)\"", "note = \"\"\""]
+                for row in 0..<12 {
+                    let changed = (block == 4 && row == 4) || (block == 8 && (2...6).contains(row))
+                        || (block == 12 && (2...7).contains(row))
+                    let side = changed ? (revised ? "NEW" : "OLD") : "CONTEXT"
+                    lines.append("STRING_ROW_\(block)_\(row) \(side) 中文 continuation of a multiline string with sufficient visible glyphs \\")
+                    if revised && changed && row == 4 {
+                        lines.append("STRING_ROW_\(block)_insert NEW 中文 additional multiline string content for this replacement \\")
+                    }
+                }
+                lines += ["\"\"\"", ""]
+            }
+            return Data(lines.joined(separator: "\n").utf8)
+        }
+        let old = revision(revised: false), new = revision(revised: true)
+        let path = ".github/features/example/todo.toml"
+        let file = try fixture.file(path, text: String(decoding: old, as: UTF8.self))
+        try fixture.initializeGit()
+        try new.write(to: file, options: .atomic)
+        try fixture.git(["add", "--", path])
+        try fixture.git(["commit", "-qm", "Historical TOML change"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        try showHistoricalFile(file, commit: "Historical TOML change", fixture: fixture, app: app)
+        historicalFileRow(file, fixture: fixture, window: window).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
+        let editor = window.textViews["bailey.diff.canonical"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (editor.value as? String)?.contains("STRING_ROW_4_4 OLD") == true
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        func capture(_ name: String, atBottom: Bool = false) throws {
+            var lastShot: XCUIScreenshot?
+            var report = "No stable visible string rows"
+            func sample() -> Bool {
+                let windowFrame = window.frame, editorFrame = editor.frame
+                let shot = window.screenshot()
+                lastShot = shot
+                guard editor.frame == editorFrame, let bitmap = NSBitmapImageRep(data: shot.pngRepresentation) else { return false }
+                let viewport = window.scrollViews.containing(.textView, identifier: "bailey.diff.canonical")
+                    .firstMatch.frame.intersection(windowFrame)
+                let rows = (editor.value as? String ?? "").components(separatedBy: "\n").dropLast()
+                let rowHeight = editorFrame.height / CGFloat(rows.count)
+                let sx = CGFloat(bitmap.pixelsWide) / windowFrame.width
+                let sy = CGFloat(bitmap.pixelsHigh) / windowFrame.height
+                let x0 = Int((editorFrame.minX + 10 - windowFrame.minX) * sx)
+                let x1 = Int((min(editorFrame.minX + 200, viewport.maxX - 16) - windowFrame.minX) * sx)
+                var checked = 0, oldRows = 0, newRows = 0
+                var failures: [String] = []
+                for (index, row) in rows.enumerated() where row.hasPrefix("STRING_ROW_") {
+                    let top = editorFrame.minY + CGFloat(index) * rowHeight
+                    let bottom = top + rowHeight
+                    guard top >= viewport.minY, bottom <= viewport.maxY else { continue }
+                    let y0 = Int((top + 2 - windowFrame.minY) * sy)
+                    let y1 = Int((bottom - 2 - windowFrame.minY) * sy)
+                    guard x0 >= 0, x1 <= bitmap.pixelsWide, x1 > x0,
+                          y0 >= 0, y1 <= bitmap.pixelsHigh, y1 > y0 else { continue }
+                    var ink = 0, cyan = 0
+                    for y in stride(from: y0, to: y1, by: 2) {
+                        for x in stride(from: x0, to: x1, by: 2) {
+                            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                            let brightness = min(color.greenComponent, color.blueComponent)
+                            if brightness > 0.55 {
+                                ink += 1
+                                if brightness - color.redComponent > 0.15 { cyan += 1 }
+                            }
+                        }
+                    }
+                    if ink <= 100 || Double(cyan) / Double(max(ink, 1)) <= 0.7 {
+                        failures.append("row \(index): \(cyan)/\(ink)")
+                    }
+                    checked += 1
+                    if row.contains(" OLD ") { oldRows += 1 }
+                    if row.contains(" NEW ") { newRows += 1 }
+                }
+                let positionError = atBottom ? abs(editorFrame.maxY - viewport.maxY) : abs(editorFrame.minY - viewport.minY)
+                report = "\(name): \(checked) rows; position error=\(positionError); failures=\(failures)"
+                return checked > 10 && oldRows > 0 && newRows > 0 && failures.isEmpty && positionError <= 3
+            }
+            let painted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sample() }, object: nil)
+            let result = XCTWaiter.wait(for: [painted], timeout: 8)
+            if let shot = lastShot {
+                let attachment = XCTAttachment(screenshot: shot)
+                attachment.name = name
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            print("TOML_NATIVE_FRAME \(report)")
+            XCTAssertEqual(result, .completed, report)
+        }
+        try capture("historical-initial")
+        try capture("historical-initial-next")
+        editor.scroll(byDeltaX: 0, deltaY: -1300)
+        try capture("historical-deep", atBottom: true)
+        editor.scroll(byDeltaX: 0, deltaY: 1300)
+        try capture("historical-return")
+        XCTAssertEqual(try Data(contentsOf: file), new)
+    }
+
     func testRealLFSHistoryStagedAndWorktreeShowCSVAcrossNativeDiffTabs() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let lfsBin = "/opt/homebrew/bin"

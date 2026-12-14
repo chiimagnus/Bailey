@@ -3949,8 +3949,7 @@ final class NativeDiffTabTests: XCTestCase {
                   let view = findNativeTextView(in: surface, editable: false) else { return false }
             let location = (view.string as NSString).range(of: "let value12000").location
             guard location != NSNotFound else { return false }
-            return SyntaxForegroundRun.installed(in: IndexSet(integer: location),
-                                                 on: view.nativeLayoutManager).first?.color == keyword
+            return view.textStorage?.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor == keyword
         }
         try await wait({ hasColoredKeyword() }, timeout: 20)
 
@@ -8491,17 +8490,48 @@ final class NativeDiffTabTests: XCTestCase {
             pane.setReviewSyntax(paint)
             pane.applyTypography(font: font, paragraphStyle: style, textColor: .systemBlue)
             pane.presentReview(document, id: id, font: font, color: .systemBlue)
-            // Reapply viewport foreground if AppKit invalidated its rendering attributes.
+            // Theme publication remaps only the currently requested syntax ink.
             pane.setReviewSyntax(paint)
-            XCTAssertEqual(SyntaxForegroundRun.installed(
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
+                                             effectiveRange: nil) as? NSColor, .systemPink)
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemBlue)
+            XCTAssertTrue(SyntaxForegroundRun.installed(
                 in: IndexSet(integersIn: try XCTUnwrap(Range(keyword))),
-                on: pane.textView.nativeLayoutManager), paint)
+                on: pane.textView.nativeLayoutManager).isEmpty)
+            pane.setReviewSyntax([])
             XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
                                              effectiveRange: nil) as? NSColor, .systemBlue)
             XCTAssertEqual(pane.renderedDisplayID, id)
             XCTAssertTrue(pane.textView.textStorage === storage)
             XCTAssertEqual(pane.textView.string, document.text)
         }
+    }
+
+    func testReviewForegroundSeparatesOrdinaryAndExceptionalNativeParagraphs() throws {
+        let limit = SourceContentStorage.paragraphLimit
+        let source = "ordinary\n" + String(repeating: "a", count: limit / 2) + "\u{2028}"
+            + String(repeating: "b", count: limit / 2) + "\nfollowing\n"
+        let document = DiffComputation.compute(oldText: "", newText: source).unified
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let id = UUID()
+        pane.presentReview(document, id: id, font: font, color: .black)
+        let view = pane.textView
+        let storage = try XCTUnwrap(view.textStorage)
+        let text = storage.string as NSString
+        let ordinary = text.range(of: "ordinary"), exceptional = text.range(of: "bbb")
+        let runs = [ordinary, exceptional].map { SyntaxForegroundRun(range: $0, color: .systemPink) }
+        let coverage = IndexSet(integersIn: try XCTUnwrap(Range(exceptional)))
+        XCTAssertGreaterThan(text.paragraphRange(for: exceptional).length, limit,
+                             "U+2028 divides visual lines, not the native paragraph")
+        pane.setReviewSyntax(runs)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: ordinary.location, effectiveRange: nil) as? NSColor, .systemPink)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: exceptional.location, effectiveRange: nil) as? NSColor, .black)
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: coverage, on: view.nativeLayoutManager), [runs[1]])
+        pane.setReviewSyntax([])
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: ordinary.location, effectiveRange: nil) as? NSColor, .black)
+        XCTAssertTrue(SyntaxForegroundRun.installed(in: coverage, on: view.nativeLayoutManager).isEmpty)
+        XCTAssertEqual(storage.string, document.text)
     }
 
     func testReadonlySyntaxRestyleKeepsTheExistingSourceSelectionAndScroll() throws {
@@ -8516,19 +8546,22 @@ final class NativeDiffTabTests: XCTestCase {
         window.contentView = pane
         window.orderFront(nil)
         let source = projection.unified
-        let plain = NSAttributedString(string: source.text,
-                                       attributes: [.foregroundColor: NSColor.textColor])
-        let rows = DiffDecorations.review(source)
-        pane.setReviewDocument(plain, decorations: rows)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        pane.presentReview(source, id: UUID(), font: font, color: .textColor)
         let selection = (source.text as NSString).range(of: "value")
         XCTAssertNotEqual(selection.location, NSNotFound)
         pane.textView.setSelectedRange(selection)
         let scroll = pane.scrollView.contentView.bounds.origin
         let paint = [SyntaxForegroundRun(range: selection, color: .systemPink)]
         pane.setReviewSyntax(paint)
-        XCTAssertEqual(SyntaxForegroundRun.installed(
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        for offset in try XCTUnwrap(Range(selection)) {
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor,
+                           .systemPink)
+        }
+        XCTAssertTrue(SyntaxForegroundRun.installed(
             in: IndexSet(integersIn: try XCTUnwrap(Range(selection))),
-            on: pane.textView.nativeLayoutManager), paint)
+            on: pane.textView.nativeLayoutManager).isEmpty)
         XCTAssertEqual(pane.textView.selectedRange(), selection,
                        "Asynchronous syntax coloring cannot clear a user's read-only selection")
         XCTAssertEqual(pane.scrollView.contentView.bounds.origin, scroll)
@@ -8646,6 +8679,23 @@ final class NativeDiffTabTests: XCTestCase {
             XCTFail(result.stderr)
             throw CocoaError(.fileWriteUnknown)
         }
+    }
+
+    private func hasVisibleReviewSyntax(_ view: DiffTextView) -> Bool {
+        guard let storage = view.textStorage else { return false }
+        let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let base = EditorPalette.theme(dark: dark).text
+        for offsets in view.syntaxVisibleRanges().rangeView {
+            var colored = false
+            storage.enumerateAttribute(.foregroundColor, in: NSRange(offsets)) { color, _, stop in
+                if let color = color as? NSColor, color != base {
+                    colored = true
+                    stop.pointee = true
+                }
+            }
+            if colored { return true }
+        }
+        return false
     }
 
     private func mountedSyntaxDiff(_ diff: DiffTab, height: CGFloat = 320) async throws -> (NSWindow, DiffNativeSurface) {
@@ -8804,8 +8854,7 @@ final class NativeDiffTabTests: XCTestCase {
                     return surface.visibleSyntax.published(for: input)?.captures.contains(where: {
                         $0.name == "comment" && NSLocationInRange(7, $0.range)
                     }) == true
-                    && !SyntaxForegroundRun.installed(in: view.syntaxVisibleRanges(),
-                                                      on: view.nativeLayoutManager).isEmpty
+                    && self.hasVisibleReviewSyntax(view)
                 }, timeout: 20)
                 let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
                 let owner = SyntaxReadOnlySource(text: input.text, language: language,
@@ -8877,8 +8926,16 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(pane.textView.selectedRange(), selected)
         XCTAssertEqual(pane.scrollOffset.y, viewportY, accuracy: 1)
         XCTAssertTrue(diff.textFind.target === findTarget)
-        XCTAssertFalse(SyntaxForegroundRun.installed(in: IndexSet(integer: selected.location),
-                                                     on: pane.textView.nativeLayoutManager).isEmpty)
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        let base = EditorPalette.theme(dark: pane.textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua).text
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: first.location, effectiveRange: nil) as? NSColor, base,
+                       "Retired offscreen syntax must restore the original ink")
+        let visible = try XCTUnwrap(surface.visibleSyntax.published(for: input))
+        let expected = try XCTUnwrap(SyntaxForegroundRun.resolve(visible.captures,
+            in: IndexSet(integer: deep.location)) {
+                SyntaxHighlightCoordinator.themeColor(for: $0, theme: SyntaxHighlighting.theme)
+            }.first?.color)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: selected.location, effectiveRange: nil) as? NSColor, expected)
         func scope(_ phase: String) {
             let value = surface.subviews.compactMap { $0 as? DiffCodePaneView }.map {
                 ($0.scrollOffset.y, $0.textView.syntaxVisibleRanges().first ?? -1)
@@ -9350,9 +9407,8 @@ final class NativeDiffTabTests: XCTestCase {
             let view = try XCTUnwrap(findNativeTextView(in: surface, editable: false))
             try await wait {
                 surface.layoutSubtreeIfNeeded()
-                let installed = SyntaxForegroundRun.installed(in: view.syntaxVisibleRanges(),
-                                                              on: view.nativeLayoutManager)
-                return surface.visibleSyntax.published(for: input)?.captures.isEmpty == false && !installed.isEmpty
+                return surface.visibleSyntax.published(for: input)?.captures.isEmpty == false
+                    && self.hasVisibleReviewSyntax(view)
             }
             XCTAssertEqual(view.string, diff.display?.computation.unified.text, path)
             XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8), path)

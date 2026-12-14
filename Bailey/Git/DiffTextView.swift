@@ -595,9 +595,34 @@ final class DiffTextView: MarkdownNavigatingTextView, NSTextLayoutManagerDelegat
         finishAcceptedEdits(applied: false)
     }
 
-    override func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
-        super.updateSyntaxForeground(desired, in: coverage)
+    override func syntaxTemporaryCoverage(in coverage: IndexSet, source: SourceContentStorage) -> IndexSet {
+        var temporary = super.syntaxTemporaryCoverage(in: coverage, source: source)
+        guard let storage = textStorage, storage.length > SourceContentStorage.paragraphLimit else { return temporary }
+        // Keep exceptional paragraphs independent of the current width policy:
+        // backing ink changes could reshape an entire large paragraph.
+        var paragraph = NSRange(location: 0, length: 0)
+        for offsets in coverage.rangeView {
+            var offset = offsets.lowerBound
+            while offset < offsets.upperBound {
+                if !NSLocationInRange(offset, paragraph) {
+                    paragraph = (!hasNativeNonLFSeparators ? nativeLineRange(containingUTF16: offset) : nil)
+                        ?? storage.mutableString.paragraphRange(for: NSRange(location: offset, length: 0))
+                }
+                let end = min(offsets.upperBound, NSMaxRange(paragraph))
+                if paragraph.length > SourceContentStorage.paragraphLimit {
+                    temporary.insert(integersIn: offset..<end)
+                }
+                offset = end
+            }
+        }
+        return temporary
+    }
+
+    @discardableResult
+    override func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
+        let backingChanged = super.updateSyntaxForeground(desired, in: coverage)
         glyphWork.updateSyntaxForeground(desired, in: coverage)
+        return backingChanged
     }
     // A find or IME request can arrive before the native glyphs for its real
     // source range. Replay only the most recent active selection after layout.
@@ -1850,6 +1875,7 @@ final class DiffCodePaneView: NSView {
     let mode: Mode
     let scrollView = NativeEditorScrollView()
     let textView = DiffTextView()
+    private let clipView = DiffClipView()
     private let underlay = DiffDecorationUnderlayView()
     private let gutter = DiffGutterView()
     private let foldOverlay = DiffFoldOverlayView()
@@ -1883,6 +1909,7 @@ final class DiffCodePaneView: NSView {
         let base: [NSAttributedString.Key: Any] = [
             .font: font, .paragraphStyle: style, .foregroundColor: color,
         ]
+        textView.setSourceBaseForeground(color)
         if renderedDisplayID != id {
             setReviewSyntax([])
             renderedDisplayID = id
@@ -1904,7 +1931,16 @@ final class DiffCodePaneView: NSView {
         }
         let affected = old.union(paintedSyntax)
         guard !affected.isEmpty else { return }
-        textView.updateSyntaxForeground(runs, in: affected)
+        // Foreground publication is not a request to reveal a caret or to
+        // relocate the reader's viewport. The native row geometry is unchanged.
+        clipView.preservingReadingPosition(preserveY: true) {
+            if textView.updateSyntaxForeground(runs, in: affected),
+               window != nil, !isHiddenOrHasHiddenAncestor {
+                // Do not let the next syntax publication measure the
+                // temporarily incomplete viewport invalidated by backing ink.
+                textView.nativeLayoutManager.textViewportLayoutController.layoutViewport()
+            }
+        }
     }
 
     func visibleGhostSyntax() -> [(line: Int, source: NSRange)] {
@@ -2445,7 +2481,6 @@ final class DiffCodePaneView: NSView {
 
         // Transparent stack: the underlay paints the canvas, row tints and word highlights
         // behind the native text.
-        let clipView = DiffClipView()
         clipView.drawsBackground = false
         scrollView.contentView = clipView
         scrollView.drawsBackground = false

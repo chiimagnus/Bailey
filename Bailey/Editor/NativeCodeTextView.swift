@@ -257,26 +257,35 @@ class NativeCodeTextView: NSTextView {
         if !invalidated.isEmpty { syntaxCoordinator?.invalidatePublishedForeground(in: invalidated) }
     }
 
-    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
+    func syntaxTemporaryCoverage(in coverage: IndexSet, source: SourceContentStorage) -> IndexSet {
+        coverage.intersection(source.projectedSourceOffsets)
+    }
+
+    /// Returns whether backing attributes changed and invalidated native layout.
+    @discardableResult
+    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
         guard let base = sourceBaseForeground, let source = textContentStorage as? SourceContentStorage,
               let storage = textStorage else {
             SyntaxForegroundRun.apply(desired, in: coverage, to: nativeLayoutManager)
-            return
+            return false
         }
-        let projected = coverage.intersection(source.projectedSourceOffsets)
+        let projected = syntaxTemporaryCoverage(in: coverage, source: source)
         let ordinary = coverage.subtracting(projected)
+        var backingChanged = false
         if !ordinary.isEmpty {
             source.updateSyntaxForeground {
                 storage.beginEditing()
                 defer { storage.endEditing() }
-                SyntaxForegroundRun.apply(projected.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: ordinary),
-                                          in: ordinary, to: storage, base: base)
+                backingChanged = SyntaxForegroundRun.apply(
+                    projected.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: ordinary),
+                    in: ordinary, to: storage, base: base)
             }
         }
         if !projected.isEmpty {
             SyntaxForegroundRun.apply(ordinary.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: projected),
                                       in: projected, to: nativeLayoutManager)
         }
+        return backingChanged
     }
 
     func updateSyntaxHighlighting(for path: String, preparation: SyntaxSourcePreparation? = nil) {
