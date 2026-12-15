@@ -64,9 +64,9 @@ private actor ArchiveFixtureBackend: WorkspaceBackend {
 }
 
 @MainActor
-final class GitBranchActionTests: XCTestCase {
-    private var directory: URL!
-    private var model: GitStatusModel!
+class GitBranchActionFixture: XCTestCase {
+    fileprivate var directory: URL!
+    fileprivate var model: GitStatusModel!
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("bailey-branch-" + UUID().uuidString)
@@ -84,7 +84,7 @@ final class GitBranchActionTests: XCTestCase {
     }
 
     @discardableResult
-    private func git(_ arguments: [String]) throws -> String {
+    fileprivate func git(_ arguments: [String]) throws -> String {
         let result = GitCommandExecution.run(arguments, in: directory.path, timeout: 12)
         guard result.status == 0 else {
             XCTFail(result.stderr)
@@ -93,7 +93,7 @@ final class GitBranchActionTests: XCTestCase {
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func settle() async throws {
+    fileprivate func settle() async throws {
         let deadline = Date().addingTimeInterval(16)
         while !model.hasResolvedStatus || model.isBusy || model.isRefreshing {
             guard Date() < deadline else { throw WorkspaceError.timedOut }
@@ -101,11 +101,14 @@ final class GitBranchActionTests: XCTestCase {
         }
     }
 
-    private func refresh() async throws {
+    fileprivate func refresh() async throws {
         model.sync(root: directory.path)
         try await settle()
     }
+}
 
+@MainActor
+final class GitBranchWindowActionTests: GitBranchActionFixture {
     func testWindowPullSavesOpenEditorBeforeFastForwardAndReloads() async throws {
         let fileURL = directory.appendingPathComponent("pull-content.txt")
         try "local baseline\n".write(to: fileURL, atomically: true, encoding: .utf8)
@@ -167,28 +170,6 @@ final class GitBranchActionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "remote revision\n")
         XCTAssertFalse(file.isDirty)
         XCTAssertNil(model.lastError)
-    }
-
-    func testPushWithoutUpstreamRequiresExplicitPublication() async throws {
-        let remote = directory.appendingPathComponent(".git/publish-fixture.git")
-        try git(["init", "-q", "--bare", "-b", "main", remote.path])
-        try git(["remote", "add", "origin", remote.path])
-        try await refresh()
-        XCTAssertFalse(model.hasUpstream)
-        XCTAssertEqual(model.remotes, ["origin"])
-        let head = try git(["rev-parse", "HEAD"])
-        model.push()
-        try await settle()
-        XCTAssertNotNil(model.lastError)
-        XCTAssertEqual(try git(["ls-remote", "--heads", "origin"]), "",
-                       "Push without upstream must not implicitly publish the branch")
-        XCTAssertFalse(model.hasUpstream)
-        model.publish(to: "origin")
-        try await settle()
-        XCTAssertNil(model.lastError)
-        XCTAssertTrue(model.hasUpstream)
-        XCTAssertEqual(try git(["rev-parse", "refs/remotes/origin/main"]), head)
-        XCTAssertEqual(try git(["ls-remote", "--heads", "origin"]), head + "\trefs/heads/main")
     }
 
     func testWindowBranchSwitchSavesOpenEditorBeforeCheckoutAndReloadsAfterSuccess() async throws {
@@ -357,7 +338,10 @@ final class GitBranchActionTests: XCTestCase {
         XCTAssertEqual(otherFile.text, "second draft\n")
         XCTAssertTrue(firstFile.isDirty && otherFile.isDirty)
     }
+}
 
+@MainActor
+final class GitBranchActionTests: GitBranchActionFixture {
     func testGraphBranchSwitchRejectsExternallyMovedRefBeforeCheckingOut() async throws {
         let original = try git(["rev-parse", "HEAD"])
         _ = try git(["branch", "from-graph"])
@@ -459,6 +443,83 @@ final class GitBranchActionTests: XCTestCase {
         let missing = GitCommandExecution.run(["show-ref", "--verify", "refs/heads/feature/renamed"], in: directory.path)
         XCTAssertNotEqual(missing.status, 0)
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), second)
+    }
+
+    func testBranchRefValidationAndOtherWorktreeCheckoutGuard() async throws {
+        try await refresh()
+        let head = try git(["rev-parse", "HEAD"])
+        for name in ["-unsafe", "invalid..ref", "invalid ref", "invalid~ref"] {
+            model.createBranch(named: name, at: nil, checkout: false, replacing: nil,
+                               target: model.actionTarget())
+            try await settle()
+            XCTAssertNotNil(model.lastError, "Invalid Git branch name must not be accepted: \(name)")
+            XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
+            XCTAssertEqual(try git(["for-each-ref", "--format=%(refname)", "refs/heads"]),
+                           "refs/heads/main", "Invalid input must not create any additional ref")
+        }
+        model.createBranch(named: "topic/with.dots", at: nil, checkout: false, replacing: nil,
+                           target: model.actionTarget())
+        try await settle()
+        XCTAssertNil(model.lastError)
+        let expected = try git(["rev-parse", "refs/heads/topic/with.dots"])
+        let linked = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-linked-worktree-" + UUID().uuidString)
+        defer {
+            _ = GitCommandExecution.run(["worktree", "remove", "-f", linked.path],
+                                        in: directory.path)
+            try? FileManager.default.removeItem(at: linked)
+        }
+        _ = try git(["worktree", "add", "-q", linked.path, "topic/with.dots"])
+        try await refresh()
+        model.createBranch(named: "topic/with.dots", at: nil, checkout: false, replacing: expected,
+                           target: model.actionTarget())
+        try await settle()
+        XCTAssertNotNil(model.lastError, "A checked-out branch in another worktree must not be force-moved")
+        XCTAssertEqual(try git(["rev-parse", "refs/heads/topic/with.dots"]), expected)
+    }
+
+    func testUnmergedLocalBranchRequiresForceAndLeavesRemoteUntouched() async throws {
+        _ = try git(["switch", "-c", "unmerged"])
+        try Data("isolated".utf8).write(to: directory.appendingPathComponent("alone.txt"))
+        _ = try git(["add", "."])
+        _ = try git(["commit", "-qm", "isolated"])
+        let branchOID = try git(["rev-parse", "HEAD"])
+        _ = try git(["switch", "main"])
+        try await refresh()
+        model.deleteBranch("unmerged", force: false, remoteNames: [], target: model.actionTarget())
+        try await settle()
+        XCTAssertNotNil(model.lastError)
+        XCTAssertEqual(try git(["rev-parse", "refs/heads/unmerged"]), branchOID)
+        model.deleteBranch("unmerged", force: true, remoteNames: [], target: model.actionTarget())
+        try await settle()
+        XCTAssertNil(model.lastError)
+        let missing = GitCommandExecution.run(["show-ref", "--verify", "refs/heads/unmerged"], in: directory.path)
+        XCTAssertNotEqual(missing.status, 0)
+    }
+}
+
+@MainActor
+final class GitRemotePublicationTests: GitBranchActionFixture {
+    func testPushWithoutUpstreamRequiresExplicitPublication() async throws {
+        let remote = directory.appendingPathComponent(".git/publish-fixture.git")
+        try git(["init", "-q", "--bare", "-b", "main", remote.path])
+        try git(["remote", "add", "origin", remote.path])
+        try await refresh()
+        XCTAssertFalse(model.hasUpstream)
+        XCTAssertEqual(model.remotes, ["origin"])
+        let head = try git(["rev-parse", "HEAD"])
+        model.push()
+        try await settle()
+        XCTAssertNotNil(model.lastError)
+        XCTAssertEqual(try git(["ls-remote", "--heads", "origin"]), "",
+                       "Push without upstream must not implicitly publish the branch")
+        XCTAssertFalse(model.hasUpstream)
+        model.publish(to: "origin")
+        try await settle()
+        XCTAssertNil(model.lastError)
+        XCTAssertTrue(model.hasUpstream)
+        XCTAssertEqual(try git(["rev-parse", "refs/remotes/origin/main"]), head)
+        XCTAssertEqual(try git(["ls-remote", "--heads", "origin"]), head + "\trefs/heads/main")
     }
 
     func testPushSpecificNonHeadBranchToChosenRemote() async throws {
@@ -603,58 +664,6 @@ final class GitBranchActionTests: XCTestCase {
         ], in: directory.path).status, 0, "A failed first push cannot mutate the next remote")
     }
 
-    func testBranchRefValidationAndOtherWorktreeCheckoutGuard() async throws {
-        try await refresh()
-        let head = try git(["rev-parse", "HEAD"])
-        for name in ["-unsafe", "invalid..ref", "invalid ref", "invalid~ref"] {
-            model.createBranch(named: name, at: nil, checkout: false, replacing: nil,
-                               target: model.actionTarget())
-            try await settle()
-            XCTAssertNotNil(model.lastError, "Invalid Git branch name must not be accepted: \(name)")
-            XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
-            XCTAssertEqual(try git(["for-each-ref", "--format=%(refname)", "refs/heads"]),
-                           "refs/heads/main", "Invalid input must not create any additional ref")
-        }
-        model.createBranch(named: "topic/with.dots", at: nil, checkout: false, replacing: nil,
-                           target: model.actionTarget())
-        try await settle()
-        XCTAssertNil(model.lastError)
-        let expected = try git(["rev-parse", "refs/heads/topic/with.dots"])
-        let linked = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bailey-linked-worktree-" + UUID().uuidString)
-        defer {
-            _ = GitCommandExecution.run(["worktree", "remove", "-f", linked.path],
-                                        in: directory.path)
-            try? FileManager.default.removeItem(at: linked)
-        }
-        _ = try git(["worktree", "add", "-q", linked.path, "topic/with.dots"])
-        try await refresh()
-        model.createBranch(named: "topic/with.dots", at: nil, checkout: false, replacing: expected,
-                           target: model.actionTarget())
-        try await settle()
-        XCTAssertNotNil(model.lastError, "A checked-out branch in another worktree must not be force-moved")
-        XCTAssertEqual(try git(["rev-parse", "refs/heads/topic/with.dots"]), expected)
-    }
-
-    func testUnmergedLocalBranchRequiresForceAndLeavesRemoteUntouched() async throws {
-        _ = try git(["switch", "-c", "unmerged"])
-        try Data("isolated".utf8).write(to: directory.appendingPathComponent("alone.txt"))
-        _ = try git(["add", "."])
-        _ = try git(["commit", "-qm", "isolated"])
-        let branchOID = try git(["rev-parse", "HEAD"])
-        _ = try git(["switch", "main"])
-        try await refresh()
-        model.deleteBranch("unmerged", force: false, remoteNames: [], target: model.actionTarget())
-        try await settle()
-        XCTAssertNotNil(model.lastError)
-        XCTAssertEqual(try git(["rev-parse", "refs/heads/unmerged"]), branchOID)
-        model.deleteBranch("unmerged", force: true, remoteNames: [], target: model.actionTarget())
-        try await settle()
-        XCTAssertNil(model.lastError)
-        let missing = GitCommandExecution.run(["show-ref", "--verify", "refs/heads/unmerged"], in: directory.path)
-        XCTAssertNotEqual(missing.status, 0)
-    }
-
     func testPushRemotesDefaultsOrderAndLastSuccessfulUpstream() async throws {
         let remotes = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-push-remotes-" + UUID().uuidString)
@@ -731,7 +740,10 @@ final class GitBranchActionTests: XCTestCase {
                                                  "refs/heads/feature"], in: directory.path)
         XCTAssertEqual(remoteOID.stdout.trimmingCharacters(in: .whitespacesAndNewlines), localCommit)
     }
+}
 
+@MainActor
+final class GitBranchArchiveTests: GitBranchActionFixture {
     func testLocalZipArchiveContainsSelectedBranchNotHead() async throws {
         try Data("old bytes\n".utf8).write(to: directory.appendingPathComponent("old.txt"))
         _ = try git(["add", "."])

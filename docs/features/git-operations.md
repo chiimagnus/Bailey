@@ -231,7 +231,8 @@ Tag 右键根据 Git 的实际对象类型显示「查看详情」（仅带注�
 `GitWorktreeCommitActionTests` 使用真实仓库核对 Cherry-pick、Revert、Drop、Squash 的实际顺序、
 HEAD、作者、文件树、提交数、索引选项、非法拓扑与过期目标拒绝，以及部分冲突后的原生 Abort 恢复。
 `GitCommitProjectResolutionTests` 单独串行核对项目切换后的过期快照授权，避免与共享会话存储交叉。
-`GitBranchActionTests`、`GitTagActionTests`、`GitWorkspaceActionTests` 验证相应操作的真实结果；
+`GitBranchActionTests`、`GitRemotePublicationTests`、`GitBranchArchiveTests`、`GitTagActionTests`、`GitWorkspaceActionTests` 验证相应操作的真实结果；
+`GitBranchWindowActionTests` 独立串行验证分支切换／拉取时的编辑器保存、冲突和窗口归属。
 `GitRemoteBranchActionTests` 核对确认期间 Fetch 目标变化、Force 重试与正常快进；
 `GitStashActionTests` 核对 Stash 身份及 Pop／Drop／Branch。
 

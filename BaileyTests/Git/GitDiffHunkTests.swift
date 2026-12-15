@@ -88,13 +88,14 @@ final class GitDiffHunkTests: XCTestCase {
         let repo = Repository(name: name)
         try FileManager.default.createDirectory(at: repo.file.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        _ = try repo.git("init", "-q")
-        _ = try repo.git("config", "user.email", "hunks@example.test")
-        _ = try repo.git("config", "user.name", "Hunk Tests")
-        _ = try repo.git("config", "commit.gpgSign", "false")
-        _ = try repo.git("config", "core.autocrlf", normalize ? "true" : "false")
-        _ = try repo.git("config", "apply.ignoreWhitespace", "change")
-        _ = try repo.git("config", "apply.whitespace", "fix")
+        try initializeGitFixture(in: repo.root, name: "Hunk Tests", email: "hunks@example.test",
+                                 initArguments: [], additionalConfig: """
+            [core]
+                autocrlf = \(normalize ? "true" : "false")
+            [apply]
+                ignoreWhitespace = change
+                whitespace = fix
+            """)
         try repo.write(start)
         _ = try repo.git("add", "--", repo.name)
         _ = try repo.git("commit", "-qm", "baseline")
