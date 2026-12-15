@@ -165,7 +165,8 @@ Git index／HEAD／Ref 和目标身份。逐项记录被删用例的原断言、
 不能依赖执行环境的 `init.defaultBranch`。存在重复配置的本机 Git 集成夹具优先使用 `initializeGitFixture`
 一次初始化独立仓库并一次写入固定的本地配置，保留实际 Git 对象格式及各测试的 Hook 策略；
 纯规则测试不创建仓库。仅作为图谱、分页与并发读写前置条件的线性历史，
-使用 `importGitFixtureHistory` 一次生成真实 Git 对象；提交操作本身是被测行为时仍逐次执行。
+使用 `importGitFixtureHistory` 一次生成真实 Git 对象；可直接更新测试分支或分离 HEAD，
+不引入额外引用。提交操作本身是被测行为时仍逐次执行。
 
 具体测试入口按[功能索引](README.md#功能文档)查找各页「验证」；
 原生交互的环境与夹具见[测试环境](testing-environment.md)。

@@ -28,7 +28,7 @@ func initializeGitFixture(
     try configuration.write(to: url, options: .atomic)
 }
 
-/// A synthetic commit used only to populate a test-owned branch.
+/// A synthetic commit used only to populate a test-owned history.
 struct GitFixtureCommit {
     let message: String
     var file: (path: String, bytes: Data)? = nil
@@ -40,7 +40,7 @@ func importGitFixtureHistory(
     in directory: URL,
     commits: [GitFixtureCommit],
     parent: String? = nil,
-    branch: String = "main"
+    reference: String = "refs/heads/main"
 ) throws {
     guard !commits.isEmpty else { return }
     func git(_ arguments: [String], stdin: Data? = nil) throws -> Data {
@@ -54,12 +54,11 @@ func importGitFixtureHistory(
     func ident(_ key: String) throws -> String {
         String(decoding: try git(["var", key]), as: UTF8.self).trimmingCharacters(in: .newlines)
     }
-    let ref = "refs/heads/" + branch
     let changesFiles = commits.contains { $0.file != nil }
     if changesFiles {
         let checkedOut = String(decoding: try git(["symbolic-ref", "HEAD"]), as: UTF8.self)
             .trimmingCharacters(in: .newlines)
-        guard checkedOut == ref else {
+        guard checkedOut == reference else {
             XCTFail("File-changing fixture history requires its branch to be checked out")
             throw WorkspaceError.notFound
         }
@@ -74,7 +73,7 @@ func importGitFixtureHistory(
         line("")
     }
     for (index, commit) in commits.enumerated() {
-        line("commit \(ref)")
+        line("commit \(reference)")
         line("author \(author)")
         line("committer \(committer)")
         block(Data((commit.message + "\n").utf8))
@@ -131,12 +130,23 @@ final class GitRepositoryFixtureTests: XCTestCase {
 
             let head = try text(["rev-parse", "HEAD"])
             try importGitFixtureHistory(in: root, commits: [GitFixtureCommit(message: "topic")],
-                                        parent: base, branch: "topic")
+                                        parent: base, reference: "refs/heads/topic")
             XCTAssertEqual(try text(["rev-parse", "HEAD"]), head)
             XCTAssertEqual(try text(["rev-parse", "topic^"]), base)
             XCTAssertEqual(try text(["rev-parse", "topic^{tree}"]), try text(["rev-parse", "HEAD~2^{tree}"]))
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("seed.txt")), bytes)
             XCTAssertEqual(try text(["status", "--porcelain"]), "")
+
+            let refs = try text(["show-ref"])
+            let detached = parent.appendingPathComponent(format + "-detached")
+            _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
+            try importGitFixtureHistory(in: detached, commits: [GitFixtureCommit(message: "detached")],
+                                        parent: base, reference: "HEAD")
+            XCTAssertEqual(try text(["rev-parse", "HEAD"]), head)
+            XCTAssertEqual(try text(["show-ref"]), refs)
+            XCTAssertEqual(try text(["-C", detached.path, "rev-parse", "HEAD^"]), base)
+            XCTAssertEqual(try text(["-C", detached.path, "log", "-1", "--format=%s"]), "detached")
+            XCTAssertEqual(try text(["-C", detached.path, "status", "--porcelain"]), "")
         }
     }
 

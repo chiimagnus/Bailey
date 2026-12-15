@@ -10048,12 +10048,12 @@ final class NativeDiffTabTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: root.path)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        for revision in 0..<31 {
-            let result = GitCommandExecution.run(
-                ["commit", "--allow-empty", "-qm", "history-\(revision)"], in: root.path
-            )
-            XCTAssertEqual(result.status, 0, result.stderr)
-        }
+        let head = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+        let parent = try XCTUnwrap(head.status == 0 ? head.stdout.trimmingCharacters(in: .newlines) : nil,
+                                   head.stderr)
+        try importGitFixtureHistory(in: root, commits: (0..<31).map {
+            GitFixtureCommit(message: "history-\($0)")
+        }, parent: parent)
         let changed = "# Audit P3\n\nInitial decision.\n"
             + (0..<75).map { "Finding \($0): verified.\n" }.joined()
         try Data(changed.utf8).write(to: file)

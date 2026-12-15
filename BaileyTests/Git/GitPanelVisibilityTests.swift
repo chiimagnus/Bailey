@@ -2186,7 +2186,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let unchangedHead = try git(["rev-parse", "HEAD"])
         try importGitFixtureHistory(in: repository, commits: (0..<75).map {
             GitFixtureCommit(message: "topic-history-\($0)")
-        }, parent: unchangedHead, branch: "topic")
+        }, parent: unchangedHead, reference: "refs/heads/topic")
         model.refresh()
         let topicLoaded = try await waitFor {
             !model.isRefreshing && model.recentCommits.count > 1
