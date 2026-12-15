@@ -367,16 +367,6 @@
         }
       }
     },
-    "brings it back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "可恢复空间。"
-          }
-        }
-      }
-    },
     "Closes its projects." : {
       "localizations" : {
         "zh-Hans" : {
@@ -691,12 +681,22 @@
         }
       }
     },
-    "Codex and other terminal notifications are sent to every Bark destination. Messages may contain sensitive output." : {
+    "Codex and other terminal notifications are sent to every Bark destination." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 等终端通知会发送到全部 Bark 设备，内容可能包含敏感信息。"
+            "value" : "Codex 等终端通知会发送到全部 Bark 设备。"
+          }
+        }
+      }
+    },
+    "Messages may contain sensitive terminal output." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知可能包含敏感的终端输出。"
           }
         }
       }

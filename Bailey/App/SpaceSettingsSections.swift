@@ -133,9 +133,11 @@ struct SettingsSpaceSections: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("bailey.settings.addSpace")
-        } footer: {
-            Text(String(localized: "Drag spaces to reorder them.", table: "Settings"))
-                .foregroundStyle(.secondary)
+        } header: {
+            SettingsInfoLabel(
+                String(localized: "Spaces", table: "Settings"),
+                description: String(localized: "Drag spaces to reorder them.", table: "Settings")
+            )
         }
     }
 
@@ -186,39 +188,21 @@ struct SettingsSpaceSections: View {
                     .disabled(isDeletingSpace)
                     .accessibilityIdentifier("bailey.settings.deleteSpace")
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(String(localized: "Delete Space", table: "Settings"))
-                        spaceRestorationNote
-                    }
+                    SettingsInfoLabel(
+                        String(localized: "Delete Space", table: "Settings"),
+                        description: spaceRestorationDescription
+                    )
                 }
             }
         }
     }
 
-    private var spaceRestorationNote: some View {
-        let consequence = String(localized: "Closes its projects.", table: "Settings")
-        let description = if let restoreShortcut {
+    private var spaceRestorationDescription: String {
+        if let restoreShortcut {
             String(localized: "Closes its projects. Press \(restoreShortcut.displayText) to restore the space.", table: "Settings")
-        } else { consequence }
-
-        return ViewThatFits(in: .horizontal) {
-            if let restoreShortcut {
-                HStack(spacing: 3) {
-                    Text(verbatim: consequence)
-                    let keys = restoreShortcut.keycaps
-                    ForEach(keys.indices, id: \.self) { index in
-                        ConfirmationKeycap(text: keys[index])
-                    }
-                    Text("brings it back.", tableName: "Settings")
-                }
-            }
-            Text(verbatim: description)
+        } else {
+            String(localized: "Closes its projects.", table: "Settings")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(description)
-        .accessibilityIdentifier("bailey.settings.spaceRestorationNote")
     }
 
     private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {

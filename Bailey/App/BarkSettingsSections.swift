@@ -85,7 +85,10 @@ struct BarkSettingsSections: View {
     @Bindable var state: BarkSettingsState
 
     var body: some View {
-        Section(String(localized: "Phone Notifications", table: "Settings")) {
+        Section {
+            Text(String(localized: "Messages may contain sensitive terminal output.", table: "Settings"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
             HStack {
                 SecureField(String(localized: "Bark push URL or device key", table: "Settings"), text: $state.barkURLInput)
                     .accessibilityIdentifier("bailey.settings.bark.destination")
@@ -111,9 +114,6 @@ struct BarkSettingsSections: View {
                 Button(String(localized: "Send Test Notification", table: "Settings")) { state.sendBarkTest() }
                     .disabled(state.barkDestinations.isEmpty || state.barkBusy)
             }
-            Text(String(localized: "Codex and other terminal notifications are sent to every Bark destination. Messages may contain sensitive output.", table: "Settings"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
             if BaileyInstanceMode.isIsolated {
                 Text(String(localized: "Device configuration and delivery are disabled in isolated test sessions.", table: "Settings"))
                     .font(.callout)
@@ -122,6 +122,11 @@ struct BarkSettingsSections: View {
             if let status = state.barkStatus {
                 Text(verbatim: status).font(.callout).foregroundStyle(.secondary)
             }
+        } header: {
+            SettingsInfoLabel(
+                String(localized: "Phone Notifications", table: "Settings"),
+                description: String(localized: "Codex and other terminal notifications are sent to every Bark destination.", table: "Settings")
+            )
         }
         .task {
             await state.loadIfNeeded()

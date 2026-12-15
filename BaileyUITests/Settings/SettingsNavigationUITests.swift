@@ -733,9 +733,16 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Dog Park")
         app.typeKey(.return, modifierFlags: [])
-        let note = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceRestorationNote").firstMatch
-        XCTAssertTrue(note.waitForExistence(timeout: 8))
-        XCTAssertEqual(note.label, "Closes its projects. Press ⌃⌘U to restore the space.")
+        func verifyRestorationHint(_ description: String) {
+            let note = settings.descendants(matching: .any).matching(identifier: "bailey.settings.info")
+                .matching(NSPredicate(format: "label == %@", description)).firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 8))
+            note.hover()
+            let tooltip = app.descendants(matching: .any)["bailey.tooltip"].firstMatch
+            XCTAssertTrue(tooltip.waitForExistence(timeout: 5))
+            XCTAssertEqual(tooltip.value as? String ?? tooltip.label, description)
+        }
+        verifyRestorationHint("Closes its projects. Press ⌃⌘U to restore the space.")
 
         open("Shortcuts")
         let reopen = settings.buttons["bailey.settings.shortcuts.restore-closed-item"]
@@ -745,8 +752,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(unbind.waitForExistence(timeout: 5))
         unbind.click()
         settings.buttons["bailey.settings.back"].click()
-        XCTAssertTrue(note.waitForExistence(timeout: 8))
-        XCTAssertEqual(note.label, "Closes its projects.")
+        verifyRestorationHint("Closes its projects.")
     }
 
     func testSpaceOverviewPreviewsReorderingBeforeRelease() throws {
