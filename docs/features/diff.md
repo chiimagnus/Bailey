@@ -266,7 +266,7 @@ SwiftUI 临时 `dismantleNSView`、切换 Dock 与调整窗口只撤销临时焦
 
 授权 Windows SSH 回归还核对 Split 失焦保存的原始 Unicode 字节；数据读取专项见 [Diff 数据来源](diff-content.md)。
 
-`DiffEngineTests` 验证行／词差异及字节坐标；
+`DiffEngineCorrectnessTests`、`DiffEngineTests` 验证行／词差异及字节坐标；
 `NativeDiffTabTests` 与 `NativeGitHistoryFileTests` 使用真实临时 Git 仓库和原生 TextKit，
 覆盖 Git 规范化／过滤器、布局、保存、只读来源、失败与恢复。
 `GitChangesUITests` 与 `GitHistoryUITests` 验证实际打开、键盘操作、跨界面焦点及最终文件字节。

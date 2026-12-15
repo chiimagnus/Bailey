@@ -4,8 +4,8 @@ import XCTest
 @testable import Bailey
 
 @MainActor
-final class CommitGraphLayoutTests: XCTestCase {
-    private func commit(
+class CommitGraphLayoutFixture: XCTestCase {
+    fileprivate func commit(
         _ hash: String, parents: [String] = [],
         current: Bool = false
     ) -> GitStatusModel.RecentCommit {
@@ -16,7 +16,7 @@ final class CommitGraphLayoutTests: XCTestCase {
         )
     }
 
-    private func assertConnected(
+    fileprivate func assertConnected(
         _ graph: CommitGraphLayout, from child: Int, to parent: Int,
         color expectedColor: Int, file: StaticString = #filePath, line: UInt = #line
     ) {
@@ -41,7 +41,7 @@ final class CommitGraphLayoutTests: XCTestCase {
                       file: file, line: line)
     }
 
-    private func outgoingRails(_ row: CommitGraphLayout.Row) -> [CommitGraphLayout.Rail] {
+    fileprivate func outgoingRails(_ row: CommitGraphLayout.Row) -> [CommitGraphLayout.Rail] {
         row.links.compactMap {
             switch $0 {
             case .outgoing(let rail): rail
@@ -51,7 +51,173 @@ final class CommitGraphLayoutTests: XCTestCase {
             }
         }
     }
+}
 
+@MainActor
+final class CommitGraphLayoutTests: CommitGraphLayoutFixture {
+    func testPagedParentRailPaintsThroughTheNativeCanvasInBothAppearances() throws {
+        let history = [
+            commit("left", parents: ["unloaded"]),
+            commit("side", parents: ["base"]),
+            commit("base", parents: ["root"]), commit("root"),
+        ]
+        let graph = CommitGraphLayout(commits: history)
+        let rowHeight: CGFloat = 38
+        let width: CGFloat = 64
+        for (dark, expanded) in [(false, false), (true, false), (false, true), (true, true)] {
+            let expansionHeight: CGFloat = expanded ? 76 : 0
+            let theme = Theme.terminal(dark: dark)
+            let palette = GitGraphPalette.resolved(theme: theme)
+            let content = VStack(spacing: 0) {
+                ForEach(Array(history.indices), id: \.self) { index in
+                    CommitGraphRails(row: graph.rows[index], fontScale: 1, laneSpacing: 9)
+                        .frame(width: width, height: rowHeight)
+                    if expanded && index == 0 {
+                        CommitGraphRails(bottomRails: graph.rows[index].bottomRails,
+                                         fontScale: 1, laneSpacing: 9)
+                            .frame(width: width, height: expansionHeight)
+                    }
+                }
+            }
+            .frame(width: width, height: rowHeight * CGFloat(history.count) + expansionHeight)
+            .background(Color(nsColor: theme.backgroundNSColor))
+            .environment(\.colorScheme, dark ? .dark : .light)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let expected = try XCTUnwrap(NSColor(palette.color(graph.rows[0].node.color))
+                .usingColorSpace(.deviceRGB))
+            let x = Int((8 + CGFloat(graph.rows[0].node.lane) * 9) * renderer.scale)
+            for row in 1..<history.count {
+                let y = Int((CGFloat(row) * rowHeight + rowHeight * 0.75 + expansionHeight) * renderer.scale)
+                let actual = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.12)
+                XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.12)
+                XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.12)
+            }
+            let attachment = XCTAttachment(image: NSImage(cgImage: image, size: .zero))
+            attachment.name = "Paged Git rail — dark=\(dark), expanded=\(expanded)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    func testLargeGraphProjectionAndRemoteReachabilityHaveMeasuredCost() {
+        let history = (0..<5_000).map { index in
+            commit("main-\(index)", parents: index == 4_999 ? [] : ["main-\(index + 1)"],
+                   current: index == 0)
+        }
+        let stashes: [GitStatusModel.Stash] = (0..<120).map { index in
+            .init(selector: "stash@{\(index)}", oid: "stash-\(index)",
+                  message: "saved", baseHash: "main-\(index * 40)",
+                  untrackedFilesHash: nil, author: "Tester", date: .distantPast)
+        }
+        let remoteNames = (0..<12).map { "remote-\($0)" }
+        let refs = Dictionary(uniqueKeysWithValues: remoteNames.enumerated().map { index, remote in
+            ("refs/remotes/\(remote)/main",
+             GitStatusModel.GitRef(oid: "main-\(index * 350)", symbolic: nil,
+                                   objectType: "commit"))
+        })
+        var assemble: [Double] = []
+        var reachability: [Double] = []
+        for _ in 0..<30 {
+            let start = ProcessInfo.processInfo.systemUptime
+            let projected = GitStatusModel.graphCommits(history, stashes: stashes)
+            assemble.append(ProcessInfo.processInfo.systemUptime - start)
+            XCTAssertEqual(projected.count, 5_120)
+            let remoteStart = ProcessInfo.processInfo.systemUptime
+            let known = GitStatusModel.knownRemotesByCommit(
+                history, refsByName: refs, remotes: remoteNames)
+            reachability.append(ProcessInfo.processInfo.systemUptime - remoteStart)
+            XCTAssertTrue(known["main-0"]?.contains("remote-0") == true)
+        }
+        print(String(format: "Git projection 5000 commits + 120 stashes: median %.4f s",
+                     assemble.sorted()[15]))
+        print(String(format: "Git reachability 5000 commits + 12 remotes: median %.4f s",
+                     reachability.sorted()[15]))
+    }
+
+    func testThousandRowsWithThirtyParallelRefsDoNotCreatePhantomConnections() {
+        let sideTips = (0..<30).map { index in
+            commit("side-\(index)", parents: ["root"])
+        }
+        let main = (0..<970).map { index in
+            commit("main-\(index)", parents: [
+                index == 969 ? "root" : "main-\(index + 1)"
+            ], current: index == 0)
+        }
+        let history = sideTips + main + [commit("root")]
+        var timings: [Double] = []
+        for _ in 0..<30 {
+            let start = ProcessInfo.processInfo.systemUptime
+            let layout = CommitGraphLayout(commits: history)
+            timings.append(ProcessInfo.processInfo.systemUptime - start)
+            XCTAssertEqual(layout.laneCount, 31)
+        }
+        let sorted = timings.sorted()
+        let graph = CommitGraphLayout(commits: history)
+        print(String(format: "Git graph %d rows, 31 lanes, n=%d: median %.3f s, p95 %.3f s, max %.3f s",
+                     history.count, timings.count, sorted[15], sorted[28], sorted[29]))
+        XCTAssertEqual(graph.rows.count, 1_001)
+        XCTAssertEqual(graph.laneCount, 31)
+        XCTAssertEqual(graph.knownHeadHistory.count, 971)
+        for index in [0, 15, 29] {
+            assertConnected(graph, from: index, to: 1_000,
+                            color: graph.rows[index].node.color)
+        }
+        XCTAssertFalse(graph.knownHeadHistory.contains("side-0"))
+    }
+
+    func testFiveThousandLoadedCommitsWithOneHundredFiftyLanesStayConnected() {
+        let tips = (0..<149).map { commit("tip-\($0)", parents: ["root"]) }
+        let main = (0..<4_850).map { index in
+            commit("main-\(index)", parents: [
+                index == 4_849 ? "root" : "main-\(index + 1)"
+            ], current: index == 0)
+        }
+        let history = tips + main + [commit("root")]
+        let start = ProcessInfo.processInfo.systemUptime
+        let graph = CommitGraphLayout(commits: history)
+        print(String(format: "5000 Git rows / 150 lanes: %.3f s",
+                     ProcessInfo.processInfo.systemUptime - start))
+        XCTAssertEqual(graph.rows.count, 5_000)
+        XCTAssertEqual(graph.laneCount, 150)
+        XCTAssertEqual(graph.knownHeadHistory.count, 4_851)
+        for index in [0, 1, 74, 148] {
+            assertConnected(graph, from: index, to: 4_999,
+                            color: graph.rows[index].node.color)
+        }
+        assertConnected(graph, from: 4_998, to: 4_999,
+                        color: graph.rows[4_998].node.color)
+        for row in graph.rows {
+            for link in row.links {
+                if case .through(let rail) = link {
+                    XCTAssertNotEqual(rail.lane, row.node.lane,
+                                      "No long-range rail may pass through an unrelated commit")
+                }
+            }
+        }
+        let repeated = CommitGraphLayout(commits: history)
+        XCTAssertEqual(graph.rows.map(\.node), repeated.rows.map(\.node))
+        XCTAssertEqual(graph.laneCount, repeated.laneCount)
+
+        var cache = CommitGraphLayoutCache()
+        let first = cache.layout(for: history)
+        var reuseTimes: [Double] = []
+        for _ in 0..<30 {
+            let start = ProcessInfo.processInfo.systemUptime
+            let reused = cache.layout(for: history)
+            reuseTimes.append(ProcessInfo.processInfo.systemUptime - start)
+            XCTAssertTrue(first.rows === reused.rows)
+        }
+        print(String(format: "5000 Git rows / 150 lanes warm cache: median %.6f s, p95 %.6f s",
+                     reuseTimes.sorted()[15], reuseTimes.sorted()[28]))
+    }
+}
+
+@MainActor
+final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
     func testPagedBranchesContinueTheirKnownParentEdgesToTheLoadedBoundary() throws {
         let history = [
             commit("left", parents: ["left-base"]),
@@ -126,54 +292,6 @@ final class CommitGraphLayoutTests: XCTestCase {
         XCTAssertEqual(lastRowParent.rows[1].bottomRails,
                        [.init(lane: lastRowParent.rows[1].node.lane,
                               color: lastRowParent.rows[1].node.color)])
-    }
-
-    func testPagedParentRailPaintsThroughTheNativeCanvasInBothAppearances() throws {
-        let history = [
-            commit("left", parents: ["unloaded"]),
-            commit("side", parents: ["base"]),
-            commit("base", parents: ["root"]), commit("root"),
-        ]
-        let graph = CommitGraphLayout(commits: history)
-        let rowHeight: CGFloat = 38
-        let width: CGFloat = 64
-        for (dark, expanded) in [(false, false), (true, false), (false, true), (true, true)] {
-            let expansionHeight: CGFloat = expanded ? 76 : 0
-            let theme = Theme.terminal(dark: dark)
-            let palette = GitGraphPalette.resolved(theme: theme)
-            let content = VStack(spacing: 0) {
-                ForEach(Array(history.indices), id: \.self) { index in
-                    CommitGraphRails(row: graph.rows[index], fontScale: 1, laneSpacing: 9)
-                        .frame(width: width, height: rowHeight)
-                    if expanded && index == 0 {
-                        CommitGraphRails(bottomRails: graph.rows[index].bottomRails,
-                                         fontScale: 1, laneSpacing: 9)
-                            .frame(width: width, height: expansionHeight)
-                    }
-                }
-            }
-            .frame(width: width, height: rowHeight * CGFloat(history.count) + expansionHeight)
-            .background(Color(nsColor: theme.backgroundNSColor))
-            .environment(\.colorScheme, dark ? .dark : .light)
-            let renderer = ImageRenderer(content: content)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.cgImage)
-            let bitmap = NSBitmapImageRep(cgImage: image)
-            let expected = try XCTUnwrap(NSColor(palette.color(graph.rows[0].node.color))
-                .usingColorSpace(.deviceRGB))
-            let x = Int((8 + CGFloat(graph.rows[0].node.lane) * 9) * renderer.scale)
-            for row in 1..<history.count {
-                let y = Int((CGFloat(row) * rowHeight + rowHeight * 0.75 + expansionHeight) * renderer.scale)
-                let actual = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.12)
-                XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.12)
-                XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.12)
-            }
-            let attachment = XCTAttachment(image: NSImage(cgImage: image, size: .zero))
-            attachment.name = "Paged Git rail — dark=\(dark), expanded=\(expanded)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
     }
 
     func testExpiredPathReleasesItsLaneButNotAColorStillInUse() {
@@ -815,41 +933,6 @@ final class CommitGraphLayoutTests: XCTestCase {
         XCTAssertTrue(graph.rows.last?.bottomRails.isEmpty == true)
     }
 
-    func testLargeGraphProjectionAndRemoteReachabilityHaveMeasuredCost() {
-        let history = (0..<5_000).map { index in
-            commit("main-\(index)", parents: index == 4_999 ? [] : ["main-\(index + 1)"],
-                   current: index == 0)
-        }
-        let stashes: [GitStatusModel.Stash] = (0..<120).map { index in
-            .init(selector: "stash@{\(index)}", oid: "stash-\(index)",
-                  message: "saved", baseHash: "main-\(index * 40)",
-                  untrackedFilesHash: nil, author: "Tester", date: .distantPast)
-        }
-        let remoteNames = (0..<12).map { "remote-\($0)" }
-        let refs = Dictionary(uniqueKeysWithValues: remoteNames.enumerated().map { index, remote in
-            ("refs/remotes/\(remote)/main",
-             GitStatusModel.GitRef(oid: "main-\(index * 350)", symbolic: nil,
-                                   objectType: "commit"))
-        })
-        var assemble: [Double] = []
-        var reachability: [Double] = []
-        for _ in 0..<30 {
-            let start = ProcessInfo.processInfo.systemUptime
-            let projected = GitStatusModel.graphCommits(history, stashes: stashes)
-            assemble.append(ProcessInfo.processInfo.systemUptime - start)
-            XCTAssertEqual(projected.count, 5_120)
-            let remoteStart = ProcessInfo.processInfo.systemUptime
-            let known = GitStatusModel.knownRemotesByCommit(
-                history, refsByName: refs, remotes: remoteNames)
-            reachability.append(ProcessInfo.processInfo.systemUptime - remoteStart)
-            XCTAssertTrue(known["main-0"]?.contains("remote-0") == true)
-        }
-        print(String(format: "Git projection 5000 commits + 120 stashes: median %.4f s",
-                     assemble.sorted()[15]))
-        print(String(format: "Git reachability 5000 commits + 12 remotes: median %.4f s",
-                     reachability.sorted()[15]))
-    }
-
     func testCachedGraphLayoutReusesGeometryWhenHEADAndDecorationsChange() {
         var cache = CommitGraphLayoutCache()
         let original = [
@@ -894,83 +977,6 @@ final class CommitGraphLayoutTests: XCTestCase {
         let reorderedLayout = cache.layout(for: reordered)
         XCTAssertEqual(reorderedLayout.rows.map(\.node), CommitGraphLayout(commits: reordered).rows.map(\.node))
         XCTAssertTrue(rewritten.rows !== reorderedLayout.rows)
-    }
-
-    func testThousandRowsWithThirtyParallelRefsDoNotCreatePhantomConnections() {
-        let sideTips = (0..<30).map { index in
-            commit("side-\(index)", parents: ["root"])
-        }
-        let main = (0..<970).map { index in
-            commit("main-\(index)", parents: [
-                index == 969 ? "root" : "main-\(index + 1)"
-            ], current: index == 0)
-        }
-        let history = sideTips + main + [commit("root")]
-        var timings: [Double] = []
-        for _ in 0..<30 {
-            let start = ProcessInfo.processInfo.systemUptime
-            let layout = CommitGraphLayout(commits: history)
-            timings.append(ProcessInfo.processInfo.systemUptime - start)
-            XCTAssertEqual(layout.laneCount, 31)
-        }
-        let sorted = timings.sorted()
-        let graph = CommitGraphLayout(commits: history)
-        print(String(format: "Git graph %d rows, 31 lanes, n=%d: median %.3f s, p95 %.3f s, max %.3f s",
-                     history.count, timings.count, sorted[15], sorted[28], sorted[29]))
-        XCTAssertEqual(graph.rows.count, 1_001)
-        XCTAssertEqual(graph.laneCount, 31)
-        XCTAssertEqual(graph.knownHeadHistory.count, 971)
-        for index in [0, 15, 29] {
-            assertConnected(graph, from: index, to: 1_000,
-                            color: graph.rows[index].node.color)
-        }
-        XCTAssertFalse(graph.knownHeadHistory.contains("side-0"))
-    }
-
-    func testFiveThousandLoadedCommitsWithOneHundredFiftyLanesStayConnected() {
-        let tips = (0..<149).map { commit("tip-\($0)", parents: ["root"]) }
-        let main = (0..<4_850).map { index in
-            commit("main-\(index)", parents: [
-                index == 4_849 ? "root" : "main-\(index + 1)"
-            ], current: index == 0)
-        }
-        let history = tips + main + [commit("root")]
-        let start = ProcessInfo.processInfo.systemUptime
-        let graph = CommitGraphLayout(commits: history)
-        print(String(format: "5000 Git rows / 150 lanes: %.3f s",
-                     ProcessInfo.processInfo.systemUptime - start))
-        XCTAssertEqual(graph.rows.count, 5_000)
-        XCTAssertEqual(graph.laneCount, 150)
-        XCTAssertEqual(graph.knownHeadHistory.count, 4_851)
-        for index in [0, 1, 74, 148] {
-            assertConnected(graph, from: index, to: 4_999,
-                            color: graph.rows[index].node.color)
-        }
-        assertConnected(graph, from: 4_998, to: 4_999,
-                        color: graph.rows[4_998].node.color)
-        for row in graph.rows {
-            for link in row.links {
-                if case .through(let rail) = link {
-                    XCTAssertNotEqual(rail.lane, row.node.lane,
-                                      "No long-range rail may pass through an unrelated commit")
-                }
-            }
-        }
-        let repeated = CommitGraphLayout(commits: history)
-        XCTAssertEqual(graph.rows.map(\.node), repeated.rows.map(\.node))
-        XCTAssertEqual(graph.laneCount, repeated.laneCount)
-
-        var cache = CommitGraphLayoutCache()
-        let first = cache.layout(for: history)
-        var reuseTimes: [Double] = []
-        for _ in 0..<30 {
-            let start = ProcessInfo.processInfo.systemUptime
-            let reused = cache.layout(for: history)
-            reuseTimes.append(ProcessInfo.processInfo.systemUptime - start)
-            XCTAssertTrue(first.rows === reused.rows)
-        }
-        print(String(format: "5000 Git rows / 150 lanes warm cache: median %.6f s, p95 %.6f s",
-                     reuseTimes.sorted()[15], reuseTimes.sorted()[28]))
     }
 
     func testOnlyLoadedGitAncestorsAreProvenReachableFromHEAD() {

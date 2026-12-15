@@ -2,7 +2,25 @@ import Foundation
 import XCTest
 @testable import Bailey
 
-final class DiffEngineTests: XCTestCase {
+class DiffEngineFixture: XCTestCase {
+    fileprivate func assertVerifiedHunksAgreeWithOriginalDiff(
+        _ content: GitWorktreeComparison.Content,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let reused = try XCTUnwrap(content.verifiedCore(), file: file, line: line)
+        let original = DiffCore.compute(oldText: content.old, newText: content.new)
+        XCTAssertEqual(reused.ops, original.ops, file: file, line: line)
+        for (borrowed, fresh) in [(reused.oldLines, original.oldLines), (reused.newLines, original.newLines)] {
+            XCTAssertEqual(borrowed.map(\.utf16Range), fresh.map(\.utf16Range), file: file, line: line)
+            XCTAssertTrue(zip(borrowed, fresh).allSatisfy { first, second in first.text.utf8.elementsEqual(second.text.utf8) },
+                          "Verified rows must address the exact displayed string", file: file, line: line)
+        }
+        XCTAssertEqual(reused.oldMissingNewline, original.oldMissingNewline, file: file, line: line)
+        XCTAssertEqual(reused.newMissingNewline, original.newMissingNewline, file: file, line: line)
+    }
+}
+
+final class DiffEngineTests: DiffEngineFixture {
     func testSharedTokenIntralineBoundaryKeepsExactEmphasis() throws {
         for tokenCount in [399, 400, 401] {
             let changedCount = tokenCount / 2
@@ -86,22 +104,146 @@ final class DiffEngineTests: XCTestCase {
                           "Cancelled dense intraline Myers must not consume seconds of stale CPU")
     }
 
-    private func assertVerifiedHunksAgreeWithOriginalDiff(
-        _ content: GitWorktreeComparison.Content,
-        file: StaticString = #filePath, line: UInt = #line
-    ) throws {
-        let reused = try XCTUnwrap(content.verifiedCore(), file: file, line: line)
-        let original = DiffCore.compute(oldText: content.old, newText: content.new)
-        XCTAssertEqual(reused.ops, original.ops, file: file, line: line)
-        for (borrowed, fresh) in [(reused.oldLines, original.oldLines), (reused.newLines, original.newLines)] {
-            XCTAssertEqual(borrowed.map(\.utf16Range), fresh.map(\.utf16Range), file: file, line: line)
-            XCTAssertTrue(zip(borrowed, fresh).allSatisfy { first, second in first.text.utf8.elementsEqual(second.text.utf8) },
-                          "Verified rows must address the exact displayed string", file: file, line: line)
+    func testFiveThroughThirtyTwoMiBSidesKeepExactSingleLineMutation() throws {
+        // Above 5 MiB is an isolated algorithm probe, not a product capacity release.
+        for sizeMiB in [5, 8, 16, 32] {
+            for rowCount in [1_000, 24_000, 100_000] {
+                try autoreleasepool {
+                    let bytes = sizeMiB << 20
+                    let rowWidth = bytes / rowCount
+                    let extra = bytes % rowCount
+                    let payload = String(repeating: "a", count: rowWidth - 9)
+                    let oldRows = (0..<rowCount).map { row in
+                        String(format: "%08d", row) + payload
+                            + (row < extra ? "b" : "")
+                    }
+                    var newRows = oldRows
+                    let middle = rowCount / 2
+                    newRows[middle].replaceSubrange(
+                        newRows[middle].startIndex..<newRows[middle].index(
+                            newRows[middle].startIndex, offsetBy: 8),
+                        with: "changed!"
+                    )
+                    let oldText = oldRows.joined(separator: "\n") + "\n"
+                    let newText = newRows.joined(separator: "\n") + "\n"
+                    XCTAssertEqual(oldText.utf8.count, bytes)
+                    XCTAssertEqual(newText.utf8.count, bytes)
+                    let start = CFAbsoluteTimeGetCurrent()
+                    let core = try XCTUnwrap(DiffCore.computeIfActive(
+                        oldText: oldText, newText: newText, cancellation: { false }
+                    ))
+                    let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+                    XCTAssertEqual(core.oldLines.count, rowCount)
+                    XCTAssertEqual(core.newLines.count, rowCount)
+                    XCTAssertFalse(core.oldMissingNewline)
+                    XCTAssertFalse(core.newMissingNewline)
+                    XCTAssertEqual(core.ops, [
+                        .equal(oldStart: 0, newStart: 0, count: middle),
+                        .delete(oldStart: middle, count: 1),
+                        .insert(newStart: middle, count: 1),
+                        .equal(oldStart: middle + 1, newStart: middle + 1,
+                               count: rowCount - middle - 1)
+                    ])
+                    // Verify the line splitter's complete bytes, not just hunk counts.
+                    XCTAssertEqual(core.oldLines.map(\.text).joined(separator: "\n") + "\n", oldText)
+                    XCTAssertEqual(core.newLines.map(\.text).joined(separator: "\n") + "\n", newText)
+                    var usage = rusage()
+                    _ = getrusage(RUSAGE_SELF, &usage)
+                    print("P3_DIFF_CAPACITY size_mib=\(sizeMiB) rows=\(rowCount) "
+                          + "side_bytes=\(bytes) compute_ms=\(elapsed) "
+                          + "process_peak_rss_mib=\(Double(usage.ru_maxrss) / 1_048_576)")
+                }
+            }
         }
-        XCTAssertEqual(reused.oldMissingNewline, original.oldMissingNewline, file: file, line: line)
-        XCTAssertEqual(reused.newMissingNewline, original.newMissingNewline, file: file, line: line)
     }
 
+    func testIntralineEmphasisAgreesAcrossUnifiedSplitAndEditableGhosts() {
+        let source = "start\n"
+            + (0..<180).map {
+                "let name\($0) = alpha beta gamma delta old🚀 // stable\n"
+            }.joined()
+            + "tail\n"
+        let changed = "start\n"
+            + (0..<180).map {
+                "let name\($0) = alpha beta gamma delta new👩‍🚀 // stable\n"
+            }.joined()
+            + "inserted extra\n" + "tail\n"
+        let variants = [
+            (source, changed),
+            ("a\r\nb🚀 old\r\nc", "a\r\nb👩‍🚀 new\r\nc\n"),
+            ("first\nsecond\nthird\n", "first\nreplaced\n"),
+        ]
+        for (before, after) in variants {
+            let core = DiffCore.compute(oldText: before, newText: after)
+            let projection = DiffComputation.build(core: core, revealedLines: nil)
+            let splitOld = Dictionary(uniqueKeysWithValues:
+                projection.splitLeft.rows.compactMap { row -> (Int, [NSRange])? in
+                    guard row.kind == .removed, let line = row.oldLine else { return nil }
+                    return (line, row.emphasis)
+                })
+            let splitNew = Dictionary(uniqueKeysWithValues:
+                projection.splitRight.rows.compactMap { row -> (Int, [NSRange])? in
+                    guard row.kind == .added, let line = row.newLine else { return nil }
+                    return (line, row.emphasis)
+                })
+            var ghostOld: [Int: [NSRange]] = [:]
+            for ghost in projection.editState.ghosts {
+                for (index, line) in ghost.lines.enumerated() {
+                    ghostOld[ghost.firstOldLine + index] = line.emphasis
+                }
+            }
+            var added: [Int] = []
+            for row in projection.unified.rows {
+                if row.kind == .removed, let line = row.oldLine {
+                    XCTAssertEqual(row.emphasis, splitOld[line])
+                    XCTAssertEqual(row.emphasis, ghostOld[line])
+                }
+                if row.kind == .added, let line = row.newLine {
+                    XCTAssertEqual(row.emphasis, splitNew[line])
+                    XCTAssertEqual(row.emphasis,
+                                   projection.editState.addedEmphasis[line - 1] ?? [])
+                    added.append(line - 1)
+                }
+            }
+            XCTAssertEqual(projection.editState.addedLines, added)
+        }
+
+        let core = DiffCore.compute(oldText: source, newText: changed)
+        var elapsed: [Double] = []
+        for _ in 0..<7 {
+            let start = CFAbsoluteTimeGetCurrent()
+            _ = DiffComputation.build(core: core, revealedLines: nil)
+            elapsed.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
+        }
+        elapsed.sort()
+        print("AUDIT_DIFF_INTRA_BLOCK pairs=180 medianMs=\(elapsed[3]) worstMs=\(elapsed[6])")
+    }
+
+    func testLargeUTF8GitLineSplitterRetainsScalarAndUTF16Ranges() {
+        let source = (0..<24_000).map { "let value\($0) = \($0)\n" }.joined()
+        var samples: [Double] = []
+        for _ in 0..<9 {
+            let start = CFAbsoluteTimeGetCurrent()
+            let lines = DiffLineSplitter.lines(of: source)
+            samples.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
+            XCTAssertEqual(lines.lines.count, 24_000)
+            XCTAssertTrue(lines.hasTrailingNewline)
+        }
+        samples.sort()
+        print("AUDIT_GIT_LINE_SPLIT lines=24000 medianMs=\(samples[4]) worstMs=\(samples[8])")
+        let special = "甲👩‍🚀\r\n你\u{2028}好\n孤\r独\n尾行"
+        let chunks = DiffLineSplitter.lines(of: special)
+        XCTAssertFalse(chunks.hasTrailingNewline)
+        XCTAssertEqual(chunks.lines.map { String($0.text) },
+                       ["甲👩‍🚀\r", "你\u{2028}好", "孤\r独", "尾行"])
+        let nsSpecial = special as NSString
+        for line in chunks.lines {
+            XCTAssertEqual(nsSpecial.substring(with: line.utf16Range), String(line.text))
+        }
+    }
+}
+
+final class DiffEngineCorrectnessTests: DiffEngineFixture {
     func testBaselineRevelationsSurviveNewEditsAndSplitUnchangedRunIntoTwoFolds() {
         let original = (0..<1_200).map { "line \($0)\n" }.joined()
         let modified = original.replacingOccurrences(of: "line 150\n", with: "changed 150\n")
@@ -262,59 +404,6 @@ final class DiffEngineTests: XCTestCase {
                        "An active cancel-aware path must produce exactly the old pure diff")
     }
 
-    func testFiveThroughThirtyTwoMiBSidesKeepExactSingleLineMutation() throws {
-        // Above 5 MiB is an isolated algorithm probe, not a product capacity release.
-        for sizeMiB in [5, 8, 16, 32] {
-            for rowCount in [1_000, 24_000, 100_000] {
-                try autoreleasepool {
-                    let bytes = sizeMiB << 20
-                    let rowWidth = bytes / rowCount
-                    let extra = bytes % rowCount
-                    let payload = String(repeating: "a", count: rowWidth - 9)
-                    let oldRows = (0..<rowCount).map { row in
-                        String(format: "%08d", row) + payload
-                            + (row < extra ? "b" : "")
-                    }
-                    var newRows = oldRows
-                    let middle = rowCount / 2
-                    newRows[middle].replaceSubrange(
-                        newRows[middle].startIndex..<newRows[middle].index(
-                            newRows[middle].startIndex, offsetBy: 8),
-                        with: "changed!"
-                    )
-                    let oldText = oldRows.joined(separator: "\n") + "\n"
-                    let newText = newRows.joined(separator: "\n") + "\n"
-                    XCTAssertEqual(oldText.utf8.count, bytes)
-                    XCTAssertEqual(newText.utf8.count, bytes)
-                    let start = CFAbsoluteTimeGetCurrent()
-                    let core = try XCTUnwrap(DiffCore.computeIfActive(
-                        oldText: oldText, newText: newText, cancellation: { false }
-                    ))
-                    let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1_000
-                    XCTAssertEqual(core.oldLines.count, rowCount)
-                    XCTAssertEqual(core.newLines.count, rowCount)
-                    XCTAssertFalse(core.oldMissingNewline)
-                    XCTAssertFalse(core.newMissingNewline)
-                    XCTAssertEqual(core.ops, [
-                        .equal(oldStart: 0, newStart: 0, count: middle),
-                        .delete(oldStart: middle, count: 1),
-                        .insert(newStart: middle, count: 1),
-                        .equal(oldStart: middle + 1, newStart: middle + 1,
-                               count: rowCount - middle - 1)
-                    ])
-                    // Verify the line splitter's complete bytes, not just hunk counts.
-                    XCTAssertEqual(core.oldLines.map(\.text).joined(separator: "\n") + "\n", oldText)
-                    XCTAssertEqual(core.newLines.map(\.text).joined(separator: "\n") + "\n", newText)
-                    var usage = rusage()
-                    _ = getrusage(RUSAGE_SELF, &usage)
-                    print("P3_DIFF_CAPACITY size_mib=\(sizeMiB) rows=\(rowCount) "
-                          + "side_bytes=\(bytes) compute_ms=\(elapsed) "
-                          + "process_peak_rss_mib=\(Double(usage.ru_maxrss) / 1_048_576)")
-                }
-            }
-        }
-    }
-
     func testCancellableCoreMatchesPureDiffForUnicodeNewlinesAndLargeFiles() {
         let long = (0..<24_000).map { "let value\($0) = \($0)\n" }.joined()
         let cases = [
@@ -366,68 +455,6 @@ final class DiffEngineTests: XCTestCase {
             XCTAssertGreaterThan(canceledChecks, 1)
             XCTAssertLessThan(canceledChecks, totalChecks)
         }
-    }
-
-    func testIntralineEmphasisAgreesAcrossUnifiedSplitAndEditableGhosts() {
-        let source = "start\n"
-            + (0..<180).map {
-                "let name\($0) = alpha beta gamma delta old🚀 // stable\n"
-            }.joined()
-            + "tail\n"
-        let changed = "start\n"
-            + (0..<180).map {
-                "let name\($0) = alpha beta gamma delta new👩‍🚀 // stable\n"
-            }.joined()
-            + "inserted extra\n" + "tail\n"
-        let variants = [
-            (source, changed),
-            ("a\r\nb🚀 old\r\nc", "a\r\nb👩‍🚀 new\r\nc\n"),
-            ("first\nsecond\nthird\n", "first\nreplaced\n"),
-        ]
-        for (before, after) in variants {
-            let core = DiffCore.compute(oldText: before, newText: after)
-            let projection = DiffComputation.build(core: core, revealedLines: nil)
-            let splitOld = Dictionary(uniqueKeysWithValues:
-                projection.splitLeft.rows.compactMap { row -> (Int, [NSRange])? in
-                    guard row.kind == .removed, let line = row.oldLine else { return nil }
-                    return (line, row.emphasis)
-                })
-            let splitNew = Dictionary(uniqueKeysWithValues:
-                projection.splitRight.rows.compactMap { row -> (Int, [NSRange])? in
-                    guard row.kind == .added, let line = row.newLine else { return nil }
-                    return (line, row.emphasis)
-                })
-            var ghostOld: [Int: [NSRange]] = [:]
-            for ghost in projection.editState.ghosts {
-                for (index, line) in ghost.lines.enumerated() {
-                    ghostOld[ghost.firstOldLine + index] = line.emphasis
-                }
-            }
-            var added: [Int] = []
-            for row in projection.unified.rows {
-                if row.kind == .removed, let line = row.oldLine {
-                    XCTAssertEqual(row.emphasis, splitOld[line])
-                    XCTAssertEqual(row.emphasis, ghostOld[line])
-                }
-                if row.kind == .added, let line = row.newLine {
-                    XCTAssertEqual(row.emphasis, splitNew[line])
-                    XCTAssertEqual(row.emphasis,
-                                   projection.editState.addedEmphasis[line - 1] ?? [])
-                    added.append(line - 1)
-                }
-            }
-            XCTAssertEqual(projection.editState.addedLines, added)
-        }
-
-        let core = DiffCore.compute(oldText: source, newText: changed)
-        var elapsed: [Double] = []
-        for _ in 0..<7 {
-            let start = CFAbsoluteTimeGetCurrent()
-            _ = DiffComputation.build(core: core, revealedLines: nil)
-            elapsed.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
-        }
-        elapsed.sort()
-        print("AUDIT_DIFF_INTRA_BLOCK pairs=180 medianMs=\(elapsed[3]) worstMs=\(elapsed[6])")
     }
 
     func testEditableProjectionKeepsExactFoldCoordinatesAndOnlyBuildsTheNativeSplitBaseline() throws {
@@ -588,29 +615,6 @@ final class DiffEngineTests: XCTestCase {
         let large = (0..<820).map { "same\($0)\n" }.joined()
         check(large, large.replacingOccurrences(of: "same", with: "changed"), caseID: 500)
         check(large, "first\n" + large + "last\n", caseID: 501)
-    }
-
-    func testLargeUTF8GitLineSplitterRetainsScalarAndUTF16Ranges() {
-        let source = (0..<24_000).map { "let value\($0) = \($0)\n" }.joined()
-        var samples: [Double] = []
-        for _ in 0..<9 {
-            let start = CFAbsoluteTimeGetCurrent()
-            let lines = DiffLineSplitter.lines(of: source)
-            samples.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
-            XCTAssertEqual(lines.lines.count, 24_000)
-            XCTAssertTrue(lines.hasTrailingNewline)
-        }
-        samples.sort()
-        print("AUDIT_GIT_LINE_SPLIT lines=24000 medianMs=\(samples[4]) worstMs=\(samples[8])")
-        let special = "甲👩‍🚀\r\n你\u{2028}好\n孤\r独\n尾行"
-        let chunks = DiffLineSplitter.lines(of: special)
-        XCTAssertFalse(chunks.hasTrailingNewline)
-        XCTAssertEqual(chunks.lines.map { String($0.text) },
-                       ["甲👩‍🚀\r", "你\u{2028}好", "孤\r独", "尾行"])
-        let nsSpecial = special as NSString
-        for line in chunks.lines {
-            XCTAssertEqual(nsSpecial.substring(with: line.utf16Range), String(line.text))
-        }
     }
 
     func testVerifiedGitHunksSupplyCompleteReusableDiffOperations() throws {
