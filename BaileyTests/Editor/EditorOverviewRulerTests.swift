@@ -446,6 +446,48 @@ final class EditorOverviewRulerTests: XCTestCase {
         }
     }
 
+    func testCompactDiffOverviewStaysAtTrailingEdgeWhenNativeScrollerAutohides() throws {
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let window = NSWindow(contentRect: CGRect(x: -1000, y: -1000, width: 340, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderFront(nil)
+        defer { pane.retireNativeDocument(); window.contentView = nil; window.close() }
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        pane.applyTypography(font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font),
+                             textColor: .textColor)
+        let scroll = pane.scrollView
+        let ruler = try XCTUnwrap(pane.textView.overviewRuler)
+        func replace(_ count: Int) {
+            let document = DiffComputation.compute(oldText: "", newText:
+                (0..<count).map { "added line \($0)\n" }.joined()).unified
+            pane.setReviewDocument(NSAttributedString(string: document.text), decorations: .review(document))
+            pane.layoutSubtreeIfNeeded()
+        }
+        for style: NSScroller.Style in [.overlay, .legacy] {
+            scroll.scrollerStyle = style
+            window.setContentSize(NSSize(width: 340, height: 480))
+            replace(160)
+            try assertOverviewMatchesNativeTrailingEdge(ruler, in: scroll)
+            replace(12)
+            XCTAssertLessThanOrEqual(pane.textView.frame.height, scroll.contentView.bounds.height + 1)
+            for width: CGFloat in [720, 280, 940, 360] {
+                window.setContentSize(NSSize(width: width, height: 480))
+                pane.layoutSubtreeIfNeeded()
+                XCTAssertTrue(try XCTUnwrap(scroll.verticalScroller).isHidden,
+                              "Compact Diff must exercise native scroller autohiding")
+                let edge = pane.convert(scroll.contentView.bounds, from: scroll.contentView).maxX
+                XCTAssertEqual(ruler.frame.maxX, edge, accuracy: 0.1,
+                               "Compact Diff overview follows the visible clip, not a hidden scroller: \(style), width \(width)")
+                XCTAssertEqual(ruler.frame.width, 3, accuracy: 0.1)
+            }
+            replace(160)
+            XCTAssertFalse(try XCTUnwrap(scroll.verticalScroller).isHidden)
+            try assertOverviewMatchesNativeTrailingEdge(ruler, in: scroll)
+        }
+    }
+
     func testSourceRemountKeepsOneOverviewWithTheNativeDocument() throws {
         let text = String(repeating: "source line\n", count: 160)
         let content = SourceContentStorage()

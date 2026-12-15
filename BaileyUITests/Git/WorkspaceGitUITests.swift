@@ -643,6 +643,86 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data(current.utf8))
     }
 
+    func testCompactDiffOverviewRemainsAtRightEdgeAfterSplitToUnified() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\n")
+        let file = try fixture.file("compact.txt", text: "old\n")
+        try fixture.initializeGit()
+        let long = (0..<160).map { "added \($0)\n" }.joined()
+        try Data(long.utf8).write(to: file, options: .atomic)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root, clipboardIsReadOnly: true,
+            showScrollBars: "WhenScrolling")
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        try WorkspaceUITestSupport.clickVisible(row, in: window,
+                                                viewport: window.scrollViews["bailey.git.changes.scroll"])
+        let layout = window.buttons["bailey.diff.layout"]
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
+        let editor = window.textViews["bailey.diff.worktree"]
+        let baseline = window.textViews["bailey.diff.baseline"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertTrue(baseline.waitForExistence(timeout: 15))
+        XCTAssertEqual(editor.value as? String, long)
+        let scroll = window.scrollViews.containing(.textView, identifier: "bailey.diff.worktree").firstMatch
+        XCTAssertTrue(scroll.exists)
+        XCTAssertNotNil(scroll.scrollBars.allElementsBoundByIndex.first {
+            $0.frame.height > $0.frame.width * 3
+        }, "The initial long Diff needs a native vertical scroller")
+
+        let compact = (0..<12).map { "new \($0)\n" }.joined()
+        try Data(compact.utf8).write(to: file, options: .atomic)
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            editor.value as? String == compact
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 20), .completed)
+        let narrow = scroll.frame.width
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
+        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !baseline.exists && scroll.frame.width > narrow + 100
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 15), .completed)
+        XCTAssertEqual(editor.value as? String, compact)
+
+        let shot = window.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = "Compact Diff after hidden scroller and split-to-unified resize"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / window.frame.width
+        let viewport = scroll.frame.intersection(window.frame)
+            .offsetBy(dx: -window.frame.minX, dy: -window.frame.minY)
+        let left = Int((viewport.minX + 70) * scale)
+        let right = min(bitmap.pixelsWide, Int(viewport.maxX * scale))
+        let top = max(0, Int((viewport.minY + 5) * scale))
+        let bottom = min(bitmap.pixelsHigh, Int((viewport.maxY - 20) * scale))
+        XCTAssertGreaterThan(right - left, Int(100 * scale))
+        XCTAssertGreaterThan(bottom, top)
+        var markerColumns: [Int] = []
+        for x in left..<right {
+            var colored = 0
+            for y in top..<bottom {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let red = pixel.redComponent > 0.45 && pixel.redComponent - pixel.greenComponent > 0.20
+                let green = pixel.greenComponent > 0.45 && pixel.greenComponent - pixel.redComponent > 0.20
+                if red || green { colored += 1 }
+            }
+            if CGFloat(colored) >= 6 * scale { markerColumns.append(x) }
+        }
+        let first = try XCTUnwrap(markerColumns.first, "The actual Git overview must remain visible")
+        let last = try XCTUnwrap(markerColumns.last)
+        print("COMPACT_DIFF_RAIL viewport=\(viewport) first=\(CGFloat(first)/scale) last=\(CGFloat(last)/scale)")
+        XCTAssertGreaterThanOrEqual(first, right - Int(20 * scale),
+                                    "No bright Git overview stripe may remain in the document interior")
+        XCTAssertLessThanOrEqual(last - first + 1, Int(4 * scale), "Only one narrow rail may be painted")
+        XCTAssertEqual(try Data(contentsOf: file), Data(compact.utf8))
+    }
+
     private func renderedStarts(_ editor: XCUIElement, named name: String,
                                 visibleHeight: CGFloat = 110) throws -> [CGFloat] {
         let shot = editor.screenshot()
