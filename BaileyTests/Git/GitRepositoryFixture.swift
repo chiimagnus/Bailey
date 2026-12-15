@@ -28,18 +28,19 @@ func initializeGitFixture(
     try configuration.write(to: url, options: .atomic)
 }
 
-/// A synthetic commit used only to populate a fresh, test-owned main branch.
+/// A synthetic commit used only to populate a test-owned branch.
 struct GitFixtureCommit {
     let message: String
     var file: (path: String, bytes: Data)? = nil
 }
 
 /// Keep real Git commits and trees without starting Git once per revision.
-/// File-changing fixtures must have a clean worktree: the final tree is checked out.
+/// File-changing fixtures use a clean, checked-out branch: the final tree is checked out.
 func importGitFixtureHistory(
     in directory: URL,
     commits: [GitFixtureCommit],
-    parent: String? = nil
+    parent: String? = nil,
+    branch: String = "main"
 ) throws {
     guard !commits.isEmpty else { return }
     func git(_ arguments: [String], stdin: Data? = nil) throws -> Data {
@@ -53,6 +54,16 @@ func importGitFixtureHistory(
     func ident(_ key: String) throws -> String {
         String(decoding: try git(["var", key]), as: UTF8.self).trimmingCharacters(in: .newlines)
     }
+    let ref = "refs/heads/" + branch
+    let changesFiles = commits.contains { $0.file != nil }
+    if changesFiles {
+        let checkedOut = String(decoding: try git(["symbolic-ref", "HEAD"]), as: UTF8.self)
+            .trimmingCharacters(in: .newlines)
+        guard checkedOut == ref else {
+            XCTFail("File-changing fixture history requires its branch to be checked out")
+            throw WorkspaceError.notFound
+        }
+    }
     let author = try ident("GIT_AUTHOR_IDENT")
     let committer = try ident("GIT_COMMITTER_IDENT")
     var stream = Data()
@@ -63,7 +74,7 @@ func importGitFixtureHistory(
         line("")
     }
     for (index, commit) in commits.enumerated() {
-        line("commit refs/heads/main")
+        line("commit \(ref)")
         line("author \(author)")
         line("committer \(committer)")
         block(Data((commit.message + "\n").utf8))
@@ -76,8 +87,8 @@ func importGitFixtureHistory(
         line("")
     }
     _ = try git(["fast-import", "--quiet"], stdin: stream)
-    if commits.contains(where: { $0.file != nil }) {
-        _ = try git(["reset", "--hard", "main"])
+    if changesFiles {
+        _ = try git(["reset", "--hard", "HEAD"])
     }
 }
 
@@ -115,6 +126,15 @@ final class GitRepositoryFixtureTests: XCTestCase {
             XCTAssertEqual(try text(["rev-parse", "HEAD^{tree}"]), try text(["rev-parse", "HEAD^1^{tree}"]))
             XCTAssertNotEqual(try text(["rev-parse", "HEAD^{tree}"]), try text(["rev-parse", "HEAD~2^{tree}"]))
             XCTAssertEqual(try git(["show", "HEAD:seed.txt"]), bytes)
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("seed.txt")), bytes)
+            XCTAssertEqual(try text(["status", "--porcelain"]), "")
+
+            let head = try text(["rev-parse", "HEAD"])
+            try importGitFixtureHistory(in: root, commits: [GitFixtureCommit(message: "topic")],
+                                        parent: base, branch: "topic")
+            XCTAssertEqual(try text(["rev-parse", "HEAD"]), head)
+            XCTAssertEqual(try text(["rev-parse", "topic^"]), base)
+            XCTAssertEqual(try text(["rev-parse", "topic^{tree}"]), try text(["rev-parse", "HEAD~2^{tree}"]))
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("seed.txt")), bytes)
             XCTAssertEqual(try text(["status", "--porcelain"]), "")
         }
