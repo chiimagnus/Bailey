@@ -398,7 +398,7 @@ final class WorkspaceFilesUITests: XCTestCase {
                 guard safeLeft < safeRight, (safeScreen.minY...safeScreen.maxY).contains(titleY) else { continue }
                 window.coordinate(withNormalizedOffset: .zero)
                     .withOffset(CGVector(dx: (safeLeft + safeRight) / 2 - beforeDrag.minX, dy: 19)).hover()
-                guard let add = WorkspaceUITestSupport.dockNewTabMenu(in: window, within: left..<right) else { continue }
+                guard let add = WorkspaceUITestSupport.dockNewTabButton(in: window, within: left..<right) else { continue }
                 let tabEnd = tabs.filter { $0.exists && (left..<right).contains($0.frame.midX) }
                     .map(\.frame.maxX).max() ?? left
                 let start = max(tabEnd, safeLeft)

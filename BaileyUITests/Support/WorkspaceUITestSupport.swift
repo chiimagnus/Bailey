@@ -560,7 +560,7 @@ enum WorkspaceUITestSupport {
                        "Releasing Option restores the original row's glyphs")
     }
 
-    static func dockNewTabMenu(in window: XCUIElement, within pane: Range<CGFloat>) -> XCUIElement? {
+    static func dockNewTabButton(in window: XCUIElement, within pane: Range<CGFloat>) -> XCUIElement? {
         window.descendants(matching: .any).matching(identifier: "bailey.dock.newTab")
             .allElementsBoundByIndex.first { pane.contains($0.frame.midX) }
     }
