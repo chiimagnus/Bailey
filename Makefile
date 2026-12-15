@@ -103,7 +103,7 @@ help:
 		'  make build:release SIGNING=adhoc        无开发证书时验证 Release 构建' \
 		'  make test ONLY_TESTING="BaileyTests/类名1 BaileyTests/类名2"  运行多个 XCTest 类' \
 		'  make test REUSE_TEST_BUILD=1            仅复跑同一已构建的测试产物（源码与配置未变）' \
-		'  make test TEST_WORKERS=8                调整已验证隔离的宿主类并行数（默认 4）' \
+		'  make test TEST_WORKERS=8                调整已验证隔离的宿主类并行数（默认按性能核心数，最多 8）' \
 		'  make test TEST_WORKERS=1                完全串行，用于独立性能测量' \
 		'  make test REUSE_TEST_BUILD=1 TEST_RUN_FILE=...  直接使用刚生成的原生 xctestrun' \
 		'  make test TEST_COVERAGE=YES             显式采集代码覆盖率' \
@@ -172,7 +172,7 @@ test\:ui:
 	test '$(TEST_WORKERS)' = 1 || { echo 'BaileyUITests require an exclusive desktop' >&2; exit 2; }; \
 	$(TEST_RUN_SETUP); run_xctest '$(strip $(ONLY_TESTING))' '' '$(TEST_ACTION)' 1
 
-test: TEST_WORKERS ?= $(if $(filter YES,$(TEST_COVERAGE)),1,4)
+test: TEST_WORKERS ?= $(if $(filter YES,$(TEST_COVERAGE)),1,$(shell /usr/sbin/sysctl -n hw.perflevel0.physicalcpu | awk '{print ($$1 < 8 ? $$1 : 8)}'))
 test: APP_BUNDLE = Bailey Dev.app
 test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 test:
