@@ -24,15 +24,14 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 	-derivedDataPath $(DERIVED_DATA) -clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 	-skipPackageUpdates -disableAutomaticPackageResolution
 TEST_SELECTION = $(foreach TEST,$(ONLY_TESTING),-only-testing:$(TEST))
-SELECTED_TESTS_PREFLIGHT = if [ -n '$(strip $(ONLY_TESTING))' ]; then \
-	enumeration='$(CURDIR)/.build/selected-tests.json'; \
-	trap 'rm -f "$$enumeration"' EXIT; \
-	rm -f "$$enumeration"; \
+TEST_COVERAGE ?= NO
+TEST_ACTION = $(if $(filter 1,$(REUSE_TEST_BUILD)),test-without-building,test)
+# 校验本次实际 XCTest 结果；不为选择器再启动一次 Xcode。
+RUN_TESTS = mkdir -p '$(abspath $(DERIVED_DATA))/Logs/Test'; \
+	result='$(abspath $(DERIVED_DATA))/Logs/Test/Test-$(SCHEME)-'$$(uuidgen)'.xcresult'; \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) \
-		-enumerate-tests -test-enumeration-format json -test-enumeration-output-path "$$enumeration" test > /dev/null; \
-	python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); full=[g["name"]+"/"+c["name"]+"/"+t["name"].removesuffix("()") for p in j["values"] for g in p.get("children",[]) for c in g.get("children",[]) for t in c.get("children",[]) if t["kind"]=="test" and not t.get("disabled",False)]; missing=[s for s in sys.argv[2].split() if not any(p==s or p.startswith(s+"/") for p in full)]; print("Selected XCTest methods:",len(full)); sys.exit("Unmatched XCTest selector: "+", ".join(missing) if missing else 0)' "$$enumeration" '$(strip $(ONLY_TESTING))'; \
-	rm -f "$$enumeration"; \
-fi
+		-enableCodeCoverage $(TEST_COVERAGE) -resultBundlePath "$$result" $(TEST_ACTION); \
+	python3 scripts/validate-xctest-results.py "$$result" '$(strip $(ONLY_TESTING))'
 # Bailey Dev shares its bundle identity and XCTest session across checkouts.
 DEV_OPERATION_LOCK = set -eu; mkdir -p '$(CURDIR)/.build'; \
 	lock="$$(getconf DARWIN_USER_TEMP_DIR)chiimagnus.bailey.dev-test.lock"; \
@@ -68,6 +67,8 @@ help:
 		'  make build:release                      Release 构建并验签' \
 		'  make build:release SIGNING=adhoc        无开发证书时验证 Release 构建' \
 		'  make test ONLY_TESTING="BaileyTests/类名1 BaileyTests/类名2"  运行多个 XCTest 类' \
+		'  make test REUSE_TEST_BUILD=1            仅复跑同一已构建的测试产物（源码与配置未变）' \
+		'  make test TEST_COVERAGE=YES             显式采集代码覆盖率' \
 		'  make package VERSION=X.Y.Z BUILD_NUMBER=N  制作并验证 App 与 dSYM ZIP' \
 		'  make clean                              Xcode 清理构建产物' \
 		'  make doctor                             检查 Xcode 工具链'
@@ -120,24 +121,22 @@ build\:ui: SCHEME = Bailey-UI
 build\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 build\:ui:
 	@$(DEV_OPERATION_LOCK); \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) build-for-testing
+	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) -enableCodeCoverage $(TEST_COVERAGE) build-for-testing
 
 test\:ui: SCHEME = Bailey-UI
 test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test\:ui:
 	@$(DEV_OPERATION_LOCK); \
 	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
-	$(SELECTED_TESTS_PREFLIGHT); \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) test
+	$(RUN_TESTS)
 
 test: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test: APP_BUNDLE = Bailey Dev.app
 test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 test:
 	@$(DEV_OPERATION_LOCK); \
-	$(SELECTED_TESTS_PREFLIGHT); \
-	TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))" \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) test; \
+	export TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))"; \
+	$(RUN_TESTS); \
 	if [ '$(SIGNING)' = adhoc ]; then \
 		for bundle in '$(APP)' '$(APP)/Contents/PlugIns/BaileyTests.xctest'; do \
 			codesign --verify --deep --strict "$$bundle"; \

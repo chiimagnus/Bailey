@@ -58,6 +58,28 @@ final class GitRemoteRefreshIntegrationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class PollSleep {
+        private(set) var duration: Duration?
+        private var wake: AsyncStream<Void>.Continuation?
+
+        func sleep(_ duration: Duration) async throws {
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            self.duration = duration
+            wake = continuation
+            defer { self.duration = nil; wake = nil }
+            var iterator = stream.makeAsyncIterator()
+            _ = await iterator.next()
+            try Task.checkCancellation()
+        }
+
+        func advance() {
+            XCTAssertNotNil(wake, "The production loop must be waiting")
+            duration = nil
+            wake?.yield(())
+        }
+    }
+
     func testRemotePollQueuesSlowDetailRefreshAndStopsOnCancellation() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-git-slow-" + UUID().uuidString)
@@ -81,8 +103,10 @@ final class GitRemoteRefreshIntegrationTests: XCTestCase {
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:slow-details")
         try await wait { model.hasResolvedStatus && !model.isRefreshing && model.isRepo }
-        let polling = Task { await model.runRemoteRefreshLoop() }
+        let clock = PollSleep()
+        let polling = Task { await model.runRemoteRefreshLoop(sleep: clock.sleep) }
         defer { polling.cancel() }
+        try await wait { clock.duration == .seconds(5) }
 
         await backend.suspendHistoryRequest()
         model.refresh()
@@ -96,9 +120,12 @@ final class GitRemoteRefreshIntegrationTests: XCTestCase {
         git(["add", "tracked.txt"])
         XCTAssertTrue(model.stagedEntries.isEmpty)
 
-        // The active SSH poll must queue the new observation despite an older detail read.
-        try await Task.sleep(for: .seconds(6.2))
+        // Advance the real polling loop to its busy wait without a wall-clock delay.
+        clock.advance()
+        try await wait { clock.duration == .milliseconds(250) }
         await backend.releaseGitRequest()
+        try await wait { !model.isRefreshing }
+        clock.advance()
         try await wait(seconds: 3) {
             model.stagedEntries.contains { $0.path == "tracked.txt" }
                 && !model.changedEntries.contains { $0.path == "tracked.txt" }
@@ -108,7 +135,7 @@ final class GitRemoteRefreshIntegrationTests: XCTestCase {
         XCTAssertEqual(staged.stdout, "tracked.txt\n")
 
         // Cancelling the owning task must prevent a queued poll from starting.
-        try await wait { !model.isRefreshing }
+        try await wait { !model.isRefreshing && clock.duration == .seconds(5) }
         await backend.suspendHistoryRequest()
         model.refresh()
         let hidingDeadline = Date().addingTimeInterval(10)
@@ -121,7 +148,8 @@ final class GitRemoteRefreshIntegrationTests: XCTestCase {
             $0.contains("'--show-toplevel'")
         }.count
         XCTAssertGreaterThan(coreReadsBeforeHide, 0)
-        try await Task.sleep(for: .seconds(6.2))
+        clock.advance()
+        try await wait { clock.duration == .milliseconds(250) }
         polling.cancel()
         await polling.value
         try "modified after hiding\n".write(to: file, atomically: true, encoding: .utf8)

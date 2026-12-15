@@ -89,7 +89,7 @@ jobs:
                    "--path", bundle, "--compact"], text=True
               ))
               if summary["totalTestCount"] == 0:
-                  continue  # Makefile's -enumerate-tests preflight generates an empty bundle.
+                  continue  # Ignore diagnostic bundles with no executed methods.
               print(bundle, {key: summary[key] for key in
                   ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests")})
               if summary["result"] != "Passed" or summary["passedTests"] == 0:
@@ -174,7 +174,7 @@ jobs:
                    "--path", bundle, "--compact"], text=True
               ))
               if summary["totalTestCount"] == 0:
-                  continue  # Makefile's -enumerate-tests preflight generates an empty bundle.
+                  continue  # Ignore diagnostic bundles with no executed methods.
               print(bundle, {key: summary[key] for key in
                   ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests")})
               if summary["result"] != "Passed" or summary["passedTests"] == 0:
