@@ -72,6 +72,7 @@
 ```sh
 make test:FileTabPersistenceTests,NativeFileTabTests
 make test            # 完整宿主 XCTest
+make build:test      # 只编译宿主 XCTest，生成原生 xctestrun
 make build:ui        # 只编译独立 UI Test，不启动 App
 make test:ui         # 独立图形会话中运行完整 App UI Test
 make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指定 UI 类
@@ -88,6 +89,10 @@ make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指
 仅在源码、依赖、构建配置、签名和覆盖率选项均未变化，且已有对应测试产物时，
 可用 `make test REUSE_TEST_BUILD=1 ONLY_TESTING=...` 通过 Xcode 原生 `test-without-building` 复跑；
 UI 入口同样支持。普通 `make test` 仍先由 Xcode 增量构建，不用旧产物验收新修改。
+如果刚使用 `make build:test` 或 `make build:ui` 构建，还可传入
+`TEST_RUN_FILE=.build/DerivedData-Dev/Build/Products/实际文件名.xctestrun`，
+直接运行 Xcode 生成的测试描述，避免重复解析工程与依赖。必须同时使用 `REUSE_TEST_BUILD=1`，
+保持构建参数不变；宿主和 UI 入口拒绝不匹配目标或配置的描述文件。
 
 ## CI 测试
 
