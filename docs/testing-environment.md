@@ -68,7 +68,7 @@ GUI 添加远端项目使用窗口内 `SSHFolderPickerView` 的主机、路径�
 每例仍拥有独立的文件夹、剪贴板恢复、输入法恢复和失败报告。
 主动验证重启／退出的用例继续实际重启，不能靠进程复用冒充。
 外观、标签页字号等 TOML 夹具可经真实 App 验证，不修改现有 Dev 配置。
-Git 夹具在自身仓库配置身份和不签名策略，不依赖用户的全局 Git 设置。
+Git 夹具在自身仓库配置身份和不签名策略。宿主 Scheme 与 UI Runner 的夹具进程均隔离个人及系统 Git 配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM=1`）；需要验证 hooks、filter 或全局配置的用例显式创建独立配置，不改变正式应用的 Git 环境。
 `make test:ui` 自动向 Runner 传递当前 Xcode 工具链目录，Git 夹具无需独立安装 Command Line Tools 或手动设置路径。
 
 临时主目录不等于 UserDefaults／钥匙串全部隔离。语言持久化等设置仍须独立登录账户或明确的按键恢复；

@@ -39,6 +39,33 @@ private actor GitBackendFixture: WorkspaceBackend {
 }
 
 final class GitExecutionTests: XCTestCase {
+    func testHostGitConfigurationIsIsolatedAndExplicitFixtureOverridesStillWork() throws {
+        let directory = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let environment = GitCommandExecution.run([
+            "-c", "alias.bailey-fixture-environment=!printf '%s:%s' \"$GIT_CONFIG_GLOBAL\" \"$GIT_CONFIG_NOSYSTEM\"",
+            "bailey-fixture-environment",
+        ], in: directory.path)
+        XCTAssertEqual(environment.status, 0, environment.stderr)
+        XCTAssertTrue(environment.stdout == "/dev/null:1",
+                      "Host Git must not inherit the user's global/system configuration")
+
+        let fixtureConfig = directory.appendingPathComponent("test-global.gitconfig")
+        try "[bailey-fixture]\n\tmarker = explicit\n".write(to: fixtureConfig, atomically: true, encoding: .utf8)
+        let override = ["GIT_CONFIG_GLOBAL": fixtureConfig.path]
+        let defaultResult = GitCommandExecution.run(["config", "--get", "bailey-fixture.marker"], in: directory.path)
+        XCTAssertEqual(defaultResult.status, 1)
+        let explicit = GitCommandExecution.runData(["config", "--get", "bailey-fixture.marker"],
+                                                  in: directory.path, environment: override)
+        XCTAssertEqual(explicit.status, 0, explicit.stderr)
+        XCTAssertEqual(explicit.stdout, Data("explicit\n".utf8))
+        XCTAssertEqual(GitCommandExecution.run(["config", "--local", "bailey-fixture.marker", "repository"],
+                                               in: directory.path).status, 0)
+        let local = GitCommandExecution.runData(["config", "--get", "bailey-fixture.marker"],
+                                               in: directory.path, environment: override)
+        XCTAssertEqual(local.stdout, Data("repository\n".utf8))
+    }
+
     func testSquashCommitAuthorEnvironmentAndStdinReachRemoteBackend() async {
         let backend = GitBackendFixture()
         let message = Data("中文标题\n\n提交正文\n".utf8)

@@ -224,7 +224,7 @@ final class GitTagActionTests: XCTestCase {
         _ = try git(["push", "origin", "refs/tags/v1:refs/tags/v1"])
         try await refresh()
         // `receive.denyDeletes` protects branch deletes, not tag deletes.
-        // Explicitly override the host's global core.hooksPath for this bare fixture.
+        // Install the rejection hook only in this bare fixture.
         let hooks = remotesDirectory.appendingPathComponent("tag-protection-hooks")
         try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
         let preReceive = hooks.appendingPathComponent("pre-receive")
