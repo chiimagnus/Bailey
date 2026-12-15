@@ -111,6 +111,27 @@ class FileTreeFixture: XCTestCase {
         XCTFail(description)
     }
 
+    // These capacity fixtures need real, distinct empty files, not repeated
+    // Foundation URL resolution and attribute handling for each creation.
+    fileprivate func createEmptyFiles(in directory: URL, count: Int,
+                                      named name: (Int) -> String) throws {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSFilePathErrorKey: directory.path])
+        }
+        defer { close(fd) }
+        for index in 0..<count {
+            let filename = name(index)
+            let child = openat(fd, filename, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode_t(0o666))
+            guard child >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                              userInfo: [NSFilePathErrorKey: directory.appendingPathComponent(filename).path])
+            }
+            close(child)
+        }
+    }
+
     fileprivate var fixture: URL!
     fileprivate let backend = LocalWorkspaceBackend.shared
 
@@ -125,8 +146,9 @@ class FileTreeFixture: XCTestCase {
 }
 
 @MainActor
-final class FileTreeTests: FileTreeFixture {
+final class FileTreeWatcherLifetimeTests: FileTreeFixture {
     private let watcherMember = UUID()
+
     func testLocalFileEventsRefreshRealDiskChangesWithoutIdleListing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -157,6 +179,107 @@ final class FileTreeTests: FileTreeFixture {
         }
         XCTAssertGreaterThan(tree.contentRevision, createdRevision)
     }
+
+    func testNativeLocalWatcherRecoversAfterRootMoveWhenReopened() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("working")
+        let moved = base.appendingPathComponent("moved")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = root.appendingPathComponent("original.swift")
+        try Data().write(to: original)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(tree.items.contains { $0.path == original.path })
+        try FileManager.default.moveItem(at: root, to: moved)
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertTrue(tree.items.contains { $0.path == original.path },
+                      "A vanished root must not erase the previous verified snapshot")
+
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let replacement = root.appendingPathComponent("replacement.swift")
+        try Data().write(to: replacement)
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(tree.items.contains { $0.path == replacement.path },
+                      "Reopening Files must reconcile the recreated root")
+        XCTAssertFalse(tree.items.contains { $0.path == original.path },
+                       "The moved-away root cannot override the replacement")
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
+    }
+
+    func testNativeLocalWatcherReleasesOnDisableAndRootSwitch() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = base.appendingPathComponent("first")
+        let second = base.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        await tree.sync(root: first.path, backend: backend)
+        await tree.sync(root: second.path, backend: backend)
+
+        let old = first.appendingPathComponent("old.swift")
+        let current = second.appendingPathComponent("current.swift")
+        try Data().write(to: old)
+        try Data().write(to: current)
+        try await waitForCondition("Only the new root must follow external changes") {
+            tree.items.contains { $0.path == current.path }
+        }
+        XCTAssertFalse(tree.items.contains { $0.path == old.path })
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
+        let stopped = second.appendingPathComponent("stopped.swift")
+        try Data().write(to: stopped)
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertFalse(tree.items.contains { $0.path == stopped.path },
+                       "A hidden Files panel must release its watcher")
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        await tree.sync(root: second.path, backend: backend)
+        XCTAssertTrue(tree.items.contains { $0.path == stopped.path },
+                      "Reactivation must reconcile changes missed while hidden")
+        tree.setLocalFileEventsEnabled(false, member: watcherMember)
+    }
+
+    func testSeparateFileEventsConsumersKeepOneWatcherAliveUntilLastUnsubscribes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tree = FileTreeModel()
+        let filesPanel = UUID()
+        let palette = UUID()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        tree.setLocalFileEventsEnabled(true, member: filesPanel)
+        tree.setLocalFileEventsEnabled(true, member: palette)
+        defer {
+            tree.setLocalFileEventsEnabled(false, member: filesPanel)
+            tree.setLocalFileEventsEnabled(false, member: palette)
+        }
+
+        tree.setLocalFileEventsEnabled(false, member: filesPanel)
+        let created = root.appendingPathComponent("palette-only.swift")
+        try Data("changed".utf8).write(to: created)
+        try await waitForCondition("Palette must retain file notifications after Files closes") {
+            tree.items.contains { $0.path == created.path }
+        }
+        XCTAssertTrue(ProjectFileIndex.load(in: root.path).contains { $0.absolutePath == created.path })
+
+        tree.setLocalFileEventsEnabled(false, member: palette)
+        let invisible = root.appendingPathComponent("after-palette-closes.swift")
+        try Data("new".utf8).write(to: invisible)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(tree.items.contains { $0.path == invisible.path },
+                       "A hidden Files tree without a palette must not keep polling or watching")
+    }
+}
+
+@MainActor
+final class FileTreeSymlinkEventTests: FileTreeFixture {
+    private let watcherMember = UUID()
 
     func testNativeLocalWatcherObservesAtomicRetargetOfSymlinkedProjectRoot() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -283,31 +406,6 @@ final class FileTreeTests: FileTreeFixture {
         let watchPath = try XCTUnwrap(FileTreeModel.watchedRootSymlinkPath(alias.path))
         XCTAssertTrue(watchPath.hasSuffix("/links/alias"))
         XCTAssertNotEqual((watchPath as NSString).deletingLastPathComponent, "/")
-    }
-
-    func testContentOnlyLocalFileEventDoesNotEnumerateUnchangedParent() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("content.swift")
-        try Data("initial".utf8).write(to: file)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let oldRows = tree.items
-        let oldRevision = tree.contentRevision
-        let before = await backend.requests[root.path, default: 0]
-        try Data("edited".utf8).write(to: file)
-        await tree.refreshForLocalEvents([
-            .init(path: file.path, flags: UInt32(
-                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile
-            ))
-        ])
-        let after = await backend.requests[root.path, default: 0]
-        XCTAssertEqual(after, before, "File bytes changed, but its parent's filename listing did not")
-        XCTAssertEqual(tree.items, oldRows)
-        XCTAssertEqual(tree.contentRevision, oldRevision)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "edited")
     }
 
     func testNativeAtomicReplacementOfFileByDirectorySymlinkUpdatesItsRow() async throws {
@@ -444,6 +542,11 @@ final class FileTreeTests: FileTreeFixture {
             tree.items.contains { $0.path == alias.path && $0.displayName == "linked" }
         }
     }
+}
+
+@MainActor
+final class FileTreeNativeEventTests: FileTreeFixture {
+    private let watcherMember = UUID()
 
     func testNativeLocalEventsSupportUnicodeAndNewlineFileNames() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -467,37 +570,6 @@ final class FileTreeTests: FileTreeFixture {
                 !tree.items.contains { $0.path == file.path }
             }
         }
-    }
-
-    func testNativeLocalWatcherRecoversAfterRootMoveWhenReopened() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = base.appendingPathComponent("working")
-        let moved = base.appendingPathComponent("moved")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let original = root.appendingPathComponent("original.swift")
-        try Data().write(to: original)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true, member: watcherMember)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(tree.items.contains { $0.path == original.path })
-        try FileManager.default.moveItem(at: root, to: moved)
-        try await Task.sleep(for: .milliseconds(650))
-        XCTAssertTrue(tree.items.contains { $0.path == original.path },
-                      "A vanished root must not erase the previous verified snapshot")
-
-        tree.setLocalFileEventsEnabled(false, member: watcherMember)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let replacement = root.appendingPathComponent("replacement.swift")
-        try Data().write(to: replacement)
-        tree.setLocalFileEventsEnabled(true, member: watcherMember)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(tree.items.contains { $0.path == replacement.path },
-                      "Reopening Files must reconcile the recreated root")
-        XCTAssertFalse(tree.items.contains { $0.path == original.path },
-                       "The moved-away root cannot override the replacement")
-        tree.setLocalFileEventsEnabled(false, member: watcherMember)
     }
 
     func testNativeLocalEventsTrackMoveAcrossExpandedDirectories() async throws {
@@ -524,127 +596,6 @@ final class FileTreeTests: FileTreeFixture {
         }
     }
 
-    func testNativeLocalWatcherReleasesOnDisableAndRootSwitch() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let first = base.appendingPathComponent("first")
-        let second = base.appendingPathComponent("second")
-        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        tree.setLocalFileEventsEnabled(true, member: watcherMember)
-        await tree.sync(root: first.path, backend: backend)
-        await tree.sync(root: second.path, backend: backend)
-
-        let old = first.appendingPathComponent("old.swift")
-        let current = second.appendingPathComponent("current.swift")
-        try Data().write(to: old)
-        try Data().write(to: current)
-        try await waitForCondition("Only the new root must follow external changes") {
-            tree.items.contains { $0.path == current.path }
-        }
-        XCTAssertFalse(tree.items.contains { $0.path == old.path })
-        tree.setLocalFileEventsEnabled(false, member: watcherMember)
-        let stopped = second.appendingPathComponent("stopped.swift")
-        try Data().write(to: stopped)
-        try await Task.sleep(for: .milliseconds(850))
-        XCTAssertFalse(tree.items.contains { $0.path == stopped.path },
-                       "A hidden Files panel must release its watcher")
-        tree.setLocalFileEventsEnabled(true, member: watcherMember)
-        await tree.sync(root: second.path, backend: backend)
-        XCTAssertTrue(tree.items.contains { $0.path == stopped.path },
-                      "Reactivation must reconcile changes missed while hidden")
-        tree.setLocalFileEventsEnabled(false, member: watcherMember)
-    }
-
-    func testReleaseLocalFileEventBurstsAtScale() async throws {
-        guard ProcessInfo.processInfo.environment["BAILEY_FILES_EVENT_BENCHMARK"] == "1" else {
-            throw XCTSkip("Set BAILEY_FILES_EVENT_BENCHMARK=1 to measure event bursts")
-        }
-        let manager = FileManager.default
-        let empty = Data()
-        func summary(_ measurements: [Double]) -> String {
-            let sorted = measurements.sorted()
-            return String(format: "%.3f/%.3f/%.3f", (sorted[14] + sorted[15]) / 2, sorted[28], sorted[29])
-        }
-        for capacity in [1_000, 10_000, 100_000] {
-            let root = fixture.appendingPathComponent("event-content-\(capacity)")
-            try manager.createDirectory(at: root, withIntermediateDirectories: true)
-            for index in 0..<capacity {
-                try empty.write(to: root.appendingPathComponent("entry-\(index).swift"))
-            }
-            let backend = CountingFileBackend()
-            let tree = FileTreeModel()
-            let loaded = await tree.sync(root: root.path, backend: backend)
-            XCTAssertTrue(loaded)
-            XCTAssertEqual(tree.items.count, capacity)
-            let edited = root.appendingPathComponent("entry-0.swift")
-            let flags = UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
-            let events = Array(repeating: GitFileEventWatcher.Event(path: edited.path, flags: flags),
-                               count: capacity)
-            let requests = await backend.requests
-            let revision = tree.contentRevision
-            var elapsed: [Double] = []
-            for index in 0..<32 {
-                try Data("\(index)".utf8).write(to: edited)
-                let started = ProcessInfo.processInfo.systemUptime
-                await tree.refreshForLocalEvents(events)
-                if index >= 2 { elapsed.append((ProcessInfo.processInfo.systemUptime - started) * 1_000) }
-            }
-            let after = await backend.requests
-            XCTAssertEqual(after, requests, "Pure file edits must not list directories")
-            XCTAssertEqual(tree.contentRevision, revision, "Pure file edits must not publish a new file index")
-            XCTAssertEqual(try Data(contentsOf: edited), Data("31".utf8))
-            print("FILES_EVENTS content files=\(capacity) raw_events=\(events.count) read_delta=0 revision_delta=0"
-                  + " wall_p50_p95_max_ms=\(summary(elapsed))")
-        }
-
-        let root = fixture.appendingPathComponent("event-rename")
-        let folders = ["left", "right"].map { root.appendingPathComponent($0) }
-        for folder in folders {
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            for index in 0..<3_000 {
-                try empty.write(to: folder.appendingPathComponent("entry-\(index).swift"))
-            }
-        }
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        let loaded = await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(loaded)
-        for folder in folders {
-            await tree.toggle(try XCTUnwrap(tree.visibleItem(at: folder.path)))
-        }
-        XCTAssertEqual(tree.items.count, 6_002)
-        let a = folders[0].appendingPathComponent("entry-0.swift")
-        let b = folders[0].appendingPathComponent("实验\n改名.swift")
-        let rename = UInt32(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile)
-        let modify = UInt32(kFSEventStreamEventFlagItemModified)
-        let events = (0..<6_000).flatMap { index in
-            [GitFileEventWatcher.Event(path: a.path, flags: index.isMultiple(of: 2) ? modify : rename),
-             GitFileEventWatcher.Event(path: b.path, flags: rename)]
-        }
-        let requests = await backend.requests
-        let revision = tree.contentRevision
-        var elapsed: [Double] = []
-        for index in 0..<32 {
-            let (old, new) = index.isMultiple(of: 2) ? (a, b) : (b, a)
-            try manager.moveItem(at: old, to: new)
-            let started = ProcessInfo.processInfo.systemUptime
-            await tree.refreshForLocalEvents(events)
-            if index >= 2 { elapsed.append((ProcessInfo.processInfo.systemUptime - started) * 1_000) }
-            XCTAssertNil(tree.visibleItem(at: old.path))
-            XCTAssertNotNil(tree.visibleItem(at: new.path))
-        }
-        let after = await backend.requests
-        XCTAssertEqual(after[folders[0].path, default: 0] - requests[folders[0].path, default: 0], 32)
-        XCTAssertEqual(after[folders[1].path], requests[folders[1].path])
-        XCTAssertEqual(after[root.path], requests[root.path])
-        XCTAssertEqual(tree.contentRevision - revision, 32)
-        print("FILES_EVENTS rename visible=\(tree.items.count) raw_events=\(events.count)"
-              + " read_delta=32 revision_delta=32 wall_p50_p95_max_ms=\(summary(elapsed))")
-    }
-
     func testNativeLocalEventsCoalesceBurstAndConvergeToDisk() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -662,6 +613,71 @@ final class FileTreeTests: FileTreeFixture {
         }
         let reads = await backend.requests[root.path, default: 0]
         XCTAssertLessThan(reads, 30, "One burst must not read the directory per FSEvent")
+    }
+
+    func testTemporaryMetadataPathFollowsNativeRenameAndDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let metadata = root.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = metadata.appendingPathComponent("before.swift")
+        let moved = metadata.appendingPathComponent("after.swift")
+        let sibling = metadata.appendingPathComponent("hidden.swift")
+        try Data("source".utf8).write(to: old)
+        try Data("other".utf8).write(to: sibling)
+        let backend = CountingFileBackend()
+        let settings = AppSettings(configURL: root.appendingPathComponent("test.toml"))
+        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
+                                   backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        tree.setLocalFileEventsEnabled(true, member: watcherMember)
+        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
+        await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
+                        displayedFiles: [old.path])
+        let opened = await tree.revealFile(old.path, automatically: true)
+        XCTAssertTrue(opened)
+        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
+
+        try FileManager.default.moveItem(at: old, to: moved)
+        try await waitForCondition("The original excluded row must disappear on a real metadata rename") {
+            !tree.items.contains { $0.path == old.path }
+        }
+        XCTAssertFalse(tree.items.contains { $0.path == moved.path })
+        await tree.updateDisplayedFiles([moved.path], in: context)
+        XCTAssertTrue(tree.items.contains { $0.path == moved.path })
+        try FileManager.default.removeItem(at: moved)
+        try await waitForCondition("Deletion must drop even a path still listed as displayed") {
+            !tree.items.contains { $0.path == metadata.path }
+        }
+        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
+    }
+}
+
+@MainActor
+final class FileTreeEventRecoveryTests: FileTreeFixture {
+    func testContentOnlyLocalFileEventDoesNotEnumerateUnchangedParent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("content.swift")
+        try Data("initial".utf8).write(to: file)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let oldRows = tree.items
+        let oldRevision = tree.contentRevision
+        let before = await backend.requests[root.path, default: 0]
+        try Data("edited".utf8).write(to: file)
+        await tree.refreshForLocalEvents([
+            .init(path: file.path, flags: UInt32(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile
+            ))
+        ])
+        let after = await backend.requests[root.path, default: 0]
+        XCTAssertEqual(after, before, "File bytes changed, but its parent's filename listing did not")
+        XCTAssertEqual(tree.items, oldRows)
+        XCTAssertEqual(tree.contentRevision, oldRevision)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "edited")
     }
 
     func testMustScanSubDirsWithoutRenameFlagDetectsMovedDirectoryFromParent() async throws {
@@ -832,37 +848,6 @@ final class FileTreeTests: FileTreeFixture {
         XCTAssertEqual(afterReads, reads, "The invisible folder must not be listed only for Cmd+P")
     }
 
-    func testSeparateFileEventsConsumersKeepOneWatcherAliveUntilLastUnsubscribes() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let tree = FileTreeModel()
-        let filesPanel = UUID()
-        let palette = UUID()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        tree.setLocalFileEventsEnabled(true, member: filesPanel)
-        tree.setLocalFileEventsEnabled(true, member: palette)
-        defer {
-            tree.setLocalFileEventsEnabled(false, member: filesPanel)
-            tree.setLocalFileEventsEnabled(false, member: palette)
-        }
-
-        tree.setLocalFileEventsEnabled(false, member: filesPanel)
-        let created = root.appendingPathComponent("palette-only.swift")
-        try Data("changed".utf8).write(to: created)
-        try await waitForCondition("Palette must retain file notifications after Files closes") {
-            tree.items.contains { $0.path == created.path }
-        }
-        XCTAssertTrue(ProjectFileIndex.load(in: root.path).contains { $0.absolutePath == created.path })
-
-        tree.setLocalFileEventsEnabled(false, member: palette)
-        let invisible = root.appendingPathComponent("after-palette-closes.swift")
-        try Data("new".utf8).write(to: invisible)
-        try await Task.sleep(for: .seconds(1))
-        XCTAssertFalse(tree.items.contains { $0.path == invisible.path },
-                       "A hidden Files tree without a palette must not keep polling or watching")
-    }
-
     func testRootMustScanSubDirsInvalidatesUnloadedProjectFileIndex() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let deep = root.appendingPathComponent("unexpanded/deep")
@@ -888,6 +873,46 @@ final class FileTreeTests: FileTreeFixture {
         XCTAssertTrue(ProjectFileIndex.load(in: root.path).contains { $0.absolutePath == created.path })
     }
 
+    func testUnloadedSubtreeStructuralEventInvalidatesQuickOpenWithoutTreeScan() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let src = root.appendingPathComponent("src")
+        let deep = src.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try Data().write(to: src.appendingPathComponent("sibling.txt"))
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("other"), withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let initial = tree.contentRevision
+        let displayed = tree.items
+        let beforeReads = await backend.requests[deep.path, default: 0]
+        XCTAssertEqual(beforeReads, 0, "Unexpanded deep directories should remain unloaded")
+
+        let newFile = deep.appendingPathComponent("outside.swift")
+        try Data().write(to: newFile)
+        await tree.refreshForLocalEvents([
+            .init(path: newFile.path, flags: UInt32(kFSEventStreamEventFlagItemCreated))
+        ])
+        XCTAssertEqual(tree.items, displayed, "Unexpanded directory events must not scan the whole tree")
+        let afterReads = await backend.requests[deep.path, default: 0]
+        XCTAssertEqual(afterReads, beforeReads)
+        XCTAssertGreaterThan(tree.contentRevision, initial,
+                             "An open Cmd+P index must be invalidated for deep file additions")
+
+        let afterCreate = tree.contentRevision
+        await tree.refreshForLocalEvents([
+            .init(path: newFile.path, flags: UInt32(kFSEventStreamEventFlagItemModified))
+        ])
+        XCTAssertEqual(tree.contentRevision, afterCreate,
+                       "A content-only event must not rebuild the filename index")
+    }
+}
+
+@MainActor
+final class FileTreeIndexEventTests: FileTreeFixture {
     func testCoalescedExternalWorktreeGitDirectoryEventInvalidatesQuickOpen() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let repository = base.appendingPathComponent("repository")
@@ -1102,79 +1127,90 @@ final class FileTreeTests: FileTreeFixture {
         XCTAssertEqual(tree.contentRevision, afterIndex,
                        "File bytes and temporary Git lock files are not filename-index changes")
     }
+}
 
-    func testUnloadedSubtreeStructuralEventInvalidatesQuickOpenWithoutTreeScan() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let src = root.appendingPathComponent("src")
-        let deep = src.appendingPathComponent("nested")
-        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
-        try Data().write(to: src.appendingPathComponent("sibling.txt"))
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("other"), withIntermediateDirectories: true
-        )
-        defer { try? FileManager.default.removeItem(at: root) }
+@MainActor
+final class FileTreeTests: FileTreeFixture {
+    func testReleaseLocalFileEventBurstsAtScale() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_FILES_EVENT_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set BAILEY_FILES_EVENT_BENCHMARK=1 to measure event bursts")
+        }
+        let manager = FileManager.default
+        func summary(_ measurements: [Double]) -> String {
+            let sorted = measurements.sorted()
+            return String(format: "%.3f/%.3f/%.3f", (sorted[14] + sorted[15]) / 2, sorted[28], sorted[29])
+        }
+        for capacity in [1_000, 10_000, 100_000] {
+            let root = fixture.appendingPathComponent("event-content-\(capacity)")
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            try createEmptyFiles(in: root, count: capacity) { "entry-\($0).swift" }
+            let backend = CountingFileBackend()
+            let tree = FileTreeModel()
+            let loaded = await tree.sync(root: root.path, backend: backend)
+            XCTAssertTrue(loaded)
+            XCTAssertEqual(tree.items.count, capacity)
+            let edited = root.appendingPathComponent("entry-0.swift")
+            let flags = UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
+            let events = Array(repeating: GitFileEventWatcher.Event(path: edited.path, flags: flags),
+                               count: capacity)
+            let requests = await backend.requests
+            let revision = tree.contentRevision
+            var elapsed: [Double] = []
+            for index in 0..<32 {
+                try Data("\(index)".utf8).write(to: edited)
+                let started = ProcessInfo.processInfo.systemUptime
+                await tree.refreshForLocalEvents(events)
+                if index >= 2 { elapsed.append((ProcessInfo.processInfo.systemUptime - started) * 1_000) }
+            }
+            let after = await backend.requests
+            XCTAssertEqual(after, requests, "Pure file edits must not list directories")
+            XCTAssertEqual(tree.contentRevision, revision, "Pure file edits must not publish a new file index")
+            XCTAssertEqual(try Data(contentsOf: edited), Data("31".utf8))
+            print("FILES_EVENTS content files=\(capacity) raw_events=\(events.count) read_delta=0 revision_delta=0"
+                  + " wall_p50_p95_max_ms=\(summary(elapsed))")
+        }
+
+        let root = fixture.appendingPathComponent("event-rename")
+        let folders = ["left", "right"].map { root.appendingPathComponent($0) }
+        for folder in folders {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try createEmptyFiles(in: folder, count: 3_000) { "entry-\($0).swift" }
+        }
         let backend = CountingFileBackend()
         let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let initial = tree.contentRevision
-        let displayed = tree.items
-        let beforeReads = await backend.requests[deep.path, default: 0]
-        XCTAssertEqual(beforeReads, 0, "Unexpanded deep directories should remain unloaded")
-
-        let newFile = deep.appendingPathComponent("outside.swift")
-        try Data().write(to: newFile)
-        await tree.refreshForLocalEvents([
-            .init(path: newFile.path, flags: UInt32(kFSEventStreamEventFlagItemCreated))
-        ])
-        XCTAssertEqual(tree.items, displayed, "Unexpanded directory events must not scan the whole tree")
-        let afterReads = await backend.requests[deep.path, default: 0]
-        XCTAssertEqual(afterReads, beforeReads)
-        XCTAssertGreaterThan(tree.contentRevision, initial,
-                             "An open Cmd+P index must be invalidated for deep file additions")
-
-        let afterCreate = tree.contentRevision
-        await tree.refreshForLocalEvents([
-            .init(path: newFile.path, flags: UInt32(kFSEventStreamEventFlagItemModified))
-        ])
-        XCTAssertEqual(tree.contentRevision, afterCreate,
-                       "A content-only event must not rebuild the filename index")
-    }
-
-    func testTemporaryMetadataPathFollowsNativeRenameAndDeletion() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let metadata = root.appendingPathComponent(".git")
-        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let old = metadata.appendingPathComponent("before.swift")
-        let moved = metadata.appendingPathComponent("after.swift")
-        let sibling = metadata.appendingPathComponent("hidden.swift")
-        try Data("source".utf8).write(to: old)
-        try Data("other".utf8).write(to: sibling)
-        let backend = CountingFileBackend()
-        let settings = AppSettings(configURL: root.appendingPathComponent("test.toml"))
-        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
-                                   backend: backend)
-        let tree = FileTreeModel(settings: settings)
-        tree.setLocalFileEventsEnabled(true, member: watcherMember)
-        defer { tree.setLocalFileEventsEnabled(false, member: watcherMember) }
-        await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
-                        displayedFiles: [old.path])
-        let opened = await tree.revealFile(old.path, automatically: true)
-        XCTAssertTrue(opened)
-        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
-
-        try FileManager.default.moveItem(at: old, to: moved)
-        try await waitForCondition("The original excluded row must disappear on a real metadata rename") {
-            !tree.items.contains { $0.path == old.path }
+        let loaded = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(loaded)
+        for folder in folders {
+            await tree.toggle(try XCTUnwrap(tree.visibleItem(at: folder.path)))
         }
-        XCTAssertFalse(tree.items.contains { $0.path == moved.path })
-        await tree.updateDisplayedFiles([moved.path], in: context)
-        XCTAssertTrue(tree.items.contains { $0.path == moved.path })
-        try FileManager.default.removeItem(at: moved)
-        try await waitForCondition("Deletion must drop even a path still listed as displayed") {
-            !tree.items.contains { $0.path == metadata.path }
+        XCTAssertEqual(tree.items.count, 6_002)
+        let a = folders[0].appendingPathComponent("entry-0.swift")
+        let b = folders[0].appendingPathComponent("实验\n改名.swift")
+        let rename = UInt32(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile)
+        let modify = UInt32(kFSEventStreamEventFlagItemModified)
+        let events = (0..<6_000).flatMap { index in
+            [GitFileEventWatcher.Event(path: a.path, flags: index.isMultiple(of: 2) ? modify : rename),
+             GitFileEventWatcher.Event(path: b.path, flags: rename)]
         }
-        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
+        let requests = await backend.requests
+        let revision = tree.contentRevision
+        var elapsed: [Double] = []
+        for index in 0..<32 {
+            let (old, new) = index.isMultiple(of: 2) ? (a, b) : (b, a)
+            try manager.moveItem(at: old, to: new)
+            let started = ProcessInfo.processInfo.systemUptime
+            await tree.refreshForLocalEvents(events)
+            if index >= 2 { elapsed.append((ProcessInfo.processInfo.systemUptime - started) * 1_000) }
+            XCTAssertNil(tree.visibleItem(at: old.path))
+            XCTAssertNotNil(tree.visibleItem(at: new.path))
+        }
+        let after = await backend.requests
+        XCTAssertEqual(after[folders[0].path, default: 0] - requests[folders[0].path, default: 0], 32)
+        XCTAssertEqual(after[folders[1].path], requests[folders[1].path])
+        XCTAssertEqual(after[root.path], requests[root.path])
+        XCTAssertEqual(tree.contentRevision - revision, 32)
+        print("FILES_EVENTS rename visible=\(tree.items.count) raw_events=\(events.count)"
+              + " read_delta=32 revision_delta=32 wall_p50_p95_max_ms=\(summary(elapsed))")
     }
 
     func testExplorerKeepsRootCursorUntilExplicitNavigationAfterListing() async throws {
@@ -1223,14 +1259,7 @@ final class FileTreeTests: FileTreeFixture {
             let root = scaleRoot.appendingPathComponent(String(capacity))
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let createdAt = Date()
-            for index in 0..<capacity {
-                let name = String(format: "entry-%06d.swift", index)
-                let path = root.appendingPathComponent(name).path
-                guard FileManager.default.createFile(atPath: path, contents: Data()) else {
-                    XCTFail("Could not create the actual test file at \(path)")
-                    return
-                }
-            }
+            try createEmptyFiles(in: root, count: capacity) { String(format: "entry-%06d.swift", $0) }
             let createSeconds = Date().timeIntervalSince(createdAt)
             let application = WorkspaceApplication()
             let manager = application.makeWindow()
@@ -1969,10 +1998,7 @@ final class FileTreeTests: FileTreeFixture {
         for count in [1_000, 30_000] {
             let root = fixture.appendingPathComponent("command-targets-\(count)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            for index in 0..<count {
-                let name = String(format: "file-%06d.txt", index)
-                try Data().write(to: root.appendingPathComponent(name))
-            }
+            try createEmptyFiles(in: root, count: count) { String(format: "file-%06d.txt", $0) }
             let tree = FileTreeModel()
             await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
             XCTAssertEqual(tree.items.count, count)
@@ -2012,9 +2038,7 @@ final class FileTreeTests: FileTreeFixture {
         let folders = ["first", "second"].map { root.appendingPathComponent($0) }
         for folder in folders {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for index in 0..<3_000 {
-                try Data().write(to: folder.appendingPathComponent("file-\(index).swift"))
-            }
+            try createEmptyFiles(in: folder, count: 3_000) { "file-\($0).swift" }
         }
         let counting = CountingFileBackend()
         let tree = FileTreeModel()
@@ -2049,9 +2073,7 @@ final class FileTreeTests: FileTreeFixture {
         let folders = (0..<12).map { root.appendingPathComponent("folder-\($0)") }
         for folder in folders {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for index in 0..<1_000 {
-                try Data().write(to: folder.appendingPathComponent("file-\(index).swift"))
-            }
+            try createEmptyFiles(in: folder, count: 1_000) { "file-\($0).swift" }
         }
         let counting = CountingFileBackend()
         let tree = FileTreeModel()
@@ -5026,6 +5048,27 @@ final class FileTreeFinderImportTests: FileTreeFixture {
 
 @MainActor
 final class FileTreeCacheTests: FileTreeFixture {
+    func testCapacityFixtureCreatesDistinctRealFilesWithoutOverwriting() throws {
+        let names = ["plain.swift", "空 格.swift", "line\nbreak.swift", "👩‍🚀.swift"]
+        try createEmptyFiles(in: fixture, count: names.count) { names[$0] }
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.path)), Set(names))
+        var inodes = Set<ino_t>()
+        for name in names {
+            let path = fixture.appendingPathComponent(name).path
+            var info = Darwin.stat()
+            XCTAssertEqual(lstat(path, &info), 0)
+            XCTAssertEqual(info.st_mode & S_IFMT, S_IFREG)
+            XCTAssertEqual(info.st_size, 0)
+            XCTAssertEqual(info.st_nlink, 1)
+            XCTAssertTrue(inodes.insert(info.st_ino).inserted)
+        }
+        let existing = fixture.appendingPathComponent(names[0])
+        let bytes = Data("original".utf8)
+        try bytes.write(to: existing)
+        XCTAssertThrowsError(try createEmptyFiles(in: fixture, count: 1) { _ in names[0] })
+        XCTAssertEqual(try Data(contentsOf: existing), bytes)
+    }
+
     func testTreeExpansionDraftAndRename() async throws {
         let root = fixture.appendingPathComponent("root")
         let nested = root.appendingPathComponent("dir/inner")

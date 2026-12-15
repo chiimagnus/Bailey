@@ -3798,7 +3798,8 @@ final class NativeDiffTabTests: XCTestCase {
                 let name = "input-cost.\(suffix)"
                 let file = directory.appendingPathComponent(name)
                 let original = (0..<lineCount).map { "let row\($0) = \($0)\n" }.joined()
-                try Data(original.utf8).write(to: file)
+                let originalBytes = Data(original.utf8)
+                try originalBytes.write(to: file)
                 let preferences = try isolatedPreferences()
                 let diff = DiffTab(repoRoot: directory.path, path: name, source: .worktree,
                                    untracked: true, origPath: nil,
@@ -3819,6 +3820,11 @@ final class NativeDiffTabTests: XCTestCase {
                 let undo = try XCTUnwrap(editor.undoManager)
                 for (position, offset) in [("start", 0), ("middle", original.utf16.count / 2),
                                             ("end", original.utf16.count)] {
+                    // The expected document is immutable for all 30 repetitions.
+                    // Compare exact bytes, not Swift's canonical string equality or
+                    // a per-character search for the first difference.
+                    let editedBytes = Data((original as NSString).replacingCharacters(
+                        in: NSRange(location: offset, length: 0), with: "x").utf8)
                     var samples: [Double] = []
                     var getterSamples: [Double] = []
                     var comparisonSamples: [Double] = []
@@ -3832,14 +3838,14 @@ final class NativeDiffTabTests: XCTestCase {
                         let snapshot = editor.string
                         getterSamples.append((CFAbsoluteTimeGetCurrent() - getterStart) * 1_000)
                         let compareStart = CFAbsoluteTimeGetCurrent()
-                        XCTAssertFalse(snapshot.utf8.elementsEqual(original.utf8))
+                        XCTAssertEqual(Data(snapshot.utf8), editedBytes)
                         comparisonSamples.append((CFAbsoluteTimeGetCurrent() - compareStart) * 1_000)
                         undo.undo()
                         XCTAssertFalse(diff.isDirty)
-                        XCTAssertEqual(Data(editor.string.utf8), Data(original.utf8))
+                        XCTAssertEqual(Data(editor.string.utf8), originalBytes)
                     }
                     for (phase, durations) in [("insert", samples), ("getter", getterSamples),
-                                                ("comparison", comparisonSamples)] {
+                                                ("exactBytes", comparisonSamples)] {
                         let sorted = durations.sorted()
                         print("AUDIT_DIFF_INPUT rows=\(lineCount) syntax=\(suffix) position=\(position) phase=\(phase) samples=30 median=\(sorted[15]) p95=\(sorted[28]) worst=\(sorted[29])")
                         if lineCount == 100_000, phase == "insert" {

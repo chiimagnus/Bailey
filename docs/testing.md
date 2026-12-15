@@ -47,9 +47,8 @@
 - **时序／交互／生命周期**：并发与重复操作、乱序回写、窗口或目标切换、资源释放、长时间运行，
   以及受影响的尺寸、主题、焦点、多窗口和键盘操作。
 
-**所有已识别且可在安全隔离环境中执行的适用条件都应覆盖。** 对有限且可承受的条件组合尽可能逐一验证；
-组合规模过大时，应覆盖每个适用维度的取值与极值，并系统地扩展两两、多因素和已知失效条件的组合，
-不得用“风险驱动”或“抽样”跳过单独可执行的条件及极端情况。
+有限且可承受的条件组合尽可能逐一验证；组合规模过大时，先覆盖各维度的取值及极值，
+再系统扩展两两、多因素和已知失效条件的组合，不用抽样跳过可安全执行的单项或极端情况。
 无法实测的项目逐项写明环境／前提、原因、替代验证、影响及是否阻塞验收；
 关键条件未验证不得宣称功能已完整验收。测试须核对最终可观察结果。
 **XCTest 全绿不等于整个 `make test` 成功**：还须核对构建、签名等后置检查与完整命令退出状态；
@@ -57,51 +56,64 @@
 
 ## 测试目录与入口
 
-`BaileyTests/` 是**唯一的宿主 XCTest Target**，测试直接按领域放在 `App/`、`Editor/`、`Files/`、
-`Git/`、`Remote/`、`Settings/`、`Terminal/`、`Workspace/`，不再按 Unit／Integration 额外分目录。
-宿主测试既可检查纯算法和模型，也可使用真实临时 Git／文件、
-最小 AppKit 组件验证 `NSTextView` 行号像素、TextKit 2 视口、IME 或 PTY；它们都不属于完整 App E2E。
-`BaileyUITests/` 使用独立 UI Test Target（`Bailey-UI` Scheme），
-通过 `XCUIApplication` 操作完整 App，不导入产品模块。
-只有底层测试无法证明的真实用户入口、系统交互与跨窗口操作才放入这个目标。
+仓库只保留两个 XCTest Target：`BaileyTests`（宿主）和 `BaileyUITests`（完整 App）。
+测试按业务领域归档，不设额外 Unit／Integration 目录，不创建空目录或空测试；
+文件与类按职责组织，
+不为并行度机械拆类。移动或拆分时核对实际方法清单，不能漏测。
+固定样本位于 `TestFixtures/`，不依赖 Feature 计划目录或进入 App 发布包。
 
-每个文件按主要职责归档，不因混合用例机械拆类，不创建空目录或空测试。
-移动文件时核对工程发现路径，不能让它退出真实测试集合。
-宿主与 UI 测试共用的固定音视频样本放在 `TestFixtures/Media/`，不依赖 Feature 计划目录或进入 App 发布包。
+### 本地运行
+
+默认增量构建后测试。开发时按真实影响范围选择方法或类，再补测共享依赖的调用方；
+仅在明确的阶段验收或发布门禁中运行全量。GUI 需要[独立图形会话](testing-environment.md#隔离环境)。
+
+| 用途 | 命令 |
+| --- | --- |
+| 指定宿主类 | `make test:FileTabPersistenceTests,NativeFileTabTests` |
+| 指定宿主方法 | `make test ONLY_TESTING=BaileyTests/GitExecutionTests/testHostGitConfigurationIsIsolatedAndExplicitFixtureOverridesStillWork` |
+| 完整宿主 | `make test` |
+| 仅编译测试 | `make build:test`（宿主）／`make build:ui`（GUI） |
+| 指定完整 App 测试类 | `make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests` |
+| 完整 App | `make test:ui` |
+
+`make test:类名1,类名2` 使用逗号分隔、不加空格；`ONLY_TESTING` 使用空格分隔的完整 Target／类／方法路径，
+多项时用引号包住。整套 Target 单独指定或留空。新修改不能用旧产物验收。
+
+### 执行选项
+
+| 选项 | 默认与适用条件 |
+| --- | --- |
+| `TEST_WORKERS=N` | 宿主默认取本机 Apple Silicon 性能核心数，最多 8；设为 `1` 强制串行。GUI 只允许 `1`。 |
+| `TEST_COVERAGE=YES` | 默认 `NO`；需要覆盖率报告时启用，宿主默认改为串行。 |
+| `REUSE_TEST_BUILD=1` | 仅复跑已有匹配产物，跳过构建。 |
+| `TEST_RUN_FILE=路径` | 配合 `REUSE_TEST_BUILD=1`，直接执行 Xcode 生成的 `.xctestrun`，跳过工程与依赖解析。 |
+
+复用产物须保证源码、依赖、配置、签名及覆盖率选项均未变化；
+`TEST_RUN_FILE` 校验目标和配置，不负责判断源码是否已过期。
+原生测试描述由 `make build:test`／`make build:ui` 生成，默认在
+`.build/DerivedData-Dev/Build/Products/`，文件名随工具链和 Scheme 而变。
 
 ```sh
-make test:FileTabPersistenceTests,NativeFileTabTests
-make test            # 完整宿主 XCTest
-make build:test      # 只编译宿主 XCTest，生成原生 xctestrun
-make build:ui        # 只编译独立 UI Test，不启动 App
-make test:ui         # 独立图形会话中运行完整 App UI Test
-make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指定 UI 类
+make build:test
+# 使用上一步实际生成的宿主测试描述文件
+make test REUSE_TEST_BUILD=1 TEST_RUN_FILE="实际的 .xctestrun 路径" \
+  ONLY_TESTING=BaileyTests/GitExecutionTests
 ```
 
-本地迭代人工指定 `make test:类名1,类名2,...`（逗号分隔，不加空格）选择任意数量的宿主 XCTest 类；
-涉及共享组件时补测相关类。单组只启动一次 Xcode，混合串并行分组各启动一次，随后校验本次 `.xcresult` 中实际执行的测试方法。
-指定 `ONLY_TESTING` 时逐一核对选择器；无匹配方法、零项或全部跳过均报错，混合有效和无效选择器同样不能通过。
-结果保留在 DerivedData 的 `Logs/Test/` 下。`make test:ui` 单独执行整个 UI Test Target，
-不混入本机日常宿主测试。
+Makefile 中经过独立进程验证的宿主类才能并行；其余串行，包括共享系统状态、桌面焦点和独立性能测量。
+全量分为互斥的串行与并行两组；定点选择不足两个已验证并行类时直接串行。
+混合执行只构建一次，第二组复用构建；显式覆盖率并行时分别保存结果，不把单组覆盖率当作全量。
+各入口仍遵守[同一用户的 Dev 互斥锁](testing-environment.md#隔离环境)。
 
-日常测试默认不编译覆盖率插桩、不生成覆盖率报告；测试方法与断言不变。
-确需报告时显式使用 `make test TEST_COVERAGE=YES`（UI 入口同样支持）。
-仅在源码、依赖、构建配置、签名和覆盖率选项均未变化，且已有对应测试产物时，
-可用 `make test REUSE_TEST_BUILD=1 ONLY_TESTING=...` 通过 Xcode 原生 `test-without-building` 复跑；
-UI 入口同样支持。普通 `make test` 仍先由 Xcode 增量构建，不用旧产物验收新修改。
-如果刚使用 `make build:test` 或 `make build:ui` 构建，还可传入
-`TEST_RUN_FILE=.build/DerivedData-Dev/Build/Products/实际文件名.xctestrun`，
-直接运行 Xcode 生成的测试描述，避免重复解析工程与依赖。必须同时使用 `REUSE_TEST_BUILD=1`，
-保持构建参数不变；宿主和 UI 入口拒绝不匹配目标或配置的描述文件。
+### 如何确认测试真的通过
 
-宿主 `make test` 默认允许四个 Xcode 原生工作进程：仅 Makefile 中已验证隔离的宿主类并行，
-其它类串行；全量测试分别执行互斥的两组，选择性测试按相同边界分组。每组均检查真实结果，
-禁止执行排除的测试，混合无效选择器仍失败。只构建一次，第二组复用该构建。
-选择性测试不足两个已验证并行类时全部串行，避免无收益的进程启动。
-可使用 `TEST_WORKERS=8` 提高独立宿主类的吞吐量；单项性能测量与真实系统交互保持 `TEST_WORKERS=1`。
-显式启用覆盖率时默认串行，保留完整的覆盖率基线。
-并行分组的结果和覆盖率分别保存在两个 `.xcresult` 中，不把单组覆盖率视为全量。
-`make test:ui` 只允许单个工作进程。
+每组只运行一次 Xcode，直接校验本次 `.xcresult` 中实际执行的方法，不额外启动测试枚举。
+无匹配选择器、意外方法、零项执行、全部跳过或执行失败均报错；混合有效与无效选择器也不能通过。
+部分跳过必须单列，不能作为对应环境或条件的验收证据。
+
+结果在 `.build/DerivedData-Dev/Logs/Test/`（自定义 DerivedData 时为其 `Logs/Test/`）。
+[结果校验器](../scripts/validate-xctest-results.py) 输出实际方法数、通过／跳过数、通过方法耗时之和与慢项；
+性能判断使用[可比较的墙钟耗时](testing-performance.md#测试执行效率)，并核对完整命令退出状态。
 
 ## CI 测试
 
@@ -111,8 +123,7 @@ GitHub Actions **不对 PR 或普通 `main` 提交自动运行 XCTest**。
 手动触发时可选择 `both`／`host`／`ui`，分别为两套测试填写类名／方法筛选项；
 筛选项接受逗号或空格分隔的 `GitStatusModelTests`、`GitStatusModelTests/test...`
 或完整 `BaileyTests/...`／`BaileyUITests/...` 路径，留空运行对应完整测试集。
-非空选择项交给 Makefile 的 `ONLY_TESTING` 和实际 XCTest 结果校验，
-不存在的测试不得被视为通过；`ci-ui-*` 标签推送仍执行全部两套测试。
+非空选择项交给 Makefile 的 `ONLY_TESTING`；`ci-ui-*` 标签推送执行两套完整测试。
 两个独立的 macOS Runner Job 将系统 `xcode-select` 与 `DEVELOPER_DIR` 一起指向 Xcode 27.2，
 避免 XCTest 子进程重新调用旧版 Xcode 工具链；各自保存 `.xcresult`。
 CI 结果与本机验收分别记录，失败不能冒充已验收；
@@ -121,18 +132,13 @@ CI 结果与本机验收分别记录，失败不能冒充已验收；
 
 UI Job 必须检出完整 Git 历史：`GitChangesUITests.testRealBaileySourceHistoryDiffLoadsAcrossIndexWorktreeAndOtherSource`
 会从实际 Bailey 源码取两个提交版本并在隔离克隆中构造 Staged／Worktree 变化；默认浅克隆仅有当前提交会导致夹具无法创建，而非产品 Git Diff 故障。
-测试入口由 [Makefile](../Makefile) 与
-[共享 scheme](../Bailey.xcodeproj/xcshareddata/xcschemes/Bailey.xcscheme) 决定；
-不另建不参与 XCTest 的检查脚本，也不在产品启动时执行断言式自检。
-
+测试入口由 [Makefile](../Makefile) 与[共享 Scheme](../Bailey.xcodeproj/xcshareddata/xcschemes/Bailey.xcscheme) 决定，
+不另建测试运行系统，也不在产品启动时执行断言式自检。
 
 ## 测试层次
 
-**尽可能由宿主测试证明行为，完整 App UI E2E 只补不可替代的用户路径。** `BaileyTests`
-可以直接测试生产 Model、真实隔离 Git／文件、最小 `NSHostingView`／`NSWindow`、
-TextKit／IME 和原生组件像素；并非涉及界面、真实 IO 就必须启动 App。
-只有系统菜单与选择器、实际前台键鼠、跨窗口路由、系统拖放或重启等无法通过宿主证明的行为，
-才进入 `BaileyUITests`。Unit／Integration 只是测试性质，不另设目录或比例。
+**尽可能由宿主测试证明行为，完整 App UI E2E 只补不可替代的用户路径。**
+`BaileyUITests` 使用独立 `Bailey-UI` Scheme，通过 `XCUIApplication` 操作完整 App，不导入产品模块。
 
 | 层次 | 证明什么 | 不证明什么 |
 | --- | --- | --- |
@@ -157,28 +163,14 @@ Git index／HEAD／Ref 和目标身份。逐项记录被删用例的原断言、
 主题、字号、宽度确实影响原生交互时仍须验证对应边界，但不为每项数据组合重复执行整套 App 启动、
 菜单和点击。
 
-**本地迭代先定点验证。** 先根据实际入口、共享依赖和最终结果确定受影响的条件，
-优先运行对应测试方法（`make test ONLY_TESTING=BaileyTests/类名/方法名`）；
-必要时扩展到相关类及共享使用方，不为保险运行无关模块的耗时或性能测试。
-只有宿主无法证明的真实交互才运行指定 UI 方法；没有独立图形会话时记录未测，
-不得抢占用户桌面。仅在明确要求的阶段验收或发布门禁中运行全量 `make test`／`make test:ui`，
-中断、超时和未执行均不能报告为通过。
+测试内的时间依赖优先使用受控等待：显式推进业务计时并核对实际请求、时序和取消。
+真实系统事件、网络和实际延迟验证仍使用真实时钟，不缩短验收窗口。
+测试断言到达磁盘字节、Git index／HEAD、原生内容、窗口归属或实际焦点；
+不以 mock 调用、中间状态、事件已送出或窗口不是 Key Window 放宽断言。
 
-测试内的时间依赖优先在业务计时边界注入受控等待，显式推进并核对实际请求、时序与取消，不用固定长睡眠猜测状态。
-真实系统事件、网络与实际延迟的验证仍使用真实时钟，不缩短真实验收窗口以制造通过。
-
-测试断言应到达磁盘字节、Git index/HEAD、原生内容、窗口归属或实际焦点。
-需要前台原生输入的用例由运行环境保证焦点，不以窗口是否为 Key Window 决定跳过或放宽断言。
-只验证 mock 被调用、字段改变或事件送出，不足以守住最终结果。
-临时 Git 仓库若依赖固定分支名，应在 `git init -b` 时明确指定，
-不能依赖执行环境的 `init.defaultBranch`。存在重复配置的本机 Git 集成夹具优先使用 `initializeGitFixture`
-一次初始化独立仓库并一次写入固定的本地配置，保留实际 Git 对象格式及各测试的 Hook 策略；
-纯规则测试不创建仓库。仅作为图谱、分页与并发读写前置条件的线性历史，
-使用 `importGitFixtureHistory` 一次生成真实 Git 对象；可直接更新测试分支或分离 HEAD，
-不引入额外引用。提交操作本身是被测行为时仍逐次执行。
-
-具体测试入口按[功能索引](README.md#功能文档)查找各页「验证」；
-原生交互的环境与夹具见[测试环境](testing-environment.md)。
+夹具的创建、隔离与清理归[测试环境](testing-environment.md)，
+测量及消除重复工作见[性能验收](testing-performance.md#测试执行效率)。
+各功能的测试入口见[功能索引](README.md#功能文档)中的「验证」。
 
 ## 架构与异步检查
 

@@ -32,7 +32,8 @@ Ghostty 内核漏洞同时参考 [Ghostty 安全渠道](https://github.com/ghost
 ## 安全验证
 
 测试使用临时数据与专用连接，不借用用户 SSH master，不修改正式工作区或现有全局设置。
-隔离、真实系统验收及未测边界统一见 [docs/testing.md](docs/testing-environment.md#隔离环境)。
+隔离见[测试环境](docs/testing-environment.md#隔离环境)，
+真实系统验收及未测边界见[测试规范](docs/testing.md#根因与回归覆盖)。
 
 应用替换不包含退出、启动或重启用户正在使用的进程；操作授权遵守 [AGENTS.md](AGENTS.md)。
 漏洞修复留下最小回归，并验证真实数据或权限效果，而不只看函数返回值。
