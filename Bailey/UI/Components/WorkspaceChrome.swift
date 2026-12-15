@@ -326,6 +326,6 @@ struct WorkspaceErrorBanner: View {
         .padding(.horizontal, 12 * scale)
         .padding(.vertical, 5 * scale)
         .background(Color.primary.opacity(0.04))
-        .tooltip(isReadOnly ? message : "", showsHover: isReadOnly)
+        .tooltip(isReadOnly ? message : "")
     }
 }

@@ -64,7 +64,7 @@ struct RemotePaneHeaderHost: NSViewRepresentable {
 
     func updateNSView(_ view: RemotePaneHeaderView, context: Context) {
         view.fontScale = fontScale
-        if view.state != state { view.apply(state: state) }
+        view.apply(state: state)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: RemotePaneHeaderView, context: Context) -> CGSize? {

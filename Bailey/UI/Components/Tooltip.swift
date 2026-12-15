@@ -42,8 +42,10 @@ extension NSView {
     /// Native controls use the same anchor without changing their responder or tracking behavior.
     func setBaileyTooltip(_ text: String?) {
         let current = subviews.first { $0 is TooltipTrackingView } as? TooltipTrackingView
-        if current?.text != text { setAccessibilityHelp(text) }
-        guard let text, !text.isEmpty else {
+        let text = text.flatMap { $0.isEmpty ? nil : $0 }
+        if let current, current.text == text { return }
+        if current != nil || accessibilityHelp() != text { setAccessibilityHelp(text) }
+        guard let text else {
             current?.removeFromSuperview()
             return
         }
@@ -56,39 +58,47 @@ extension NSView {
     }
 }
 
-private final class TooltipTrackingView: NSView {
-    var text = ""
-    var edge: TooltipEdge = .above
-    var hintAlignment: HorizontalAlignment = .leading
-    var shortcut: ShortcutBinding?
-    private var tracking: NSTrackingArea?
+final class TooltipTrackingView: NSView {
+    private(set) var text = ""
+    private(set) var edge: TooltipEdge = .above
+    private(set) var hintAlignment: HorizontalAlignment = .leading
+    private(set) var shortcut: ShortcutBinding?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
     func update(_ text: String, edge: TooltipEdge, alignment: HorizontalAlignment, shortcut: ShortcutBinding?) {
-        let changed = self.text != text || self.shortcut != shortcut || self.edge != edge || hintAlignment != alignment
+        guard self.text != text || self.shortcut != shortcut || self.edge != edge || hintAlignment != alignment else { return }
         self.text = text
         self.edge = edge
         hintAlignment = alignment
         self.shortcut = shortcut
-        if changed { TooltipPresenter.shared.refresh(self) }
+        TooltipPresenter.shared.refresh(self)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
+        guard trackingAreas.isEmpty else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero,
+            options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+            owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { TooltipPresenter.shared.hover(self) }
-    override func mouseMoved(with event: NSEvent) { TooltipPresenter.shared.hover(self) }
+    func hit(at point: NSPoint) -> (window: NSWindow, frame: CGRect)? {
+        guard let window, window.isKeyWindow, !text.isEmpty, !isHiddenOrHasHiddenAncestor else { return nil }
+        let rect = visibleRect.intersection(bounds)
+        guard rect.contains(convert(point, from: nil)) else { return nil }
+        return (window, convert(rect, to: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { TooltipPresenter.shared.hover(self, at: event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { TooltipPresenter.shared.hover(self, at: event.locationInWindow) }
     override func mouseExited(with event: NSEvent) { TooltipPresenter.shared.dismiss(self) }
     override func viewDidHide() { TooltipPresenter.shared.dismiss(self) }
+    override func viewWillMove(toSuperview newSuperview: NSView?) {
+        if superview !== newSuperview { TooltipPresenter.shared.dismiss(self) }
+        super.viewWillMove(toSuperview: newSuperview)
+    }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window !== newWindow { TooltipPresenter.shared.dismiss(self) }
         super.viewWillMove(toWindow: newWindow)
@@ -96,37 +106,52 @@ private final class TooltipTrackingView: NSView {
 }
 
 @MainActor
-private final class TooltipPresenter {
+final class TooltipPresenter: NSObject {
     static let shared = TooltipPresenter()
 
-    private weak var anchor: TooltipTrackingView?
+    private(set) weak var anchor: TooltipTrackingView?
     private var reveal: Task<Void, Never>?
     private var panel: NSPanel?
     private var eventMonitor: Any?
-    private var windowObserver: NSObjectProtocol?
-
-    func hover(_ candidate: TooltipTrackingView) {
-        guard anchor !== candidate, let window = candidate.window, window.isKeyWindow,
-              !candidate.text.isEmpty else { return }
+    func hover(_ candidate: TooltipTrackingView, at point: NSPoint) {
+        guard let (window, _) = candidate.hit(at: point) else {
+            dismiss(candidate)
+            return
+        }
+        guard anchor !== candidate else { return }
         clear()
         anchor = candidate
         eventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel,
+                       .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .magnify, .rotate, .swipe]
         ) { [weak self] event in
             self?.clear()
             return event
         }
-        windowObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clear() }
+        let center = NotificationCenter.default
+        func observe(_ name: Notification.Name, _ object: AnyObject) {
+            center.addObserver(self, selector: #selector(invalidate(_:)), name: name, object: object)
         }
-        reveal = Task { [weak self, weak candidate] in
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
+                     NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification] {
+            observe(name, window)
+        }
+        var ancestor: NSView? = candidate
+        while let view = ancestor {
+            observe(NSView.frameDidChangeNotification, view)
+            observe(NSView.boundsDidChangeNotification, view)
+            ancestor = view.superview
+        }
+        reveal = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, let self, let candidate else { return }
-            self.show(candidate)
+            guard !Task.isCancelled, let self else { return }
+            self.reveal = nil
+            if let anchor = self.anchor { self.show(anchor) } else { self.clear() }
         }
     }
+
+    @objc private func invalidate(_ notification: Notification) { clear() }
 
     func refresh(_ candidate: TooltipTrackingView) {
         if anchor === candidate, panel != nil { show(candidate) }
@@ -138,28 +163,30 @@ private final class TooltipPresenter {
 
     private func show(_ candidate: TooltipTrackingView) {
         guard anchor === candidate else { return }
-        guard let window = candidate.window, window.isKeyWindow, !candidate.isHiddenOrHasHiddenAncestor,
-              !candidate.visibleRect.isEmpty, !candidate.text.isEmpty else { clear(); return }
-        let visibleBounds = candidate.visibleRect.intersection(candidate.bounds)
-        guard !visibleBounds.isEmpty else { clear(); return }
-        let rect = window.convertToScreen(candidate.convert(visibleBounds, to: nil))
-        guard rect.contains(NSEvent.mouseLocation), let screen = window.screen else { clear(); return }
-        let screenFrame = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame
-            ?? screen.visibleFrame
-        let host = NSHostingView(rootView: TooltipBubble(
-            text: candidate.text, shortcut: candidate.shortcut, maxWidth: max(0, screenFrame.width - 16),
+        let mouse = NSEvent.mouseLocation
+        guard let window = candidate.window,
+              let (_, hit) = candidate.hit(at: window.convertPoint(fromScreen: mouse)),
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+        else { clear(); return }
+        let rect = window.convertToScreen(hit)
+        let screenFrame = screen.visibleFrame
+        let available = TooltipGeometry.availableSize(anchor: rect, in: screenFrame)
+        guard available.height >= 28 * AppSettings.shared.interfaceChromeScale else { clear(); return }
+        let bubble = TooltipBubble(
+            text: candidate.text, shortcut: candidate.shortcut, maxWidth: available.width,
             onScaleChange: { [weak self, weak candidate] in
                 Task { @MainActor in
                     if let candidate { self?.refresh(candidate) }
                 }
             }
-        ))
-        let frame = TooltipGeometry.frame(anchor: rect, size: host.fittingSize, in: screenFrame,
-                                          edge: candidate.edge, alignment: candidate.hintAlignment)
+        )
+        let (controller, size) = bubble.makePanelContent(availableHeight: available.height)
+        guard let frame = TooltipGeometry.frame(anchor: rect, size: size, in: screenFrame,
+                                                edge: candidate.edge, alignment: candidate.hintAlignment)
+        else { clear(); return }
         let floating = panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                         backing: .buffered, defer: false)
         if panel == nil {
-            floating.isReleasedWhenClosed = false
             floating.isOpaque = false
             floating.backgroundColor = .clear
             floating.hasShadow = false
@@ -173,7 +200,7 @@ private final class TooltipPresenter {
             floating.orderFront(nil)
             panel = floating
         }
-        floating.contentView = host
+        floating.contentViewController = controller
         // AppKit can place a newly ordered panel relative to its parent.
         // Apply the pointer anchor after attachment and ordering, before revealing it.
         floating.setFrame(frame, display: true)
@@ -193,18 +220,26 @@ private final class TooltipPresenter {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
-        if let windowObserver {
-            NotificationCenter.default.removeObserver(windowObserver)
-            self.windowObserver = nil
-        }
+        NotificationCenter.default.removeObserver(self)
     }
 }
 
 enum TooltipGeometry {
+    private static let gap: CGFloat = 4
+
+    static func availableSize(anchor: CGRect, in screen: CGRect) -> CGSize {
+        let anchor = anchor.intersection(screen)
+        guard !anchor.isEmpty else { return .zero }
+        return CGSize(width: floor(max(0, screen.width - 16)),
+                      height: floor(max(0, screen.maxY - anchor.maxY - gap, anchor.minY - screen.minY - gap)))
+    }
+
     static func frame(anchor: CGRect, size: CGSize, in screen: CGRect,
-                      edge: TooltipEdge, alignment: HorizontalAlignment) -> CGRect {
-        let size = CGSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
-        let gap: CGFloat = 4
+                      edge: TooltipEdge, alignment: HorizontalAlignment) -> CGRect? {
+        let available = availableSize(anchor: anchor, in: screen)
+        guard size.width > 0, size.height > 0,
+              size.width <= available.width, size.height <= available.height else { return nil }
+        let anchor = anchor.intersection(screen)
         let x = alignment == .center ? anchor.midX - size.width / 2
             : alignment == .trailing ? anchor.maxX - size.width : anchor.minX
         let above = anchor.maxY + gap
@@ -212,11 +247,11 @@ enum TooltipGeometry {
         let fitsAbove = above + size.height <= screen.maxY
         let fitsBelow = below >= screen.minY
         let y = switch edge {
-        case .above: fitsAbove || !fitsBelow ? above : below
-        case .below: fitsBelow || !fitsAbove ? below : above
+        case .above: fitsAbove ? above : below
+        case .below: fitsBelow ? below : above
         }
         return CGRect(x: max(screen.minX, min(x, screen.maxX - size.width)),
-                      y: max(screen.minY, min(y, screen.maxY - size.height)),
+                      y: y,
                       width: size.width, height: size.height)
     }
 }
@@ -227,23 +262,51 @@ struct TooltipBubble: View {
     let maxWidth: CGFloat
     var onScaleChange: () -> Void = {}
 
+    /// Measure height with the exact width that the panel will use, not the
+    /// hosting view's unconstrained ideal height (which can be one line).
+    func makePanelContent(availableHeight: CGFloat) -> (NSHostingController<Self>, CGSize) {
+        let controller = NSHostingController(rootView: self)
+        let width = min(maxWidth, ceil(controller.view.fittingSize.width))
+        let size = controller.sizeThatFits(in: CGSize(width: width, height: availableHeight))
+        controller.sizingOptions = []
+        return (controller, CGSize(width: width, height: ceil(size.height)))
+    }
+
+    private var label: some View {
+        Text(verbatim: text)
+            .lineLimit(8)
+            .accessibilityIdentifier("bailey.tooltip")
+    }
+
+    private func keycaps(_ shortcut: ShortcutBinding, scale: CGFloat) -> some View {
+        ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
+            Text(verbatim: key)
+                .foregroundStyle(.white.opacity(0.72))
+                .fixedSize()
+                .frame(minWidth: 20 * scale, minHeight: 20 * scale)
+                .background(.white.opacity(0.12), in: .rect(cornerRadius: 6 * scale))
+        }
+    }
+
     var body: some View {
         let scale = AppSettings.shared.interfaceChromeScale
-        HStack(spacing: 8 * scale) {
-            Text(verbatim: text)
-                .lineLimit(8)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("bailey.tooltip")
+        Group {
             if let shortcut {
-                HStack(spacing: 2 * scale) {
-                    ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
-                        Text(verbatim: key)
-                            .foregroundStyle(.white.opacity(0.72))
-                            .frame(minWidth: 20 * scale, minHeight: 20 * scale)
-                            .background(.white.opacity(0.12), in: .rect(cornerRadius: 6 * scale))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8 * scale) {
+                        label
+                        HStack(spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
+                    }
+                    VStack(alignment: .leading, spacing: 4 * scale) {
+                        label
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
+                            VStack(alignment: .leading, spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
+                        }
                     }
                 }
-                .fixedSize()
+            } else {
+                label
             }
         }
         .font(.system(size: 12 * scale, weight: .semibold))

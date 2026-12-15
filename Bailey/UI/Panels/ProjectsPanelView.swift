@@ -741,8 +741,8 @@ private struct SidebarProjectRow<MenuContent: View>: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityValue(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
                         .accessibilityHint(project.filesRootExpanded == true ? Text("Collapse") : Text("Expand"))
-                }
-                .help(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
+                 }
+                .tooltip(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
             }
             .modifier(layout)
         }
