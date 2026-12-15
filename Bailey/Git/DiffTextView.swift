@@ -3347,21 +3347,33 @@ final class DiffCodePaneView: NSView {
     /// Materialize the owning source paragraph before a cold scrollbar jump;
     /// TextKit's estimated folded positions cannot locate it by Y alone.
     private func materializeNativeViewport(at y: CGFloat) {
-        guard mode == .edit,
-              rowHeight > 0, textView.nativeLayoutManager.delegate != nil,
-              let liveCount = textView.liveGitSourceLineCount else { return }
-        let rowCount = decorations.rows.count
-        guard rowCount > 0, max(1, liveCount) == rowCount else { return }
+        guard rowHeight > 0, textView.nativeLayoutManager.delegate != nil else { return }
+        let rowCount: Int
+        if mode == .review {
+            rowCount = decorations.rows.count
+        } else if let liveCount = textView.liveGitSourceLineCount {
+            // A live comparison may temporarily describe an earlier edit.
+            // Plain historical source uses its own current native index.
+            if usesPlainSourceFixedLayout {
+                rowCount = liveCount
+            } else {
+                guard max(1, liveCount) == decorations.rows.count else { return }
+                rowCount = decorations.rows.count
+            }
+        } else {
+            return
+        }
+        guard rowCount > 0 else { return }
+        // Materialize the row containing the clip's leading edge, including
+        // a wrapped paragraph taller than the viewport or its alignment gap.
         var low = 0
         var high = rowCount
         while low < high {
             let mid = (low + high) / 2
-            if documentY(forRow: mid) < y { low = mid + 1 }
+            if documentY(forRow: mid) <= y { low = mid + 1 }
             else { high = mid }
         }
-        // The published Diff projection can be older than an in-progress
-        // inline edit. Always materialize the target from the live text index.
-        materializeSourceRow(min(low, rowCount - 1))
+        materializeSourceRow(max(0, low - 1))
     }
 
     private func materializeSourceRow(_ row: Int) {
