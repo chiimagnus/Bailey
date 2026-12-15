@@ -23,22 +23,39 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 	-configuration $(CONFIGURATION) -destination '$(DESTINATION)' \
 	-derivedDataPath $(DERIVED_DATA) -clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 	-skipPackageUpdates -disableAutomaticPackageResolution
-TEST_SELECTION = $(foreach TEST,$(ONLY_TESTING),-only-testing:$(TEST))
 TEST_COVERAGE ?= NO
+TEST_WORKERS ?= 1
+# Only suites verified with separate native XCTest workers may run in parallel.
+PARALLEL_HOST_CLASSES := GitBrowsingRecoveryTests GitCommitActionTests GitCommitPolicyTests \
+	GitGraphReferenceGroupTests GitGraphSelectionTests GitHostedRemoteURLTests GitRemoteBranchActionTests \
+	GitRepositoryFixtureTests GitSmartCommitTests GitStashActionTests GitTagActionTests \
+	GitUncommittedActionTests GitWorkspaceActionTests ShortcutSearchTests SourceLineProjectionTests TunnelStoreTests
+PARALLEL_HOST_SELECTORS := $(addprefix BaileyTests/,$(PARALLEL_HOST_CLASSES))
+PARALLEL_HOST_PATTERNS := $(foreach T,$(PARALLEL_HOST_SELECTORS),$(T) $(T)/%)
+PARALLEL_SELECTION = $(filter $(PARALLEL_HOST_PATTERNS),$(ONLY_TESTING))
+SERIAL_SELECTION = $(filter-out $(PARALLEL_HOST_PATTERNS),$(ONLY_TESTING))
 TEST_ACTION = $(if $(filter 1,$(REUSE_TEST_BUILD)),test-without-building,test)
 TEST_BUNDLE = BaileyTests
 TEST_HOST = Bailey Dev.app
 TEST_XCODEBUILD = $(if $(strip $(TEST_RUN_FILE)),xcodebuild -xctestrun '$(abspath $(TEST_RUN_FILE))' -destination '$(DESTINATION)',$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS))
 # 校验本次实际 XCTest 结果；不为选择器再启动一次 Xcode。
-RUN_TESTS = mkdir -p '$(abspath $(DERIVED_DATA))/Logs/Test'; \
+TEST_RUN_SETUP = mkdir -p '$(abspath $(DERIVED_DATA))/Logs/Test'; \
+	case '$(TEST_WORKERS)' in ''|*[!0-9]*) echo 'TEST_WORKERS must be a positive integer' >&2; exit 2;; esac; \
+	test '$(TEST_WORKERS)' -ge 1 || { echo 'TEST_WORKERS must be a positive integer' >&2; exit 2; }; \
 	if [ -n '$(strip $(TEST_RUN_FILE))' ]; then \
 		test '$(REUSE_TEST_BUILD)' = 1 || { echo 'TEST_RUN_FILE requires REUSE_TEST_BUILD=1' >&2; exit 2; }; \
 		python3 -c 'import plistlib,sys; r=plistlib.load(open(sys.argv[1],"rb")); t=[t for c in r["TestConfigurations"] for t in c["TestTargets"]]; sys.exit(0 if len(t)==1 and t[0]["BlueprintName"]==sys.argv[2] and t[0]["TestHostPath"]==sys.argv[3] else "XCTest run file does not match the requested target/configuration")' '$(abspath $(TEST_RUN_FILE))' '$(TEST_BUNDLE)' '__TESTROOT__/$(CONFIGURATION)/$(TEST_HOST)'; \
 	fi; \
-	result='$(abspath $(DERIVED_DATA))/Logs/Test/Test-$(SCHEME)-'$$(uuidgen)'.xcresult'; \
-	$(TEST_XCODEBUILD) $(TEST_SELECTION) \
-		-enableCodeCoverage $(TEST_COVERAGE) -resultBundlePath "$$result" $(TEST_ACTION); \
-	python3 scripts/validate-xctest-results.py "$$result" '$(strip $(ONLY_TESTING))'
+	run_xctest() { \
+		selected="$$1"; excluded="$$2"; action="$$3"; workers="$$4"; set --; \
+		for item in $$selected; do set -- "$$@" "-only-testing:$$item"; done; \
+		for item in $$excluded; do set -- "$$@" "-skip-testing:$$item"; done; \
+		if [ "$$workers" -gt 1 ]; then set -- "$$@" -parallel-testing-enabled YES -parallel-testing-worker-count "$$workers"; \
+		else set -- "$$@" -parallel-testing-enabled NO; fi; \
+		result='$(abspath $(DERIVED_DATA))/Logs/Test/Test-$(SCHEME)-'$$(uuidgen)'.xcresult'; \
+		$(TEST_XCODEBUILD) "$$@" -enableCodeCoverage $(TEST_COVERAGE) -resultBundlePath "$$result" "$$action"; \
+		python3 scripts/validate-xctest-results.py "$$result" "$$selected" "$$excluded"; \
+	}
 # Bailey Dev shares its bundle identity and XCTest session across checkouts.
 DEV_OPERATION_LOCK = set -eu; mkdir -p '$(CURDIR)/.build'; \
 	lock="$$(getconf DARWIN_USER_TEMP_DIR)chiimagnus.bailey.dev-test.lock"; \
@@ -76,6 +93,7 @@ help:
 		'  make build:release SIGNING=adhoc        无开发证书时验证 Release 构建' \
 		'  make test ONLY_TESTING="BaileyTests/类名1 BaileyTests/类名2"  运行多个 XCTest 类' \
 		'  make test REUSE_TEST_BUILD=1            仅复跑同一已构建的测试产物（源码与配置未变）' \
+		'  make test TEST_WORKERS=4                已验证隔离的宿主类并行，其余串行' \
 		'  make test REUSE_TEST_BUILD=1 TEST_RUN_FILE=...  直接使用刚生成的原生 xctestrun' \
 		'  make test TEST_COVERAGE=YES             显式采集代码覆盖率' \
 		'  make package VERSION=X.Y.Z BUILD_NUMBER=N  制作并验证 App 与 dSYM ZIP' \
@@ -141,7 +159,8 @@ test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test\:ui:
 	@$(DEV_OPERATION_LOCK); \
 	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
-	$(RUN_TESTS)
+	test '$(TEST_WORKERS)' = 1 || { echo 'BaileyUITests require an exclusive desktop' >&2; exit 2; }; \
+	$(TEST_RUN_SETUP); run_xctest '$(strip $(ONLY_TESTING))' '' '$(TEST_ACTION)' 1
 
 test: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test: APP_BUNDLE = Bailey Dev.app
@@ -149,7 +168,19 @@ test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YE
 test:
 	@$(DEV_OPERATION_LOCK); \
 	export TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))"; \
-	$(RUN_TESTS); \
+	$(TEST_RUN_SETUP); \
+	if [ '$(TEST_WORKERS)' -eq 1 ]; then \
+		run_xctest '$(strip $(ONLY_TESTING))' '' '$(TEST_ACTION)' 1; \
+	elif [ -z '$(strip $(ONLY_TESTING))' ] || [ '$(strip $(ONLY_TESTING))' = BaileyTests ]; then \
+		run_xctest '' '$(PARALLEL_HOST_SELECTORS)' '$(TEST_ACTION)' 1; \
+		run_xctest '$(PARALLEL_HOST_SELECTORS)' '' test-without-building '$(TEST_WORKERS)'; \
+	else \
+		test -z '$(filter BaileyTests,$(ONLY_TESTING))' || { echo 'Use the whole target alone or list individual tests' >&2; exit 2; }; \
+		if [ -n '$(strip $(SERIAL_SELECTION))' ]; then run_xctest '$(strip $(SERIAL_SELECTION))' '' '$(TEST_ACTION)' 1; fi; \
+		if [ -n '$(strip $(PARALLEL_SELECTION))' ]; then \
+			run_xctest '$(strip $(PARALLEL_SELECTION))' '' '$(if $(strip $(SERIAL_SELECTION)),test-without-building,$(TEST_ACTION))' '$(TEST_WORKERS)'; \
+		fi; \
+	fi; \
 	if [ '$(SIGNING)' = adhoc ]; then \
 		for bundle in '$(APP)' '$(APP)/Contents/PlugIns/BaileyTests.xctest'; do \
 			codesign --verify --deep --strict "$$bundle"; \

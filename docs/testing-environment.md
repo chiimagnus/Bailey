@@ -13,6 +13,8 @@
 同一用户的 Bailey Dev 构建、宿主测试与 GUI 测试不能并行，即使使用不同工作树或 DerivedData：
 它们共用 Bundle ID 和系统 XCTest 会话。五个 Makefile 入口（`build:dev`、`build:test`、`test`、`build:ui`、`test:ui`）通过用户临时目录中的原生文件锁互斥；
 已有操作时立即报错，不等待或终止其他进程。持锁进程退出后系统自动释放，不需要删除锁文件。
+`TEST_WORKERS` 仅在同一次持锁的宿主测试中启用 Xcode 原生独立进程，
+不允许并行运行多个 Makefile 入口；需要桌面、共享系统状态或独立性能测量的宿主类继续串行。
 绕过 Makefile 或使用旧版构建入口的操作仍须人工协调；其他 GUI 测试也不得争用桌面焦点。
 `automationmodetool` 在 GUI 测试结束后可能显示 Automation Mode 已关闭；
 **不要仅凭状态就判定无法测试**，
