@@ -743,6 +743,61 @@ final class AppSettingsTests: XCTestCase {
         var draft = SettingsRuleDraft()
     }
 
+    func testMountedSettingsHelpUsesIconSizedSharedTooltipAnchors() throws {
+        let settings = AppSettings(configURL: configURL)
+        let owner = RuleDraftOwner()
+        @Bindable var bindable = owner
+        let pages: [(String, AnyView, Int)] = [
+            ("General", AnyView(GeneralSettingsSections(settings: settings, monospaceFontFamilies: .constant([]))), 2),
+            ("Terminal", AnyView(TerminalSettingsSections(settings: settings)), 3),
+            ("Text Editor", AnyView(TextEditorSettingsSections(settings: settings)), 1),
+            ("File Manager", AnyView(FileManagerSettingsSections(settings: settings, draft: $bindable.draft)), 4),
+            ("Git", AnyView(GitSettingsSections(settings: settings, draft: $bindable.draft)), 1),
+        ]
+        func anchors(in view: NSView) -> [TooltipTrackingView] {
+            (view as? TooltipTrackingView).map { [$0] } ?? view.subviews.flatMap { anchors(in: $0) }
+        }
+        for (page, sections, count) in pages {
+            let host = NSHostingView(rootView: Form { sections }.formStyle(.grouped))
+            let window = NSWindow(
+                contentRect: NSRect(x: -2000, y: -2000, width: 630, height: 950),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.close() }
+            let mounted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                MainActor.assumeIsolated {
+                    host.layoutSubtreeIfNeeded()
+                    return anchors(in: host).count >= count
+                }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [mounted], timeout: 3), .completed, page)
+            let tips = anchors(in: host)
+            XCTAssertEqual(tips.count, count, page)
+            XCTAssertEqual(Set(tips.map(\.text)).count, count, "Each setting has its own explanation: \(page)")
+            for tip in tips {
+                XCTAssertFalse(tip.text.isEmpty, page)
+                XCTAssertGreaterThan(tip.bounds.width, 0, page)
+                XCTAssertLessThan(tip.bounds.width, 30, "The hover target must be the icon, not the entire control: \(page)")
+                XCTAssertGreaterThan(tip.bounds.height, 0, page)
+                XCTAssertLessThan(tip.bounds.height, 30, page)
+                XCTAssertNil(tip.hitTest(CGPoint(x: tip.bounds.midX, y: tip.bounds.midY)), page)
+            }
+            if page == "File Manager" {
+                window.displayIfNeeded()
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                attachment.name = "Native File Manager settings - three project controls"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
     func testMountedRuleEditorsAutosaveWithoutChangingPages() throws {
         try """
             files.exclude = [

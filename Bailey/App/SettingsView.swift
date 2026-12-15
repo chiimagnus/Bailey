@@ -404,8 +404,13 @@ struct SettingsView: View {
     }
 
     private var portForwardingSettings: some View {
-        Section(String(localized: "Port Forwarding", table: "Settings")) {
+        Section {
             TunnelSettingsView(copyText: application.copyText)
+        } header: {
+            SettingsInfoLabel(
+                String(localized: "Port Forwarding", table: "Settings"),
+                description: String(localized: "Forwards stay open while Bailey is running, even with no terminal connected. They use your ssh keys and ~/.ssh/config; Bailey never asks for a password.", table: "Workspace")
+            )
         }
     }
 }

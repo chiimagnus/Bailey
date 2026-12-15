@@ -87,9 +87,6 @@ struct TunnelSettingsView: View {
             }
             .labelStyle(.iconOnly)
 
-            Text(String(localized: "Forwards stay open while Bailey is running, even with no terminal connected. They use your ssh keys and ~/.ssh/config; Bailey never asks for a password.", table: "Workspace"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
         .sheet(item: $editor) { target in
             TunnelEditor(existing: target.existing, manager: manager) { saved in
@@ -201,9 +198,19 @@ private struct TunnelEditor: View {
             TextField(String(localized: "Name:", table: "Workspace"), text: $draft.name,
                       prompt: Text(String(localized: "A1 desktop", table: "Workspace")))
                 .focused($focus, equals: .name)
-            Picker(String(localized: "Direction:", table: "Workspace"), selection: $draft.direction) {
+            Picker(selection: $draft.direction) {
                 Text(String(localized: "Reach a remote port from this Mac", table: "Workspace")).tag(TunnelDirection.local)
                 Text(String(localized: "Let the remote machine reach this Mac", table: "Workspace")).tag(TunnelDirection.remote)
+            } label: {
+                SettingsInfoLabel(
+                    String(localized: "Direction:", table: "Workspace"),
+                    description: String(localized: "To reach this Mac's own ssh, turn on Remote Login in System Settings → General → Sharing.", table: "Workspace")
+                )
+            }
+            if draft.direction == .remote {
+                Text(String(localized: "Anything that can reach that port on the remote machine reaches this Mac through it.", table: "Workspace"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             TextField(String(localized: "SSH host:", table: "Workspace"), text: $draft.host,
                       prompt: Text(String(localized: "oracle or user@host", table: "Workspace")))
@@ -226,11 +233,6 @@ private struct TunnelEditor: View {
                           ? String(localized: "Same as remote", table: "Workspace") : "22"))
             Toggle(String(localized: "Keep this forward open", table: "Workspace"), isOn: $draft.isEnabled)
                 .accessibilityIdentifier("bailey.settings.tunnels.enabled")
-            if draft.direction == .remote {
-                Text(String(localized: "Anything that can reach that port on the remote machine reaches this Mac through it. To reach this Mac's own ssh, turn on Remote Login in System Settings → General → Sharing.", table: "Workspace"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
             if let problem {
                 Text(problem)
                     .foregroundStyle(.red)

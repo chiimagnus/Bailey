@@ -31,9 +31,15 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.externalBrowser").firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
-        XCTAssertTrue(settings.staticTexts[
-            "Applies to web links in Markdown, HTML previews, and PDF. Turn off to open them in Bailey."
-        ].exists)
+        let guidance = "Applies to web links in Markdown, HTML previews, and PDF. Turn off to open them in Bailey."
+        let info = settings.descendants(matching: .any).matching(identifier: "bailey.settings.info")
+            .matching(NSPredicate(format: "label == %@", guidance)).firstMatch
+        XCTAssertTrue(info.waitForExistence(timeout: 5))
+        XCTAssertFalse(settings.staticTexts[guidance].exists, "The explanation must not occupy a separate text row")
+        info.hover()
+        let tooltip = app.descendants(matching: .any)["bailey.tooltip"].firstMatch
+        XCTAssertTrue(tooltip.waitForExistence(timeout: 5))
+        XCTAssertEqual(tooltip.value as? String ?? tooltip.label, guidance)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

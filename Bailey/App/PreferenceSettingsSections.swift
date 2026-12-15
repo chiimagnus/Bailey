@@ -153,12 +153,17 @@ struct GeneralSettingsSections: View {
         let families = monospaceFontFamilies ?? [settings.fontFamily].filter { !$0.isEmpty }
         Section {
             SettingsFontSizeRow(String(localized: "Font Size", table: "Settings"), role: .panel, settings: settings)
-            Picker(String(localized: "Monospace font", table: "Settings"), selection: $settings.fontFamily) {
+            Picker(selection: $settings.fontFamily) {
                 Text(String(localized: "\(TerminalFont.bundledFamily) (Bundled)", table: "Settings")).tag("")
                 Divider()
                 ForEach(families, id: \.self) { family in
                     Text(family).tag(family)
                 }
+            } label: {
+                SettingsInfoLabel(
+                    String(localized: "Monospace font", table: "Settings"),
+                    description: String(localized: "Shared by the terminal, text editor, and Git diff.", table: "Settings")
+                )
             }
             .accessibilityIdentifier("bailey.settings.monospaceFont")
             .onAppear {
@@ -168,8 +173,6 @@ struct GeneralSettingsSections: View {
             }
         } header: {
             Text(String(localized: "Interface", table: "Settings"))
-        } footer: {
-            Text(String(localized: "Shared by the terminal, text editor, and Git diff.", table: "Settings"))
         }
 
         Section(String(localized: "Tabs", table: "Settings")) {
@@ -178,15 +181,14 @@ struct GeneralSettingsSections: View {
                 .accessibilityIdentifier("bailey.settings.showTabCloseOnHover")
         }
 
-        Section {
-            Toggle(String(localized: "Open web links in the default browser", table: "Settings"),
-                   isOn: $settings.openWebLinksInDefaultBrowser)
-                .accessibilityIdentifier("bailey.settings.externalBrowser")
-        } header: {
-            Text(String(localized: "Links", table: "Settings"))
-        } footer: {
-            Text(String(localized: "Applies to web links in Markdown, HTML previews, and PDF. Turn off to open them in Bailey.",
-                        table: "Settings"))
+        Section(String(localized: "Links", table: "Settings")) {
+            Toggle(isOn: $settings.openWebLinksInDefaultBrowser) {
+                SettingsInfoLabel(
+                    String(localized: "Open web links in the default browser", table: "Settings"),
+                    description: String(localized: "Applies to web links in Markdown, HTML previews, and PDF. Turn off to open them in Bailey.", table: "Settings")
+                )
+            }
+            .accessibilityIdentifier("bailey.settings.externalBrowser")
         }
     }
 
@@ -213,28 +215,23 @@ struct TerminalSettingsSections: View {
             }
             Toggle(String(localized: "Blink cursor", table: "Terminal"), isOn: $settings.cursorBlinking)
 
-            DescribedSettingsRow(
-                String(localized: "Thicken font strokes", table: "Settings"),
-                description: String(localized: "Renders terminal text with slightly heavier strokes, like classic macOS font smoothing", table: "Settings")
-            ) {
-                Toggle(String(localized: "Thicken font strokes", table: "Settings"), isOn: $settings.fontThicken)
-                    .labelsHidden()
+            Toggle(isOn: $settings.fontThicken) {
+                SettingsInfoLabel(
+                    String(localized: "Thicken font strokes", table: "Settings"),
+                    description: String(localized: "Renders terminal text with slightly heavier strokes, like classic macOS font smoothing", table: "Settings")
+                )
             }
-
-            DescribedSettingsRow(
-                String(localized: "Use Option as Alt/Meta", table: "Settings"),
-                description: String(localized: "Sends Option-key combinations to terminal programs as Meta shortcuts instead of macOS text input", table: "Settings")
-            ) {
-                Toggle(String(localized: "Use Option as Alt/Meta", table: "Settings"), isOn: $settings.macosOptionAsAlt)
-                    .labelsHidden()
+            Toggle(isOn: $settings.macosOptionAsAlt) {
+                SettingsInfoLabel(
+                    String(localized: "Use Option as Alt/Meta", table: "Settings"),
+                    description: String(localized: "Sends Option-key combinations to terminal programs as Meta shortcuts instead of macOS text input", table: "Settings")
+                )
             }
-
-            DescribedSettingsRow(
-                String(localized: "Restore session history on relaunch", table: "Settings"),
-                description: String(localized: "Reopened terminals show their previous scrollback above a fresh shell", table: "Settings")
-            ) {
-                Toggle(String(localized: "Restore session history on relaunch", table: "Settings"), isOn: $settings.restoreTerminalHistory)
-                    .labelsHidden()
+            Toggle(isOn: $settings.restoreTerminalHistory) {
+                SettingsInfoLabel(
+                    String(localized: "Restore session history on relaunch", table: "Settings"),
+                    description: String(localized: "Reopened terminals show their previous scrollback above a fresh shell", table: "Settings")
+                )
             }
         }
     }
@@ -255,16 +252,17 @@ struct TextEditorSettingsSections: View {
                 }
             }
             .accessibilityIdentifier("bailey.settings.editorWrapMode")
-            Picker(String(localized: "Long line display width", table: "Settings"),
-                   selection: $settings.longLineDisplayWidth) {
+            Picker(selection: $settings.longLineDisplayWidth) {
                 ForEach(LongLineDisplayWidth.allCases) { width in
                     Text(width.title).tag(width)
                 }
+            } label: {
+                SettingsInfoLabel(
+                    String(localized: "Long line display width", table: "Settings"),
+                    description: String(localized: "Limits display only, never file content. Show all wraps lines beyond 24,576 pt.", table: "Settings")
+                )
             }
             .accessibilityIdentifier("bailey.settings.longLineDisplayWidth")
-            Text(String(localized: "Limits display only, never file content. Show all wraps lines beyond 24,576 pt.", table: "Settings"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
     }
 }
@@ -291,9 +289,10 @@ struct GitSettingsSections: View {
                 apply: settings.applyGitHostingRules
             )
         } header: {
-            Text(String(localized: "Self-hosted Git Providers", table: "Settings"))
-        } footer: {
-            Text(String(localized: "Use host=provider, for example git.company.com=gitlab.", table: "Settings"))
+            SettingsInfoLabel(
+                String(localized: "Self-hosted Git Providers", table: "Settings"),
+                description: String(localized: "Use host=provider, for example git.company.com=gitlab.", table: "Settings")
+            )
         }
     }
 }
@@ -338,17 +337,17 @@ struct FileManagerSettingsSections: View {
                 apply: settings.applyFilesExclude
             )
         } header: {
-            Text(String(localized: "Excluded files", table: "Settings"))
+            SettingsInfoLabel(
+                String(localized: "Excluded files", table: "Settings"),
+                description: String(localized: "One glob per line. Use ! to keep matching paths. Excluded files stay on disk but are hidden from Files and Quick Open.", table: "Settings")
+            )
         } footer: {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(String(localized: "One glob per line. Use ! to keep matching paths. Excluded files stay on disk but are hidden from Files and Quick Open.", table: "Settings"))
-                Button(String(localized: "Restore Default Exclusions", table: "Settings")) {
-                    draft.commit(rules: AppSettings.defaultFilesExclude,
-                                 current: settings.filesExclude, apply: settings.applyFilesExclude)
-                }
-                .controlSize(.small)
-                .disabled(settings.filesExclude == AppSettings.defaultFilesExclude && draft.text == nil)
+            Button(String(localized: "Restore Default Exclusions", table: "Settings")) {
+                draft.commit(rules: AppSettings.defaultFilesExclude,
+                             current: settings.filesExclude, apply: settings.applyFilesExclude)
             }
+            .controlSize(.small)
+            .disabled(settings.filesExclude == AppSettings.defaultFilesExclude && draft.text == nil)
         }
     }
 
@@ -470,38 +469,6 @@ struct SettingsInfoLabel: View {
                 .tooltip(description, edge: .below)
                 .accessibilityLabel(Text(verbatim: description))
                 .accessibilityIdentifier("bailey.settings.info")
-        }
-    }
-}
-
-/// Matches macOS Settings: a title and explanation form one label stack,
-/// while the setting control stays aligned to the row's top-right corner.
-private struct DescribedSettingsRow<Control: View>: View {
-    let title: String
-    let description: String
-    let control: Control
-
-    init(
-        _ title: String,
-        description: String,
-        @ViewBuilder control: () -> Control
-    ) {
-        self.title = title
-        self.description = description
-        self.control = control()
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: title)
-                Text(verbatim: description)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            control
         }
     }
 }

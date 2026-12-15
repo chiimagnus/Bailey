@@ -1,6 +1,46 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Forwards stay open while Bailey is running, even with no terminal connected. They use your ssh keys and ~/.ssh/config; Bailey never asks for a password." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bailey 运行时端口转发保持连接，无需打开终端。使用 SSH 密钥和 ~/.ssh/config，不会询问密码。"
+          }
+        }
+      }
+    },
+    "Direction:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转发方向："
+          }
+        }
+      }
+    },
+    "To reach this Mac's own ssh, turn on Remote Login in System Settings → General → Sharing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如需访问本机的 SSH 服务，请在系统设置 → 通用 → 共享中开启远程登录。"
+          }
+        }
+      }
+    },
+    "Anything that can reach that port on the remote machine reaches this Mac through it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任何能访问远程主机该端口的一方，都可通过转发访问此 Mac 上的对应服务。"
+          }
+        }
+      }
+    },
     "The comparison is too large to display safely. Your draft is unchanged." : {
       "localizations" : {
         "zh-Hans" : {
