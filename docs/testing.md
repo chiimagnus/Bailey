@@ -83,6 +83,12 @@ make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指
 结果保留在 DerivedData 的 `Logs/Test/` 下。`make test:ui` 单独执行整个 UI Test Target，
 不混入本机日常宿主测试。
 
+日常测试默认不编译覆盖率插桩、不生成覆盖率报告；测试方法与断言不变。
+确需报告时显式使用 `make test TEST_COVERAGE=YES`（UI 入口同样支持）。
+仅在源码、依赖、构建配置、签名和覆盖率选项均未变化，且已有对应测试产物时，
+可用 `make test REUSE_TEST_BUILD=1 ONLY_TESTING=...` 通过 Xcode 原生 `test-without-building` 复跑；
+UI 入口同样支持。普通 `make test` 仍先由 Xcode 增量构建，不用旧产物验收新修改。
+
 ## CI 测试
 
 GitHub Actions **不对 PR 或普通 `main` 提交自动运行 XCTest**。

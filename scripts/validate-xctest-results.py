@@ -30,9 +30,12 @@ def main():
     if not actual:
         sys.exit("No XCTest methods executed")
     skipped = sum(status == "Skipped" for status in actual.values())
-    print(f"XCTest methods: {len(actual)}; skipped: {skipped}")
+    passed = sum(status == "Passed" for status in actual.values())
+    print(f"XCTest methods: {len(actual)}; passed: {passed}; skipped: {skipped}")
     if skipped == len(actual):
         sys.exit("All selected XCTest methods were skipped")
+    if passed + skipped != len(actual):
+        sys.exit("XCTest contains unsuccessful or incomplete methods")
 
 
 if __name__ == "__main__":

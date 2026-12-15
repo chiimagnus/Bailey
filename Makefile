@@ -24,11 +24,13 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 	-derivedDataPath $(DERIVED_DATA) -clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 	-skipPackageUpdates -disableAutomaticPackageResolution
 TEST_SELECTION = $(foreach TEST,$(ONLY_TESTING),-only-testing:$(TEST))
+TEST_COVERAGE ?= NO
+TEST_ACTION = $(if $(filter 1,$(REUSE_TEST_BUILD)),test-without-building,test)
 # 校验本次实际 XCTest 结果；不为选择器再启动一次 Xcode。
 RUN_TESTS = mkdir -p '$(abspath $(DERIVED_DATA))/Logs/Test'; \
 	result='$(abspath $(DERIVED_DATA))/Logs/Test/Test-$(SCHEME)-'$$(uuidgen)'.xcresult'; \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) \
-		-resultBundlePath "$$result" test; \
+		-enableCodeCoverage $(TEST_COVERAGE) -resultBundlePath "$$result" $(TEST_ACTION); \
 	python3 scripts/validate-xctest-results.py "$$result" '$(strip $(ONLY_TESTING))'
 # Bailey Dev shares its bundle identity and XCTest session across checkouts.
 DEV_OPERATION_LOCK = set -eu; mkdir -p '$(CURDIR)/.build'; \
@@ -65,6 +67,8 @@ help:
 		'  make build:release                      Release 构建并验签' \
 		'  make build:release SIGNING=adhoc        无开发证书时验证 Release 构建' \
 		'  make test ONLY_TESTING="BaileyTests/类名1 BaileyTests/类名2"  运行多个 XCTest 类' \
+		'  make test REUSE_TEST_BUILD=1            仅复跑同一已构建的测试产物（源码与配置未变）' \
+		'  make test TEST_COVERAGE=YES             显式采集代码覆盖率' \
 		'  make package VERSION=X.Y.Z BUILD_NUMBER=N  制作并验证 App 与 dSYM ZIP' \
 		'  make clean                              Xcode 清理构建产物' \
 		'  make doctor                             检查 Xcode 工具链'
@@ -117,7 +121,7 @@ build\:ui: SCHEME = Bailey-UI
 build\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 build\:ui:
 	@$(DEV_OPERATION_LOCK); \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) build-for-testing
+	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) -enableCodeCoverage $(TEST_COVERAGE) build-for-testing
 
 test\:ui: SCHEME = Bailey-UI
 test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
