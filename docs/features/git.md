@@ -138,7 +138,7 @@ Git 及 hook 工具按该 PATH 解析，命令继续通过独立 argv 传参，�
 
 ## 验证
 
-`GitStatusModelTests` 使用临时仓库核对状态、index、HEAD、Ref、提交及错误恢复；
+`GitStatusProjectionTests`、`GitStatusDiscardTests`、`GitHistoryPagingTests`、`GitStatusRecoveryTests`、`GitWorktreeHistoryTests`、`GitWorktreeMutationTests`、`GitGraphHistoryOrderTests` 和 `GitStatusTransportTests` 使用临时仓库核对状态、index、HEAD、Ref、提交及错误恢复；`GitStatusModelTests` 保留监听、窗口及性能测量等需要串行的场景。
 覆盖独立 Worktree 提交、干净／有改动、共享 HEAD、SHA-1／SHA-256、跨页加载、
 监听初始化／释放、后台暂停及查询失败恢复。切换仓库、SSH 通道或退出模型时，
 核对过期命令实际取消，不以旧结果覆盖新状态。
