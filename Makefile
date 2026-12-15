@@ -27,6 +27,7 @@ TEST_COVERAGE ?= NO
 TEST_WORKERS ?= 1
 # Only suites verified with separate native XCTest workers may run in parallel.
 PARALLEL_HOST_CLASSES := GitBrowsingRecoveryTests GitCommitActionTests GitCommitPolicyTests \
+	GitWorktreeCommitActionTests GitBatchCommitActionTests GitSquashCommitActionTests \
 	GitGraphReferenceGroupTests GitGraphSelectionTests GitHostedRemoteURLTests GitRemoteBranchActionTests \
 	GitRepositoryFixtureTests GitSmartCommitTests GitStashActionTests GitTagActionTests \
 	GitUncommittedActionTests GitWorkspaceActionTests ShortcutSearchTests SourceLineProjectionTests TunnelStoreTests

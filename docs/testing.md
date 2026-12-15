@@ -79,7 +79,7 @@ make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指
 ```
 
 本地迭代人工指定 `make test:类名1,类名2,...`（逗号分隔，不加空格）选择任意数量的宿主 XCTest 类；
-涉及共享组件时补测相关类。Makefile 只启动一次 Xcode，随后校验本次 `.xcresult` 中实际执行的测试方法。
+涉及共享组件时补测相关类。默认串行只启动一次 Xcode，并行分组各启动一次，随后校验本次 `.xcresult` 中实际执行的测试方法。
 指定 `ONLY_TESTING` 时逐一核对选择器；无匹配方法、零项或全部跳过均报错，混合有效和无效选择器同样不能通过。
 结果保留在 DerivedData 的 `Logs/Test/` 下。`make test:ui` 单独执行整个 UI Test Target，
 不混入本机日常宿主测试。
