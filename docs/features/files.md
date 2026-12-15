@@ -226,9 +226,9 @@ PowerShell `FileSystemWatcher` 就绪且首次目录读取成功后，收到合�
 
 Windows 固定 SSH 正常目录由独立 PTY 的文件事件驱动，非 Windows、不可用/断线、链接根和可见目录符号链接必须恢复 2 秒轮询。
 使用 `SSHWindowsFileEventsTests` 的获授权 Windows SSH 临时目录验证：READY 后初读、外部写入及 550 次突发操作经事件或失效后 2 秒轮询回退的真实 FileTree、两个 Files 面板共享监听、取消后回退及专属 PowerShell 进程退出、失效超时。
-隔离 Bailey Dev 的 `WorkspaceFilesUITests` 核对远端文件新建／改名／删除和隐藏后补验，不操作用户 SSH master。宿主 `FileTreeTests` 不代替完整 App GUI。
+隔离 Bailey Dev 的 `WorkspaceFilesUITests` 核对远端文件新建／改名／删除和隐藏后补验，不操作用户 SSH master。宿主 Files 测试不代替完整 App GUI。
 
-`FileTreeTests` 检查展开即时反馈、首次仅根目录查询、逐层按需读取、缓存复用、批量刷新、断线保留、
+`FileTreeProjectionTests`、`FileTreeCacheTests` 和 `FileTreeTests` 检查展开即时反馈、首次仅根目录查询、逐层按需读取、缓存复用、批量刷新、断线保留、
 范围与失败；`PanelContextTests` 验证 Files 重新挂载时复用有效目标、
 扫描未完成时仍可操作，以及批量关闭标签和新建文件不清除目标身份；
 `SSHFileTreeLiveTests` 验证实际 Windows SSH 批量读取、
@@ -236,7 +236,7 @@ Windows 固定 SSH 正常目录由独立 PTY 的文件事件驱动，非 Windows
 `SharedTreeUITests` 在独立 Bailey Dev 验证真实 Files／Git 整行命中、右键不误预览、单击／双击、
 窄宽横滚、右侧 Stage 操作和明暗主题焦点底色；
 `WorkspaceFilesUITests` 检查连续 ⌘W 清空文件标签后从 Files 再打开的实际正文，以及真实方向键／Space、
-修饰键多选；`FileTreeTests` 检查异步目录到达和过期目标；
+修饰键多选；`FileTreeSelectionTests`、`FileTreeProjectionTests` 和 `FileTreeTests` 检查异步目录到达和过期目标；
 `WorkspaceDockUITests` 验证工具切换后旧编辑器不再接收键盘；
 共享组件改变时同时验收 Files、Git 工作区、暂存区及历史树，包含窄面板、大字体、长名称、点击边缘、
 右侧动作、键盘和无障碍。`GitChangesUITests` 从真实 App 操作文件夹的行尾按钮与右键菜单，

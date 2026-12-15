@@ -98,9 +98,8 @@ private actor CountingFileBackend: WorkspaceBackend {
 }
 
 @MainActor
-final class FileTreeTests: XCTestCase {
-    private let watcherMember = UUID()
-    private func waitForCondition(
+class FileTreeFixture: XCTestCase {
+    fileprivate func waitForCondition(
         _ description: String,
         condition: @MainActor () -> Bool
     ) async throws {
@@ -112,136 +111,22 @@ final class FileTreeTests: XCTestCase {
         XCTFail(description)
     }
 
-    func testFailedDirectoryRefreshReportsFailureWithoutDiscardingTrustedRows() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let original = root.appendingPathComponent("original.txt")
-        let added = root.appendingPathComponent("added.txt")
-        try Data("old".utf8).write(to: original)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
+    fileprivate var fixture: URL!
+    fileprivate let backend = LocalWorkspaceBackend.shared
 
-        let initial = await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(initial)
-        XCTAssertTrue(tree.items.contains { $0.path == original.path })
-
-        try Data("new".utf8).write(to: added)
-        await backend.setUnavailable(true)
-        let failed = await tree.sync(root: root.path, backend: backend)
-        XCTAssertFalse(failed, "A missing remote batch response must restore watcher fallback polling")
-        XCTAssertTrue(tree.items.contains { $0.path == original.path })
-        XCTAssertFalse(tree.items.contains { $0.path == added.path })
-
-        await backend.setUnavailable(false)
-        let recovered = await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(recovered)
-        XCTAssertTrue(tree.items.contains { $0.path == added.path })
+    override func setUpWithError() throws {
+        fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
     }
 
-    func testConcurrentSameTargetSyncReportsTheCompletedReadInsteadOfFalseFailure() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("real.swift")
-        try Data("actual directory entry".utf8).write(to: file)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await backend.delay(root.path)
-        let first = Task { await tree.sync(root: root.path, backend: backend) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let awaiting = await backend.awaitingDirectory
-        XCTAssertTrue(awaiting, "The first read must be pending before a second Files refresh")
-        let release = Task {
-            try? await Task.sleep(for: .milliseconds(100))
-            await backend.release()
-        }
-        let secondSucceeded = await tree.sync(root: root.path, backend: backend)
-        await release.value
-        let firstSucceeded = await first.value
-        XCTAssertTrue(firstSucceeded)
-        XCTAssertTrue(secondSucceeded,
-                      "A coalesced refresh must report its completed disk read, not false failure")
-        XCTAssertEqual(tree.rootPath, root.path)
-        XCTAssertTrue(tree.items.contains { $0.path == file.path },
-                      "Both completed requests must observe the real disk entry")
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: fixture)
     }
+}
 
-    func testConcurrentSameTargetSyncKeepsFailedDiskReadAsFailureUntilRecovered() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await backend.delay(root.path)
-        await backend.setUnavailable(true)
-        let first = Task { await tree.sync(root: root.path, backend: backend) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let awaiting = await backend.awaitingDirectory
-        XCTAssertTrue(awaiting)
-        let release = Task {
-            try? await Task.sleep(for: .milliseconds(100))
-            await backend.release()
-        }
-        let secondSucceeded = await tree.sync(root: root.path, backend: backend)
-        await release.value
-        let firstSucceeded = await first.value
-        XCTAssertFalse(firstSucceeded)
-        XCTAssertFalse(secondSucceeded,
-                       "Failed shared SSH reads must not be misreported as healthy")
-        await backend.setUnavailable(false)
-        let recovered = await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(recovered, "A subsequent successful disk read must recover")
-    }
-
-    func testQueuedSameTargetSyncCannotClaimSuccessAfterRootSwitch() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let oldRoot = base.appendingPathComponent("old")
-        let newRoot = base.appendingPathComponent("new")
-        try FileManager.default.createDirectory(at: oldRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: newRoot, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let oldFile = oldRoot.appendingPathComponent("old.swift")
-        let newFile = newRoot.appendingPathComponent("new.swift")
-        try Data("old".utf8).write(to: oldFile)
-        try Data("new".utf8).write(to: newFile)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await backend.delay(oldRoot.path)
-        let first = Task { await tree.sync(root: oldRoot.path, backend: backend) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let awaiting = await backend.awaitingDirectory
-        XCTAssertTrue(awaiting)
-        let replacement = Task {
-            try? await Task.sleep(for: .milliseconds(100))
-            let succeeded = await tree.sync(root: newRoot.path, backend: backend)
-            await backend.release()
-            return succeeded
-        }
-        let outdated = await tree.sync(root: oldRoot.path, backend: backend)
-        let newSucceeded = await replacement.value
-        let firstSucceeded = await first.value
-        XCTAssertFalse(outdated, "A queued old-root refresh cannot validate the new workspace")
-        XCTAssertFalse(firstSucceeded)
-        XCTAssertTrue(newSucceeded)
-        XCTAssertEqual(tree.rootPath, newRoot.path)
-        XCTAssertTrue(tree.items.contains { $0.path == newFile.path })
-        XCTAssertFalse(tree.items.contains { $0.path == oldFile.path },
-                       "A late response cannot revive rows from an obsolete root")
-    }
-
+@MainActor
+final class FileTreeTests: FileTreeFixture {
+    private let watcherMember = UUID()
     func testLocalFileEventsRefreshRealDiskChangesWithoutIdleListing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -518,55 +403,6 @@ final class FileTreeTests: XCTestCase {
             tree.visibleItem(at: alias.appendingPathComponent("after-retarget.swift").path) != nil
                 && tree.visibleItem(at: second.appendingPathComponent("after-retarget.swift").path) == nil
         }
-    }
-
-    func testFilesDistinguishRealSymbolicLinksWithoutChangingDirectoryType() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let folder = root.appendingPathComponent("sources")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let original = root.appendingPathComponent("original.txt")
-        try Data("target contents".utf8).write(to: original)
-
-        let directoryLink = root.appendingPathComponent("directory-link")
-        let relativeDirectory = root.appendingPathComponent("relative-directory-link")
-        let fileLink = root.appendingPathComponent("file-link.txt")
-        let dangling = root.appendingPathComponent("dangling.txt")
-        let loop = root.appendingPathComponent("cycle")
-        try FileManager.default.createSymbolicLink(at: directoryLink, withDestinationURL: folder)
-        try FileManager.default.createSymbolicLink(atPath: relativeDirectory.path, withDestinationPath: folder.lastPathComponent)
-        try FileManager.default.createSymbolicLink(atPath: fileLink.path, withDestinationPath: original.lastPathComponent)
-        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: "not-present")
-        try FileManager.default.createSymbolicLink(atPath: loop.path, withDestinationPath: loop.lastPathComponent)
-
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let marker = String(localized: "Symbolic Link", table: "Sidebar")
-        for (url, isDirectory, isLink) in [
-            (folder, true, false), (original, false, false), (directoryLink, true, true),
-            (relativeDirectory, true, true), (fileLink, false, true),
-            (dangling, false, true), (loop, false, true)
-        ] {
-            let row = try XCTUnwrap(tree.visibleItem(at: url.path))
-            XCTAssertEqual(row.isDirectory, isDirectory, url.lastPathComponent)
-            XCTAssertEqual(row.accessibilityLabel, isLink ? row.name + ", " + marker : row.name)
-        }
-        XCTAssertTrue(tree.hasVisibleDirectorySymlinks)
-        let requests = await backend.requests
-        XCTAssertEqual(requests, [root.path: 1], "Closed and unresolved symlinks are not enumerated")
-        let file = FileTab(path: fileLink.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
-        defer { file.retireContent() }
-        try await file.waitForText()
-        XCTAssertEqual(file.text, "target contents")
-        let identity = try XCTUnwrap(tree.visibleItem(at: fileLink.path)).id
-        try FileManager.default.removeItem(at: fileLink)
-        try Data("replacement".utf8).write(to: fileLink)
-        await tree.sync(root: root.path, backend: backend)
-        let replacement = try XCTUnwrap(tree.visibleItem(at: fileLink.path))
-        XCTAssertEqual(replacement.id, identity, "Link metadata changes should not replace the row identity")
-        XCTAssertEqual(replacement.accessibilityLabel, fileLink.lastPathComponent)
-        XCTAssertEqual(try Data(contentsOf: original), Data("target contents".utf8))
     }
 
     func testNativeLocalEventsRefreshCompressedExternalDirectorySymlink() async throws {
@@ -996,31 +832,6 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(afterReads, reads, "The invisible folder must not be listed only for Cmd+P")
     }
 
-    func testPaletteRootMatchingRejectsSamePathFromAnotherMachine() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = UUID()
-        let local = PanelContext(
-            identity: .init(project: id, workspace: nil, directory: root.path),
-            backend: LocalWorkspaceBackend.shared
-        )
-        let remote = PanelContext(
-            identity: .init(project: id, workspace: "ssh:fixture", directory: root.path),
-            backend: CountingFileBackend()
-        )
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: local.backend, scope: local.scope,
-                        panelIdentity: local.identity, connectionRevision: local.connectionRevision)
-        XCTAssertTrue(tree.matchesIndexTarget(root: root.path, context: local))
-        XCTAssertFalse(tree.matchesIndexTarget(root: root.path, context: remote),
-                       "Equal path strings on different machines are never the same file-index root")
-        await tree.sync(root: root.path, backend: remote.backend, scope: remote.scope,
-                        panelIdentity: remote.identity, connectionRevision: remote.connectionRevision)
-        XCTAssertTrue(tree.matchesIndexTarget(root: root.path, context: remote))
-        XCTAssertFalse(tree.matchesIndexTarget(root: root.path, context: local))
-    }
-
     func testSeparateFileEventsConsumersKeepOneWatcherAliveUntilLastUnsubscribes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1329,487 +1140,6 @@ final class FileTreeTests: XCTestCase {
                        "A content-only event must not rebuild the filename index")
     }
 
-    func testExternalRefreshOnlyChangesFileIndexRevisionOnNewDiskContent() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let first = root.appendingPathComponent("first.swift")
-        let second = root.appendingPathComponent("second.swift")
-        try Data("first".utf8).write(to: first)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let initial = tree.contentRevision
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.contentRevision, initial,
-                       "Unchanged refresh must not reindex an open Command Palette")
-
-        try Data("second".utf8).write(to: second)
-        await backend.setUnavailable(true)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.contentRevision, initial,
-                       "A missing remote listing is not a directory deletion")
-        XCTAssertFalse(tree.items.contains { $0.path == second.path })
-        await backend.setUnavailable(false)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertGreaterThan(tree.contentRevision, initial)
-        XCTAssertTrue(tree.items.contains { $0.path == second.path })
-        let afterCreation = tree.contentRevision
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.contentRevision, afterCreation)
-        try FileManager.default.removeItem(at: first)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertGreaterThan(tree.contentRevision, afterCreation)
-        XCTAssertFalse(tree.items.contains { $0.path == first.path })
-    }
-
-    func testPinnedSSHReconnectKeepsTrustedRowsIfNewChannelCannotListRoot() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let oldFile = root.appendingPathComponent("old.swift")
-        let newFile = root.appendingPathComponent("new.swift")
-        try Data("original".utf8).write(to: oldFile)
-
-        let backend = CountingFileBackend()
-        let identity = PanelContext.Identity(
-            project: UUID(), workspace: "ssh:fixture", directory: root.path
-        )
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend,
-                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 1)
-        let row = try XCTUnwrap(tree.items.first { $0.path == oldFile.path })
-        tree.select(row)
-        tree.selectForContextMenu(row)
-        let drag = try XCTUnwrap(tree.beginDrag(for: row))
-        await backend.setUnavailable(true)
-        await tree.sync(root: root.path, backend: backend,
-                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 2)
-        XCTAssertEqual(tree.items.map(\.path), [oldFile.path],
-                       "An unreadable new SSH channel must preserve the last trustworthy tree")
-        XCTAssertEqual(tree.selectedPath, oldFile.path,
-                       "Reconnection alone must not discard the current cursor")
-        XCTAssertEqual(tree.selectedPaths, [oldFile.path],
-                       "An unreadable new channel retains the last trustworthy Selection")
-        XCTAssertNil(tree.contextMenuTargetPath)
-        XCTAssertFalse(tree.hasActiveDrag, "A drag cannot survive replacement of its SSH channel")
-        XCTAssertFalse(tree.consumeDrag(nonce: drag.nonce, paths: drag.paths))
-        let destination = root.appendingPathComponent("moved")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let denied = await tree.performFileOperation(
-            .move, paths: [oldFile.path], into: destination.path
-        )
-        XCTAssertTrue(denied.succeeded.isEmpty)
-        XCTAssertFalse(denied.failures.isEmpty,
-                       "Old rows must remain visible but not editable on an unverified connection")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: destination.appendingPathComponent("old.swift").path))
-        let deniedRename = await tree.rename(row, to: "unsafe.swift")
-        XCTAssertNil(deniedRename)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent("unsafe.swift").path))
-        let deniedCopy = await tree.performFileOperation(
-            .copy, paths: [oldFile.path], into: destination.path
-        )
-        XCTAssertTrue(deniedCopy.succeeded.isEmpty,
-                      "Stale SSH rows must not start a copy into an unverified destination")
-        XCTAssertFalse(deniedCopy.failures.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: destination.appendingPathComponent("old.swift").path))
-        await tree.beginNewFile(in: root.path)
-        let deniedCreate = await tree.commitDraft(name: "stale-file.swift")
-        XCTAssertNil(deniedCreate)
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent("stale-file.swift").path))
-        await tree.cancelDraft()
-        await tree.beginNewFolder(in: root.path)
-        _ = await tree.commitDraft(name: "stale-folder")
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent("stale-folder").path))
-        await tree.cancelDraft()
-
-        await backend.setUnavailable(false)
-        try FileManager.default.removeItem(at: oldFile)
-        try Data("replacement".utf8).write(to: newFile)
-        await tree.sync(root: root.path, backend: backend,
-                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 2)
-        XCTAssertEqual(tree.items.map(\.path), [destination.path, newFile.path],
-                       "Only a successful new listing may replace preserved rows")
-        XCTAssertFalse(tree.selectedPaths.contains(oldFile.path))
-        let verifiedCopy = await tree.performFileOperation(
-            .copy, paths: [newFile.path], into: destination.path
-        )
-        XCTAssertTrue(verifiedCopy.failures.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("new.swift")),
-                       Data("replacement".utf8))
-        await tree.beginNewFile(in: root.path)
-        let verifiedCreate = await tree.commitDraft(name: "verified.swift")
-        XCTAssertEqual(verifiedCreate, root.appendingPathComponent("verified.swift").path)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("verified.swift")), Data())
-        await tree.beginNewFolder(in: root.path)
-        _ = await tree.commitDraft(name: "verified-folder")
-        var isDirectory: ObjCBool = false
-        XCTAssertTrue(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent("verified-folder").path, isDirectory: &isDirectory))
-        XCTAssertTrue(isDirectory.boolValue)
-    }
-
-    func testSamePinnedSSHIdentityNewConnectionRefreshDoesNotWaitForOldBackend() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let oldFile = root.appendingPathComponent("old.swift")
-        let newFile = root.appendingPathComponent("new.swift")
-        try Data("old".utf8).write(to: oldFile)
-        let backend = CountingFileBackend()
-        let identity = PanelContext.Identity(
-            project: UUID(), workspace: "ssh:fixture", directory: root.path
-        )
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend,
-                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 1)
-        await backend.delay(root.path)
-        let oldRefresh = Task {
-            await tree.sync(root: root.path, backend: backend,
-                            scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 1)
-        }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let blocked = await backend.awaitingDirectory
-        XCTAssertTrue(blocked)
-        try FileManager.default.removeItem(at: oldFile)
-        try Data("new".utf8).write(to: newFile)
-
-        await tree.sync(root: root.path, backend: backend,
-                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 2)
-        XCTAssertTrue(tree.items.contains { $0.path == newFile.path },
-                      "Fresh connection must not wait for previous SSH request to time out")
-        XCTAssertFalse(tree.items.contains { $0.path == oldFile.path })
-        await backend.release()
-        await oldRefresh.value
-        XCTAssertTrue(tree.items.contains { $0.path == newFile.path },
-                      "Late data from the old channel must not replace new results")
-        XCTAssertFalse(tree.items.contains { $0.path == oldFile.path })
-    }
-
-    func testFilesExcludeGlobAnchoringUnicodeAndInvalidRules() throws {
-        func excludes(_ path: String, patterns: [String], ignoreCase: Bool = true) throws -> Bool {
-            try FilesExcludeGlob(patterns).excludes(path, ignoreCase: ignoreCase)
-        }
-        let patterns = ["**/.git", "**/node_modules", "src/**/build?.log"]
-        XCTAssertTrue(try excludes(".git", patterns: patterns))
-        XCTAssertTrue(try excludes("src/inner/.git", patterns: patterns))
-        XCTAssertTrue(try excludes("node_modules", patterns: patterns))
-        XCTAssertTrue(try excludes("src/x/node_modules", patterns: patterns))
-        XCTAssertTrue(try excludes("src/build1.log", patterns: patterns))
-        XCTAssertTrue(try excludes("src/a/b/buildZ.log", patterns: patterns))
-        XCTAssertFalse(try excludes("build1.log", patterns: patterns))
-        XCTAssertFalse(try excludes("src/build11.log", patterns: patterns))
-        XCTAssertFalse(try excludes(".gitignore", patterns: patterns))
-        XCTAssertTrue(try excludes("rapport.log", patterns: ["*.log"]))
-        XCTAssertFalse(try excludes("notes/rapport.log", patterns: ["*.log"]))
-        XCTAssertTrue(try excludes("notes/rapport.log", patterns: ["**/*.log"]))
-        XCTAssertTrue(try excludes("notes/café.txt", patterns: ["notes/cafe\u{301}.txt"]))
-        XCTAssertTrue(try excludes("folder/a b.swift", patterns: ["**/a b.swift"]))
-        XCTAssertTrue(try excludes("folder/CAFÉ.txt", patterns: ["**/cafe\u{301}.txt"]))
-        XCTAssertFalse(try excludes("folder/CAFÉ.txt", patterns: ["**/cafe\u{301}.txt"], ignoreCase: false))
-        let mixed = try FilesExcludeGlob(["**/{cache,build}", "src/**/*.log", "!cache/keep"])
-        XCTAssertTrue(mixed.excludes("cache/private/item.swift"))
-        XCTAssertFalse(mixed.excludes("cache/keep/item.swift"))
-        XCTAssertTrue(mixed.excludes("src/nested/debug.log"))
-        XCTAssertFalse(mixed.excludes("src/building/item.swift"))
-        XCTAssertFalse(try excludes("folder/a b.swift", patterns: ["**/ a b.swift"]))
-        XCTAssertTrue(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"]))
-        XCTAssertFalse(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"], ignoreCase: false))
-        XCTAssertTrue(try excludes("src/output.log", patterns: ["src/{build[1-9],output}.log"]))
-        XCTAssertFalse(try excludes("src/buildA.log", patterns: ["src/{build[1-9],output}.log"]))
-        XCTAssertTrue(try excludes("src/routes/[id]/page.swift", patterns: ["src/routes/[[]id[]]/**"]))
-        XCTAssertTrue(try excludes("more/a.html", patterns: ["{**/*.html,**/*.txt}"]))
-        XCTAssertFalse(try excludes("folder/readme.md", patterns: []))
-        let metadataRules = try FilesExcludeGlob(["**/.git", "!.GIT/hooks", "!**/first.log"])
-        XCTAssertTrue(metadataRules.excludes(".git/hooks/first.log", ignoreCase: false))
-        XCTAssertFalse(metadataRules.excludes(".git/hooks/first.log", ignoreCase: true))
-        for invalid in ["", "/tmp", "../a", "foo/../bar", "foo//bar",
-                        "./foo", "bar[0-9", "{foo,bar", "a\\b", "!/tmp", "!"] {
-            XCTAssertThrowsError(try FilesExcludeGlob([invalid]), "Accepted: \(invalid)")
-        }
-        XCTAssertNoThrow(try FilesExcludeGlob(["**/.git", "src/**/foo?.log", " a ",
-                                                         "{foo,bar}", "bar[0-9]", "folder/"]))
-    }
-
-    func testFilesExcludeExceptionsKeepOnlyReachableBranches() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = directory.appendingPathComponent("project")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let paths = ["cache/kept/first.log", "cache/kept/hidden.log", "cache/private/other.log",
-                     ".git/objects/first.log", ".git/hooks/example", "nested/.DS_Store", "node_modules/plugin"]
-        for path in paths {
-            let url = root.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try Data(path.utf8).write(to: url)
-        }
-        let settings = AppSettings(configURL: directory.appendingPathComponent("config.toml"))
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel(settings: settings)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertNotNil(tree.items.first { $0.name == "node_modules" })
-        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
-        let hidden = root.appendingPathComponent("nested/.DS_Store").path
-        let defaultReveal = await tree.revealFile(hidden, automatically: true)
-        XCTAssertFalse(defaultReveal)
-
-        let defaults = AppSettings.defaultFilesExclude
-        try settings.applyFilesExclude(defaults + ["!**/first.log", "cache"])
-        await tree.refreshVisibility()
-        let first = root.appendingPathComponent("cache/kept/first.log").path
-        let revealed = await tree.revealFile(first, automatically: true)
-        XCTAssertTrue(revealed, "The exception, not Show Excluded, keeps its ancestors accessible")
-        XCTAssertFalse(tree.showExcluded)
-        XCTAssertFalse(tree.items.contains { $0.name == "hidden.log" || $0.name == ".git" })
-        let requests = await backend.requests
-        XCTAssertNil(requests[root.appendingPathComponent(".git").path],
-                     "Broad exceptions must not enumerate the repository's metadata")
-
-        try settings.applyFilesExclude(defaults + ["cache", "!cache/kept", "**/*.log", "!.git/hooks"])
-        await tree.refreshVisibility()
-        XCTAssertTrue(tree.items.contains { $0.name == "hidden.log" },
-                      "An excepted folder restores its whole subtree regardless of the rule order")
-        XCTAssertFalse(tree.items.contains { $0.name == "private" || $0.name == "objects" })
-        let hook = root.appendingPathComponent(".git/hooks/example").path
-        let hookRevealed = await tree.revealFile(hook, automatically: true)
-        XCTAssertTrue(hookRevealed)
-        XCTAssertFalse(tree.showExcluded)
-        XCTAssertFalse(tree.items.contains { $0.name == "objects" })
-    }
-
-    func testFilesExcludeVisibilityTogglePreservesCachedDirectoryListings() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let config = fixture.appendingPathComponent("settings/config.toml")
-        let root = fixture.appendingPathComponent("tree")
-        for dir in [".git", ".visible", "node_modules", "folder", "folder/nested"] {
-            try FileManager.default.createDirectory(
-                at: root.appendingPathComponent(dir), withIntermediateDirectories: true
-            )
-        }
-        for file in ["folder/readme.md", "folder/nested/check.log"] {
-            try Data("content".utf8).write(to: root.appendingPathComponent(file))
-        }
-        defer { try? FileManager.default.removeItem(at: fixture) }
-
-        let settings = AppSettings(configURL: config)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel(settings: settings)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
-        XCTAssertTrue(tree.items.contains { $0.name == ".visible" })
-        XCTAssertTrue(tree.items.contains { $0.name == "node_modules" })
-        let folder = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("folder").path })
-        await tree.toggle(folder)
-        XCTAssertTrue(tree.items.contains { $0.path == root.appendingPathComponent("folder/readme.md").path })
-        let initialRequests = await backend.requests
-
-        try settings.applyFilesExclude(["**/.git", "folder", "node_modules"])
-        await tree.refreshVisibility()
-        XCTAssertFalse(tree.items.contains { $0.path == folder.path })
-        XCTAssertFalse(tree.items.contains { $0.name == "node_modules" })
-        let hiddenRequests = await backend.requests
-        XCTAssertEqual(hiddenRequests, initialRequests,
-                       "Visibility changes must reproject raw cached directory entries")
-
-        try settings.applyFilesExclude(["**/.git"])
-        await tree.refreshVisibility()
-        XCTAssertTrue(tree.items.contains { $0.path == folder.path })
-        XCTAssertTrue(tree.items.contains { $0.path == root.appendingPathComponent("folder/readme.md").path })
-        XCTAssertTrue(tree.items.contains { $0.name == "node_modules" })
-        let unhiddenRequests = await backend.requests
-        XCTAssertEqual(unhiddenRequests, initialRequests,
-                       "Unhiding an expanded directory must not list it again")
-
-        await tree.setShowExcluded(true)
-        let gitFolder = try XCTUnwrap(tree.items.first { $0.name == ".git" })
-        let beforeOpening = await backend.requests
-        XCTAssertNil(beforeOpening[gitFolder.path], "Revealing a collapsed folder must not read it")
-        await tree.toggle(gitFolder)
-        XCTAssertEqual(settings.filesExclude, ["**/.git"])
-        await tree.setShowExcluded(false)
-        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
-        var expectedRequests = initialRequests
-        expectedRequests[root.appendingPathComponent(".git").path] = 1
-        let finalRequests = await backend.requests
-        XCTAssertEqual(finalRequests, expectedRequests,
-                       "A newly revealed directory may be listed once; cached ones must not re-list")
-    }
-
-    func testFilesExcludeChangedWhileDirectoryReadIsPendingUsesLatestProjection() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = fixture.appendingPathComponent("project")
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent(".git"), withIntermediateDirectories: true
-        )
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("logs"), withIntermediateDirectories: true
-        )
-        defer { try? FileManager.default.removeItem(at: fixture) }
-        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
-        let backend = CountingFileBackend()
-        await backend.delay(root.path)
-        let tree = FileTreeModel(settings: settings)
-        let read = Task { await tree.sync(root: root.path, backend: backend) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let awaiting = await backend.awaitingDirectory
-        XCTAssertTrue(awaiting, "The original tree query must still be in flight")
-        try settings.applyFilesExclude([])
-        await tree.refreshVisibility()
-        await backend.release()
-        await read.value
-        XCTAssertTrue(tree.items.contains { $0.name == ".git" },
-                      "An old query must not overwrite the newer visibility rules")
-        XCTAssertTrue(tree.items.contains { $0.name == "logs" })
-    }
-
-    func testRevealFileExpandsHiddenAncestorsWithoutPersistingShowExcluded() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = fixture.appendingPathComponent("project")
-        let nested = root.appendingPathComponent("hidden/a/b")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        let target = nested.appendingPathComponent("code.swift")
-        let sibling = nested.appendingPathComponent("other.swift")
-        try Data("let x = 1".utf8).write(to: target)
-        try Data("let y = 2".utf8).write(to: sibling)
-        defer { try? FileManager.default.removeItem(at: fixture) }
-        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
-        try settings.applyFilesExclude(["hidden"])
-        let tree = FileTreeModel(settings: settings)
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        XCTAssertFalse(tree.items.contains { $0.path == target.path })
-        XCTAssertFalse(tree.showExcluded)
-
-        let automatic = await tree.revealFile(target.path, automatically: true)
-        XCTAssertFalse(automatic, "Auto Reveal must respect the configured exclusions")
-        XCTAssertNil(tree.selectedPath)
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        XCTAssertFalse(tree.showExcluded)
-
-        let revealed = await tree.revealFile(target.path)
-        XCTAssertTrue(revealed)
-        XCTAssertEqual(tree.selectedPath, target.path)
-        XCTAssertTrue(tree.items.contains { $0.path == target.path })
-        XCTAssertFalse(tree.showExcluded)
-        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
-        XCTAssertEqual(settings.filesExclude, ["hidden"])
-        XCTAssertTrue(tree.items.contains { $0.path == nested.path })
-
-        await tree.setShowExcluded(true)
-        XCTAssertTrue(tree.items.contains { $0.path == sibling.path })
-        await tree.setShowExcluded(false)
-        XCTAssertFalse(tree.items.contains { $0.path == target.path })
-        XCTAssertEqual(settings.filesExclude, ["hidden"], "Reveal must never change persisted rules")
-    }
-
-    func testDisplayedExcludedFilesProjectOnlyTheirRowsAndReuseCachedListings() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = fixture.appendingPathComponent("project")
-        let hidden = root.appendingPathComponent("Hidden")
-        let similarRoot = fixture.appendingPathComponent("project-other")
-        for directory in [hidden, similarRoot] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        defer { try? FileManager.default.removeItem(at: fixture) }
-        let a = hidden.appendingPathComponent("A.swift")
-        let b = hidden.appendingPathComponent("B.swift")
-        let c = hidden.appendingPathComponent("C.swift")
-        let outside = similarRoot.appendingPathComponent("outside.swift")
-        let escaped = hidden.appendingPathComponent("escape.swift")
-        for file in [a, b, c, outside] { try Data("content".utf8).write(to: file) }
-        try FileManager.default.createSymbolicLink(at: escaped, withDestinationURL: outside)
-        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
-        try settings.applyFilesExclude(["hidden"])
-        let backend = CountingFileBackend()
-        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
-                                   backend: backend)
-        let tree = FileTreeModel(settings: settings)
-        await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity)
-        XCTAssertFalse(tree.items.contains { $0.path == hidden.path })
-
-        await tree.updateDisplayedFiles([a.path, escaped.path, outside.path, hidden.path + "/../Hidden/C.swift"],
-                                        in: context)
-        let opened = await tree.revealFile(a.path, automatically: true)
-        XCTAssertTrue(opened)
-        XCTAssertEqual(tree.selectedPaths, [a.path])
-        XCTAssertTrue(tree.items.contains { $0.path == hidden.path })
-        XCTAssertFalse(tree.items.contains { [b.path, c.path, escaped.path, outside.path].contains($0.path) })
-        XCTAssertFalse(tree.showExcluded)
-
-        let listed = await backend.requests
-        await tree.updateDisplayedFiles([a.path, b.path], in: context)
-        XCTAssertTrue(tree.items.contains { $0.path == a.path })
-        XCTAssertTrue(tree.items.contains { $0.path == b.path })
-        XCTAssertFalse(tree.items.contains { $0.path == c.path })
-        XCTAssertEqual(tree.selectedPaths, [a.path], "A split's visibility must not select its file")
-        await tree.updateDisplayedFiles([b.path], in: context)
-        XCTAssertFalse(tree.items.contains { $0.path == a.path })
-        XCTAssertTrue(tree.items.contains { $0.path == b.path })
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        await tree.updateDisplayedFiles([], in: context)
-        XCTAssertFalse(tree.items.contains { $0.path == hidden.path })
-        let finalListings = await backend.requests
-        XCTAssertEqual(finalListings, listed, "Switching displayed files only reprojects unchanged listings")
-        let newer = hidden.appendingPathComponent("newer.swift")
-        try Data("created after the directory was listed".utf8).write(to: newer)
-        await tree.updateDisplayedFiles([newer.path], in: context)
-        XCTAssertTrue(tree.items.contains { $0.path == newer.path }, "An actual document can postdate a cold/stale listing")
-        var refreshed = finalListings
-        refreshed[hidden.path, default: 0] += 1
-        let finalWithNewFile = await backend.requests
-        XCTAssertEqual(finalWithNewFile, refreshed, "Only the stale parent should be listed again")
-        await tree.setShowExcluded(true)
-        XCTAssertTrue(tree.items.contains { $0.path == c.path })
-        await tree.setShowExcluded(false)
-        XCTAssertTrue(tree.items.contains { $0.path == newer.path })
-        XCTAssertFalse(tree.items.contains { $0.path == c.path })
-        XCTAssertEqual(settings.filesExclude, ["hidden"])
-    }
-
-    func testDisplayedExcludedRemoteSymlinkNeverRevealsAnOutsideTarget() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = fixture.appendingPathComponent("project")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: fixture) }
-        let inside = root.appendingPathComponent("inside.txt")
-        let outside = fixture.appendingPathComponent("outside.txt")
-        try Data("inside".utf8).write(to: inside)
-        try Data("outside".utf8).write(to: outside)
-        let confined = root.appendingPathComponent("confined-link")
-        let escaping = root.appendingPathComponent("escaping-link")
-        try FileManager.default.createSymbolicLink(at: confined, withDestinationURL: inside)
-        try FileManager.default.createSymbolicLink(at: escaping, withDestinationURL: outside)
-        let backend = CountingFileBackend(followsSymlinkStat: true)
-        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
-        try settings.applyFilesExclude(["*-link"])
-        let context = PanelContext(identity: .init(project: UUID(), workspace: "ssh:fixture",
-                                                   directory: root.path), backend: backend)
-        let tree = FileTreeModel(settings: settings)
-        await tree.sync(root: root.path, backend: backend, scope: context.scope,
-                        panelIdentity: context.identity, displayedFiles: [confined.path, escaping.path])
-        XCTAssertTrue(tree.items.contains { $0.path == confined.path && $0.isSymlink })
-        XCTAssertFalse(tree.items.contains { $0.path == escaping.path })
-        let unsafe = await tree.revealFile(escaping.path)
-        XCTAssertFalse(unsafe)
-        let safe = await tree.revealFile(confined.path, automatically: true)
-        XCTAssertTrue(safe)
-        XCTAssertEqual(tree.selectedPaths, [confined.path])
-    }
-
     func testTemporaryMetadataPathFollowsNativeRenameAndDeletion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let metadata = root.appendingPathComponent(".git")
@@ -1847,262 +1177,6 @@ final class FileTreeTests: XCTestCase {
         XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
     }
 
-    func testDisplayedExcludedFilesFollowLatestProjectionAndWorkspaceIdentity() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let a = root.appendingPathComponent("first.swift")
-        let b = root.appendingPathComponent("next.swift")
-        try Data("first".utf8).write(to: a)
-        try Data("next".utf8).write(to: b)
-        let backend = CountingFileBackend()
-        let settings = AppSettings(configURL: root.appendingPathComponent("settings.toml"))
-        try settings.applyFilesExclude(["*.swift"])
-        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
-                                   backend: backend)
-        let foreign = PanelContext(identity: .init(project: UUID(), workspace: "ssh:fixture", directory: root.path),
-                                   backend: backend)
-        let tree = FileTreeModel(settings: settings)
-        await backend.delay(root.path)
-        let load = Task {
-            await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
-                            displayedFiles: [a.path])
-        }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let awaiting = await backend.awaitingDirectory
-        XCTAssertTrue(awaiting)
-        await tree.updateDisplayedFiles([b.path], in: context)
-        await tree.updateDisplayedFiles([a.path], in: foreign)
-        await backend.release()
-        _ = await load.value
-        XCTAssertFalse(tree.items.contains { $0.path == a.path })
-        XCTAssertTrue(tree.items.contains { $0.path == b.path })
-        await tree.sync(root: root.path, backend: backend, scope: foreign.scope,
-                        panelIdentity: foreign.identity, displayedFiles: [])
-        XCTAssertFalse(tree.items.contains { [a.path, b.path].contains($0.path) })
-        await tree.updateDisplayedFiles([a.path], in: context)
-        XCTAssertFalse(tree.items.contains { $0.path == a.path })
-    }
-
-    func testRevealFileRejectsMissingOutsideAndEscapingDirectorySymlinks() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = fixture.appendingPathComponent("project")
-        let outside = fixture.appendingPathComponent("outside")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        try Data("outside".utf8).write(to: outside.appendingPathComponent("secret.swift"))
-        try FileManager.default.createSymbolicLink(
-            at: root.appendingPathComponent("link"), withDestinationURL: outside
-        )
-        defer { try? FileManager.default.removeItem(at: fixture) }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let outsideResult = await tree.revealFile(outside.appendingPathComponent("secret.swift").path)
-        let missingResult = await tree.revealFile(root.appendingPathComponent("missing.swift").path)
-        let rootResult = await tree.revealFile(root.path)
-        let escapingLinkResult = await tree.revealFile(
-            root.appendingPathComponent("link/secret.swift").path
-        )
-        XCTAssertFalse(outsideResult)
-        XCTAssertFalse(missingResult)
-        XCTAssertFalse(rootResult)
-        XCTAssertFalse(escapingLinkResult,
-                       "A directory symlink must not reveal a file outside the workspace")
-        XCTAssertNil(tree.selectedPath)
-    }
-
-    func testRevealLocalFileSymlinkSelectsItsOwnRowAndRejectsInvalidTargets() async throws {
-        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = fixture.appendingPathComponent("project")
-        let folder = root.appendingPathComponent("nested")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: fixture) }
-
-        let target = folder.appendingPathComponent("actual.swift")
-        try Data("let value = 1".utf8).write(to: target)
-        let link = folder.appendingPathComponent("alias.swift")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        let broken = folder.appendingPathComponent("missing.swift")
-        try FileManager.default.createSymbolicLink(
-            at: broken, withDestinationURL: folder.appendingPathComponent("absent.swift")
-        )
-        let folderLink = root.appendingPathComponent("directory-link")
-        try FileManager.default.createSymbolicLink(at: folderLink, withDestinationURL: folder)
-        let outside = fixture.appendingPathComponent("outside.swift")
-        try Data("outside".utf8).write(to: outside)
-        let escaping = folder.appendingPathComponent("external.swift")
-        try FileManager.default.createSymbolicLink(at: escaping, withDestinationURL: outside)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let selected = await tree.revealFile(link.path)
-        XCTAssertTrue(selected, "An open local symlink to a file should reveal the link's own row")
-        XCTAssertEqual(tree.selectedPath, link.path)
-        XCTAssertTrue(tree.items.contains { $0.path == link.path })
-        let missing = await tree.revealFile(broken.path)
-        let directory = await tree.revealFile(folderLink.path)
-        let outsideTarget = await tree.revealFile(escaping.path)
-        XCTAssertFalse(missing)
-        XCTAssertFalse(directory)
-        XCTAssertFalse(outsideTarget, "File symlinks may not escape the current workspace")
-    }
-
-    func testRevealWaitsForExistingRefreshAndSelectsTheRightFile() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let folder = root.appendingPathComponent("folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("target.swift")
-        try Data("target".utf8).write(to: file)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        await backend.delay(root.path)
-        let refresh = Task { await tree.sync(root: root.path, backend: backend) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingDirectory { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let wasAwaiting = await backend.awaitingDirectory
-        XCTAssertTrue(wasAwaiting)
-        let reveal = Task { await tree.revealFile(file.path) }
-        try await Task.sleep(for: .milliseconds(20))
-        await backend.release()
-        await refresh.value
-        let succeeded = await reveal.value
-        XCTAssertTrue(succeeded)
-        XCTAssertEqual(tree.selectedPath, file.path)
-    }
-
-    func testAutomaticFileRevealCannotReplaceNewerManualMultiSelection() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let first = root.appendingPathComponent("first.swift")
-        let last = root.appendingPathComponent("last.swift")
-        for file in [first, last] { try Data("source\n".utf8).write(to: file) }
-
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let firstRow = try XCTUnwrap(tree.items.first { $0.path == first.path })
-        let lastRow = try XCTUnwrap(tree.items.first { $0.path == last.path })
-        tree.select(firstRow)
-        await backend.delayStat(first.path)
-        let pending = Task { await tree.revealFile(first.path, automatically: true) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingStat { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let awaiting = await backend.awaitingStat
-        XCTAssertTrue(awaiting, "Auto Reveal must have started before the user changes selection")
-        tree.select(lastRow, toggling: true)
-        XCTAssertEqual(tree.selectedPaths, [first.path, last.path])
-        XCTAssertEqual(tree.selectedPath, last.path)
-        await backend.releaseStat()
-        let completed = await pending.value
-        XCTAssertFalse(completed, "Stale automatic navigation was cancelled, not performed")
-        XCTAssertEqual(tree.selectedPaths, [first.path, last.path],
-                       "A completed older automatic reveal cannot clear newer manual selection")
-        XCTAssertEqual(tree.selectedPath, last.path)
-        let explicitlyRevealed = await tree.revealFile(first.path)
-        XCTAssertTrue(explicitlyRevealed,
-                      "An explicitly requested reveal must still move selection")
-        XCTAssertEqual(tree.selectedPaths, [first.path])
-    }
-
-    func testAutomaticRevealCannotOverrideSelectionAfterUserReturnsToSameState() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let first = root.appendingPathComponent("first.swift")
-        let last = root.appendingPathComponent("last.swift")
-        for file in [first, last] { try Data("source\n".utf8).write(to: file) }
-
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let firstRow = try XCTUnwrap(tree.items.first { $0.path == first.path })
-        let lastRow = try XCTUnwrap(tree.items.first { $0.path == last.path })
-        tree.select(firstRow)
-        await backend.delayStat(last.path)
-        let pending = Task { await tree.revealFile(last.path, automatically: true) }
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if await backend.awaitingStat { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let suspended = await backend.awaitingStat
-        XCTAssertTrue(suspended)
-        tree.select(lastRow)
-        tree.select(firstRow)
-        XCTAssertEqual(tree.selectedPath, first.path)
-        XCTAssertEqual(tree.selectedPaths, [first.path])
-        await backend.releaseStat()
-        let applied = await pending.value
-        XCTAssertFalse(applied, "An intervening user action must supersede stale auto reveal even after returning to its prior state")
-        XCTAssertEqual(tree.selectedPath, first.path)
-        XCTAssertEqual(tree.selectedPaths, [first.path])
-    }
-
-    func testStaleAutomaticRevealCannotClearNewerContextMenuOrActiveDrag() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let first = root.appendingPathComponent("first.swift")
-        let last = root.appendingPathComponent("last.swift")
-        for file in [first, last] { try Data("source\n".utf8).write(to: file) }
-
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let firstRow = try XCTUnwrap(tree.items.first { $0.path == first.path })
-        let lastRow = try XCTUnwrap(tree.items.first { $0.path == last.path })
-        tree.select(firstRow)
-
-        func delayedReveal() async -> Task<Bool, Never> {
-            await backend.delayStat(first.path)
-            let request = Task { await tree.revealFile(first.path, automatically: true) }
-            let deadline = Date().addingTimeInterval(3)
-            while Date() < deadline {
-                if await backend.awaitingStat { break }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            let pending = await backend.awaitingStat
-            XCTAssertTrue(pending, "The old automatic reveal must be waiting on real stat")
-            return request
-        }
-
-        let menuRequest = await delayedReveal()
-        tree.selectForContextMenu(lastRow)
-        XCTAssertEqual(tree.contextMenuTargetPath, last.path)
-        await backend.releaseStat()
-        let menuResult = await menuRequest.value
-        XCTAssertFalse(menuResult, "A new context target must cancel stale navigation")
-        XCTAssertEqual(tree.contextMenuTargetPath, last.path,
-                       "The old automatic reveal must not dismiss the user's menu")
-        XCTAssertEqual(tree.selectedPath, first.path)
-        tree.dismissContextMenu(target: last.path)
-
-        let dragRequest = await delayedReveal()
-        let drag = try XCTUnwrap(tree.beginDrag(for: lastRow))
-        XCTAssertTrue(tree.hasActiveDrag)
-        await backend.releaseStat()
-        let dragResult = await dragRequest.value
-        XCTAssertFalse(dragResult, "A new drag must cancel stale navigation")
-        XCTAssertTrue(tree.hasActiveDrag,
-                      "The old automatic reveal must not cancel a newer file drag")
-        XCTAssertTrue(tree.consumeDrag(nonce: drag.nonce, paths: drag.paths),
-                      "The active drag must still be valid for its actual target")
-    }
-
     func testExplorerKeepsRootCursorUntilExplicitNavigationAfterListing() async throws {
         let root = fixture.appendingPathComponent("root-cursor")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -2136,37 +1210,6 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(project.fileTree.selectedPath, first.path)
         XCTAssertTrue(project.fileTree.selectedPaths.isEmpty)
         XCTAssertTrue(project.tabs.isEmpty)
-    }
-
-    func testLargeDirectoryCursorClampsToVisibleBoundsAndPreservesUnicodeIdentity() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for index in 0..<1_024 {
-            let path = root.appendingPathComponent(String(format: "entry-%04d.swift", index))
-            XCTAssertTrue(FileManager.default.createFile(atPath: path.path, contents: Data()))
-        }
-        let unicode = ["空格 名字.swift", "emoji-😀.swift", String(repeating: "长", count: 48) + ".swift"]
-        for name in unicode {
-            try Data().write(to: root.appendingPathComponent(name))
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        XCTAssertEqual(tree.items.count, 1_024 + unicode.count)
-        let first = try XCTUnwrap(tree.items.first)
-        let last = try XCTUnwrap(tree.items.last)
-        XCTAssertEqual(tree.moveSelection(by: tree.items.count + 10)?.path, last.path)
-        XCTAssertEqual(tree.moveSelection(by: 1)?.path, last.path)
-        XCTAssertEqual(tree.moveSelection(by: -(tree.items.count + 10))?.path, first.path)
-        XCTAssertEqual(tree.moveSelection(by: -1)?.path, first.path)
-        for name in unicode {
-            let path = root.appendingPathComponent(name).path
-            let item = try XCTUnwrap(tree.items.first { $0.path == path })
-            tree.select(item)
-            XCTAssertEqual(tree.selectedPath, path)
-        }
-        tree.clearSelection()
-        XCTAssertNil(tree.selectedPath)
     }
 
     func testNativeFilesViewportAtOneTenAndHundredThousandRealFiles() async throws {
@@ -2592,645 +1635,6 @@ final class FileTreeTests: XCTestCase {
         }
     }
 
-    func testFocusedRowNavigationTracksVisibleItemsAndResetsOnRootChange() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let otherRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            try? FileManager.default.removeItem(at: otherRoot)
-        }
-        for name in ["alpha.swift", "beta.swift"] {
-            try "let x = 1\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        }
-        let folder = root.appendingPathComponent("nested")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try "let nested = 1\n".write(to: folder.appendingPathComponent("child.swift"),
-                                       atomically: true, encoding: .utf8)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        XCTAssertNil(tree.selectedPath)
-        let first = try XCTUnwrap(tree.items.first { !$0.isDraft })
-        tree.select(first)
-        XCTAssertEqual(tree.selectedPath, first.path)
-        let next = try XCTUnwrap(tree.moveSelection(by: 1))
-        XCTAssertEqual(tree.selectedPath, next.path)
-        XCTAssertEqual(tree.selectedPaths, [first.path],
-                       "VS Code keeps Selection while arrow keys move only Focus")
-        XCTAssertEqual(tree.selectedOperationPaths, [next.path],
-                       "An Edit action follows Focus when it is outside Selection")
-        XCTAssertEqual(tree.moveSelection(by: -1)?.path, first.path)
-        XCTAssertEqual(tree.selectedPath, first.path)
-
-        let directory = try XCTUnwrap(tree.items.first { $0.path == folder.path })
-        XCTAssertNil(tree.nextVisibleChild(of: directory),
-                     "Right Arrow on a collapsed directory must not jump to a sibling")
-        await tree.toggle(directory)
-        let child = try XCTUnwrap(tree.items.first { $0.path == folder.appendingPathComponent("child.swift").path })
-        XCTAssertEqual(tree.nextVisibleChild(of: directory)?.path, child.path)
-        XCTAssertEqual(tree.visibleParent(of: child)?.path, directory.path)
-        XCTAssertNil(tree.visibleParent(of: directory))
-        tree.select(child)
-        XCTAssertEqual(tree.selectedPath, child.path)
-        await tree.toggle(directory)
-        XCTAssertEqual(tree.selectedPath, folder.path,
-                       "Collapsing a selected descendant should focus the visible ancestor")
-        XCTAssertNil(tree.nextVisibleChild(of: directory),
-                     "Right Arrow on a collapsed tree must not choose another directory")
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared,
-                        scope: "remote-workspace-with-same-directory-string")
-        XCTAssertNil(tree.selectedPath, "A machine change with the same pathname must clear selection")
-        tree.select(try XCTUnwrap(tree.items.first { !$0.isDraft }))
-        await tree.sync(root: otherRoot.path, backend: LocalWorkspaceBackend.shared)
-        XCTAssertNil(tree.selectedPath, "A new root must never inherit the old selection")
-    }
-
-    func testIndexedRowsAndSelectionExcludeOnlyTheDraft() async throws {
-        let root = fixture.appendingPathComponent("draft-projection")
-        let folder = root.appendingPathComponent("folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for url in [folder.appendingPathComponent("inside.txt"), root.appendingPathComponent("outside.txt")] {
-            try Data().write(to: url)
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        await tree.beginNewFile(in: folder.path)
-        let all = tree.items
-        let draftIndex = try XCTUnwrap(all.firstIndex { $0.isDraft })
-        XCTAssertGreaterThan(draftIndex, 0)
-        XCTAssertLessThan(draftIndex, all.count - 1)
-        let actual = all.filter { !$0.isDraft }
-        for includingDraft in [false, true] {
-            let expected = includingDraft ? all : actual
-            XCTAssertEqual(tree.displayRowCount(includingDraft: includingDraft), expected.count)
-            for (index, row) in expected.enumerated() {
-                XCTAssertEqual(tree.displayRow(at: index, includingDraft: includingDraft).id, row.id)
-                XCTAssertEqual(tree.displayRowIndex(of: row.path, includingDraft: includingDraft), index)
-            }
-        }
-        XCTAssertNil(tree.displayRowIndex(of: all[draftIndex].path, includingDraft: false))
-        tree.select(actual[0])
-        XCTAssertEqual(tree.moveSelection(by: 1)?.id, actual[1].id)
-        tree.select(actual[0])
-        tree.select(try XCTUnwrap(actual.last), extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set(actual.map(\.path)))
-        tree.selectAllVisible()
-        XCTAssertEqual(tree.selectedOperationPaths, actual.map(\.path))
-    }
-
-    func testFileTreeMultiSelectionRespectsVisibleOrderAndKeepsSingleCursor() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for name in ["alpha", "beta", "gamma", "delta"] {
-            try Data().write(to: root.appendingPathComponent(name))
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let rows = tree.items
-        XCTAssertEqual(rows.count, 4)
-
-        tree.select(rows[0])
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
-        tree.select(rows[2], extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set(rows[0...2].map(\.path)))
-        XCTAssertEqual(tree.selectedPath, rows[2].path)
-        tree.select(rows[1], toggling: true)
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path, rows[2].path])
-        XCTAssertEqual(tree.selectedPath, rows[1].path)
-        XCTAssertEqual(tree.contextSelection(for: rows[2]), [rows[0].path, rows[2].path])
-        XCTAssertEqual(tree.contextSelection(for: rows[3]), [rows[3].path])
-
-        tree.select(rows[1])
-        _ = tree.moveSelection(by: 1, extending: true)
-        _ = tree.moveSelection(by: 1, extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set(rows[1...3].map(\.path)))
-        _ = tree.moveSelection(by: -1, extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set(rows[1...2].map(\.path)))
-        tree.selectAllVisible()
-        XCTAssertEqual(tree.selectedPaths, Set(rows.map(\.path)))
-        tree.clearSelection()
-        XCTAssertNil(tree.selectedPath)
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        _ = tree.moveSelection(by: 1)
-        XCTAssertTrue(tree.selectedPaths.isEmpty, "Focus navigation never creates Selection")
-        XCTAssertEqual(tree.selectedPath, rows[0].path)
-        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path])
-        tree.select(rows[2])
-        tree.clearExplicitSelection()
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        XCTAssertEqual(tree.selectedPath, rows[2].path,
-                       "Escape clears Selection without discarding the keyboard Focus")
-        XCTAssertEqual(tree.selectedOperationPaths, [rows[2].path])
-        tree.focus(rows[1])
-        XCTAssertTrue(tree.selectedPaths.isEmpty,
-                      "Focusing a row must not silently create a Selection")
-        XCTAssertEqual(tree.selectedPath, rows[1].path)
-    }
-
-    func testMouseRangeSelectionPreservesOtherIslandsAndCopiesOnlyItsTargets() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for name in ["a", "b", "c", "d", "e", "文件🙂"] {
-            try Data(name.utf8).write(to: root.appendingPathComponent(name))
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let rows = tree.items
-        XCTAssertEqual(rows.count, 6)
-
-        tree.select(rows[0])
-        tree.select(rows[2], toggling: true)
-        tree.select(rows[4], extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set([0, 2, 3, 4].map { rows[$0].path }))
-        tree.select(rows[3], extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set([0, 2, 3].map { rows[$0].path }))
-        tree.select(rows[1], extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set([0, 1, 2].map { rows[$0].path }))
-
-        for mask in 0..<(1 << rows.count) {
-            let selected = Set(rows.indices.filter { mask & (1 << $0) != 0 })
-            for anchor in rows.indices {
-                for target in rows.indices {
-                    tree.clearSelection()
-                    for index in selected.sorted() { tree.select(rows[index], toggling: true) }
-                    tree.focus(rows[anchor])
-                    let connected = selected.union([anchor])
-                    var lower = anchor
-                    var upper = anchor
-                    while lower > 0 && connected.contains(lower - 1) { lower -= 1 }
-                    while upper + 1 < rows.count && connected.contains(upper + 1) { upper += 1 }
-                    let expected = selected.subtracting(lower...upper)
-                        .union(min(anchor, target)...max(anchor, target))
-                    tree.select(rows[target], extending: true)
-                    XCTAssertEqual(tree.selectedPaths, Set(expected.map { rows[$0].path }),
-                                   "mask=\(mask), anchor=\(anchor), target=\(target)")
-                    XCTAssertEqual(tree.selectedPath, rows[target].path)
-                    XCTAssertEqual(tree.selectedOperationPaths, expected.sorted().map { rows[$0].path })
-                }
-            }
-        }
-
-        tree.select(rows[0])
-        tree.select(rows[2], toggling: true)
-        tree.select(rows[4], extending: true)
-        let targets = tree.selectedOperationPaths
-        let destination = root.appendingPathComponent("output")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let result = await tree.performFileOperation(.copy, paths: targets, into: destination.path)
-        XCTAssertTrue(result.failures.isEmpty)
-        XCTAssertEqual(Set(result.succeeded.map(\.source)), Set(targets))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted(),
-                       targets.map { ($0 as NSString).lastPathComponent }.sorted())
-        for path in targets {
-            XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent((path as NSString).lastPathComponent)),
-                           try Data(contentsOf: URL(fileURLWithPath: path)))
-        }
-    }
-
-    func testKeyboardRangeSelectionUsesFocusMembershipAndDoesNotMutateAtEdges() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for name in ["a", "b", "c", "d", "e", "文件🙂"] {
-            try Data(name.utf8).write(to: root.appendingPathComponent(name))
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let rows = tree.items
-        XCTAssertEqual(rows.count, 6)
-        for mask in 0..<(1 << rows.count) {
-            let selected = Set(rows.indices.filter { mask & (1 << $0) != 0 })
-            for cursor in rows.indices {
-                for direction in [-1, 1] {
-                    tree.clearSelection()
-                    for index in selected.sorted() { tree.select(rows[index], toggling: true) }
-                    tree.focus(rows[cursor])
-                    let next = max(0, min(rows.count - 1, cursor + direction))
-                    var expected = selected
-                    if next != cursor {
-                        if selected.contains(next) { expected.remove(cursor) }
-                        else { expected.insert(next) }
-                    }
-                    XCTAssertEqual(tree.moveSelection(by: direction, extending: true)?.path, rows[next].path)
-                    XCTAssertEqual(tree.selectedPaths, Set(expected.map { rows[$0].path }),
-                                   "mask=\(mask), cursor=\(cursor), direction=\(direction)")
-                }
-            }
-        }
-        tree.clearSelection()
-        XCTAssertEqual(tree.moveSelection(by: 1, extending: true)?.path, rows[0].path)
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
-        tree.clearSelection()
-        XCTAssertEqual(tree.moveSelection(by: -1, extending: true)?.path, rows.last?.path)
-        XCTAssertEqual(tree.selectedPaths, [try XCTUnwrap(rows.last).path])
-
-        tree.focus(rows[2])
-        tree.selectAllVisible()
-        _ = tree.moveSelection(by: 1, extending: true)
-        tree.select(rows[5], extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set([0, 1, 3, 4, 5].map { rows[$0].path }),
-                       "Select All clears Anchor; subsequent mouse Shift starts at the current Focus")
-        tree.clearExplicitSelection()
-        tree.select(rows[3], extending: true)
-        XCTAssertEqual(tree.selectedPaths, Set(rows[3...5].map(\.path)))
-    }
-
-    func testContextSelectionPreservesExplicitSelectionWhileTargetingClickedRow() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for name in ["alpha", "beta", "gamma"] {
-            try Data().write(to: root.appendingPathComponent(name))
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let rows = tree.items
-        XCTAssertEqual(rows.count, 3)
-
-        tree.select(rows[0])
-        tree.select(rows[2], toggling: true)
-        tree.focus(rows[1])
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path, rows[2].path])
-        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path, rows[2].path],
-                       "VS Code Explorer getContext(true) uses multi-Selection even if Focus is outside")
-        tree.selectForContextMenu(rows[0])
-        XCTAssertEqual(tree.contextSelection(for: rows[0]), [rows[0].path, rows[2].path],
-                       "A right-click inside multi-selection uses the selection")
-        XCTAssertEqual(tree.selectedPath, rows[1].path,
-                       "Right click cannot replace the current keyboard cursor")
-        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path, rows[2].path],
-                       "Context-clicking one of the selected rows keeps the selected set")
-
-        tree.selectForContextMenu(rows[1])
-        XCTAssertEqual(tree.contextSelection(for: rows[1]), [rows[1].path],
-                       "Right-click outside the selection uses the clicked row")
-        XCTAssertEqual(tree.contextMenuTargetPath, rows[1].path)
-        XCTAssertEqual(tree.selectedPath, rows[1].path)
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path, rows[2].path],
-                       "A context click only changes the temporary menu target")
-        XCTAssertEqual(tree.contextSelection(for: rows[1]), [rows[1].path],
-                       "An unselected context target is still acted on alone")
-        tree.dismissContextMenu(target: rows[1].path)
-        XCTAssertNil(tree.contextMenuTargetPath,
-                     "Canceling the menu must restore ordinary File commands")
-        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path, rows[2].path],
-                       "Esc must leave the original explicit selection and Edit target intact")
-    }
-
-    func testContextMenuRingHasOneOwnerAndDismissalDoesNotClearNewerTarget() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for name in ["alpha", "beta", "gamma"] {
-            try Data().write(to: root.appendingPathComponent(name))
-        }
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let rows = tree.items
-        tree.select(rows[0])
-        XCTAssertNil(tree.contextMenuTargetPath)
-
-        tree.selectForContextMenu(rows[1])
-        XCTAssertEqual(tree.contextMenuTargetPath, rows[1].path)
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
-        tree.selectForContextMenu(rows[2])
-        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
-        XCTAssertEqual(tree.contextMenuTargetPath, rows[2].path,
-                       "The next context click must replace the previous outline")
-        tree.dismissContextMenu(target: rows[1].path)
-        XCTAssertEqual(tree.contextMenuTargetPath, rows[2].path,
-                       "A delayed menu-close callback must not clear the newer target")
-        tree.dismissContextMenu(target: rows[2].path)
-        XCTAssertNil(tree.contextMenuTargetPath,
-                     "The context outline must end with its menu")
-        tree.selectForContextMenu(rows[1])
-        tree.select(rows[0])
-        XCTAssertNil(tree.contextMenuTargetPath,
-                     "A left click must leave no old context outline")
-        tree.selectForContextMenu(rows[1])
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared,
-                        scope: "different-machine-with-same-root-path")
-        XCTAssertNil(tree.contextMenuTargetPath,
-                     "Changing the underlying machine must not retain a context outline")
-    }
-
-    func testEscapeClearsSelectionAndInvalidatesPendingFileDrag() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("source.txt")
-        try Data("keep".utf8).write(to: file)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let row = try XCTUnwrap(tree.items.first { $0.path == file.path })
-        tree.select(row)
-        let oldDrag = try XCTUnwrap(tree.beginDrag(for: row))
-        XCTAssertTrue(tree.hasActiveDrag)
-        tree.clearExplicitSelection()
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        XCTAssertEqual(tree.selectedPath, file.path, "Escape must retain keyboard focus")
-        XCTAssertFalse(tree.hasActiveDrag, "Escape must invalidate the earlier drag payload")
-        XCTAssertFalse(tree.consumeDrag(nonce: oldDrag.nonce, paths: oldDrag.paths),
-                       "Late drop cannot act on files whose Selection was cancelled")
-        XCTAssertEqual(try Data(contentsOf: file), Data("keep".utf8))
-    }
-
-    func testCommandDeselectionStaysEmptyAfterDirectoryRefresh() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("selected.txt")
-        try Data("unchanged".utf8).write(to: file)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let row = try XCTUnwrap(tree.items.first { $0.path == file.path })
-        tree.select(row)
-        tree.select(row, toggling: true)
-        XCTAssertEqual(tree.selectedPath, file.path, "Keyboard cursor must remain independent")
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        XCTAssertEqual(tree.selectedPath, file.path)
-        XCTAssertTrue(tree.selectedPaths.isEmpty,
-                      "Refresh must not reselect an explicitly deselected row")
-        XCTAssertEqual(tree.selectedOperationPaths, [file.path],
-                       "With no Selection the VS Code command context uses Focus")
-    }
-
-    func testFileTreeMultiSelectionTracksCollapseRenameAndWorkspaceSwitch() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let folder = root.appendingPathComponent("folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let child = folder.appendingPathComponent("child.swift")
-        try Data().write(to: child)
-        let sibling = root.appendingPathComponent("z.swift")
-        try Data().write(to: sibling)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let dir = try XCTUnwrap(tree.items.first { $0.path == folder.path })
-        await tree.toggle(dir)
-        let childRow = try XCTUnwrap(tree.items.first { $0.path == child.path })
-        let siblingRow = try XCTUnwrap(tree.items.first { $0.path == sibling.path })
-        tree.select(childRow)
-        tree.select(siblingRow, toggling: true)
-        XCTAssertEqual(tree.selectedPaths.count, 2)
-        XCTAssertEqual(tree.selectedOperationPaths, [child.path, sibling.path])
-        await tree.beginNewFile(in: root.path)
-        XCTAssertNotNil(tree.visibleDraftPath)
-        XCTAssertEqual(tree.selectedOperationPaths, [child.path, sibling.path])
-        XCTAssertEqual(tree.moveSelection(by: -1)?.path, child.path)
-        XCTAssertEqual(tree.moveSelection(by: 1)?.path, sibling.path)
-        await tree.cancelDraft()
-        XCTAssertNil(tree.visibleDraftPath)
-        XCTAssertEqual(tree.selectedOperationPaths, [child.path, sibling.path])
-
-        let newFolder = root.appendingPathComponent("renamed")
-        let moved = await tree.rename(dir, to: newFolder.lastPathComponent)
-        XCTAssertEqual(moved, newFolder.path)
-        XCTAssertTrue(tree.selectedPaths.contains(newFolder.appendingPathComponent("child.swift").path))
-        XCTAssertTrue(tree.selectedPaths.contains(sibling.path))
-        XCTAssertEqual(tree.selectedOperationPaths, [newFolder.appendingPathComponent("child.swift").path, sibling.path])
-        let renamedDir = try XCTUnwrap(tree.items.first { $0.path == newFolder.path })
-        await tree.toggle(renamedDir)
-        XCTAssertFalse(tree.selectedPaths.contains(newFolder.appendingPathComponent("child.swift").path))
-        XCTAssertTrue(tree.selectedPaths.contains(sibling.path))
-        XCTAssertEqual(tree.selectedOperationPaths, [sibling.path])
-        XCTAssertNil(tree.visibleItem(at: newFolder.appendingPathComponent("child.swift").path))
-
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared, scope: "ssh:another-machine")
-        XCTAssertTrue(tree.selectedPaths.isEmpty)
-        XCTAssertNil(tree.selectedPath)
-        XCTAssertTrue(tree.selectedOperationPaths.isEmpty)
-    }
-
-    func testSelectionAnchorFollowsRenameMoveDeletionAndVisibilityWithoutRevivingOldPaths() async throws {
-        let root = fixture.appendingPathComponent("projection")
-        let destination = root.appendingPathComponent("folder")
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let settings = AppSettings(configURL: fixture.appendingPathComponent("config.toml"))
-        let tree = FileTreeModel(settings: settings)
-        for name in ["a", "b", "c", "d", "e", "f"] {
-            try Data(name.utf8).write(to: root.appendingPathComponent(name))
-        }
-        await tree.sync(root: root.path, backend: backend)
-        func row(_ name: String) throws -> FileTreeModel.Item {
-            try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent(name).path })
-        }
-        func paths(_ names: [String]) -> Set<String> {
-            Set(names.map { root.appendingPathComponent($0).path })
-        }
-        tree.select(try row("a"))
-        tree.select(try row("c"), toggling: true)
-        let renamed = await tree.rename(try row("c"), to: "cc")
-        XCTAssertEqual(renamed, root.appendingPathComponent("cc").path)
-        tree.select(try row("e"), extending: true)
-        XCTAssertEqual(tree.selectedPaths, paths(["a", "cc", "d", "e"]))
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("cc")), Data("c".utf8))
-
-        await tree.toggle(try row("folder"))
-        let moved = await tree.performFileOperation(.move, paths: [try row("cc").path], into: destination.path)
-        XCTAssertTrue(moved.failures.isEmpty)
-        XCTAssertEqual(tree.selectedPaths, paths(["a", "folder/cc", "d", "e"]))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("cc").path))
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("cc")), Data("c".utf8))
-        tree.select(try row("a"), extending: true)
-        XCTAssertEqual(tree.selectedPaths, paths(["folder/cc", "a", "d", "e"]))
-
-        try FileManager.default.removeItem(at: destination.appendingPathComponent("cc"))
-        await tree.sync(root: root.path, backend: backend)
-        tree.select(try row("f"), extending: true)
-        XCTAssertEqual(tree.selectedPaths, paths(["a", "b", "d", "e", "f"]))
-        XCTAssertEqual(tree.selectedPath, root.appendingPathComponent("f").path)
-        try settings.applyFilesExclude(["b", "e"])
-        await tree.refreshVisibility()
-        XCTAssertEqual(tree.selectedPaths, paths(["a", "d", "f"]))
-        try settings.applyFilesExclude([])
-        await tree.refreshVisibility()
-        XCTAssertEqual(tree.selectedPaths, paths(["a", "d", "f"]), "Unhiding cannot revive Selection")
-        try FileManager.default.removeItem(at: root.appendingPathComponent("a"))
-        try Data("replacement".utf8).write(to: root.appendingPathComponent("a"))
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.selectedPaths, paths(["a", "d", "f"]), "Identity is the scoped path, not an inode")
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("a")), Data("replacement".utf8))
-    }
-
-    func testRenameKeepsFilesCursorOnRenamedFileAndDirectoryDescendant() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("old-file.swift")
-        try "unchanged\n".write(to: file, atomically: true, encoding: .utf8)
-        let folder = root.appendingPathComponent("old-folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let child = folder.appendingPathComponent("child.swift")
-        try "child\n".write(to: child, atomically: true, encoding: .utf8)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-
-        let originalFile = try XCTUnwrap(tree.items.first { $0.path == file.path })
-        tree.select(originalFile)
-        let renamedFile = root.appendingPathComponent("new-file.swift")
-        let movedFilePath = await tree.rename(originalFile, to: renamedFile.lastPathComponent)
-        XCTAssertEqual(movedFilePath, renamedFile.path)
-        XCTAssertEqual(tree.selectedPath, renamedFile.path)
-        XCTAssertEqual(try String(contentsOf: renamedFile, encoding: .utf8), "unchanged\n")
-
-        let originalFolder = try XCTUnwrap(tree.items.first { $0.path == folder.path })
-        await tree.toggle(originalFolder)
-        let descendant = try XCTUnwrap(tree.items.first { $0.path == child.path })
-        tree.select(descendant)
-        let renamedFolder = root.appendingPathComponent("new-folder")
-        let movedFolderPath = await tree.rename(originalFolder, to: renamedFolder.lastPathComponent)
-        XCTAssertEqual(movedFolderPath, renamedFolder.path)
-        XCTAssertEqual(tree.selectedPath, renamedFolder.appendingPathComponent("child.swift").path)
-        XCTAssertNotNil(tree.selectedItem)
-        XCTAssertEqual(try String(contentsOf: renamedFolder.appendingPathComponent("child.swift"),
-                                  encoding: .utf8), "child\n")
-    }
-
-    private var fixture: URL!
-    private let backend = LocalWorkspaceBackend.shared
-
-    override func setUpWithError() throws {
-        fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
-    }
-
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: fixture)
-    }
-
-    func testLocalWorkspaceCopyPreservesFilesDirectoriesAndLinksWithoutOverwriting() async throws {
-        let source = fixture.appendingPathComponent("source '中文")
-        let destination = fixture.appendingPathComponent("destination")
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let file = source.appendingPathComponent("hello.txt")
-        let bytes = Data([0, 255, 10, 0, 128])
-        try bytes.write(to: file)
-        let linked = source.appendingPathComponent("link")
-        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: "missing")
-        let folder = source.appendingPathComponent("nested")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try bytes.write(to: folder.appendingPathComponent("child.txt"))
-
-        let backend = LocalWorkspaceBackend.shared
-        try await backend.copy(from: file.path, to: destination.appendingPathComponent("file-copy.txt").path)
-        try await backend.copy(from: linked.path, to: destination.appendingPathComponent("link-copy").path)
-        try await backend.copy(from: folder.path, to: destination.appendingPathComponent("folder-copy").path)
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("file-copy.txt")), bytes)
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("folder-copy/child.txt")), bytes)
-        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(
-            atPath: destination.appendingPathComponent("link-copy").path
-        ), "missing")
-        XCTAssertEqual(try Data(contentsOf: file), bytes)
-        let occupied = destination.appendingPathComponent("file-copy.txt")
-        do {
-            try await backend.copy(from: folder.path, to: occupied.path)
-            XCTFail("Copy must not overwrite a competing file")
-        } catch {}
-        XCTAssertEqual(try Data(contentsOf: occupied), bytes)
-        do {
-            try await backend.copy(from: folder.path, to: folder.appendingPathComponent("subfolder").path)
-            XCTFail("Cannot publish a recursive self-copy")
-        } catch {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("subfolder").path))
-        let alternate = source.appendingPathComponent("alternate.bin")
-        try Data("other".utf8).write(to: alternate)
-        let racing = destination.appendingPathComponent("winner.bin")
-        let won = await withTaskGroup(of: Bool.self) { group in
-            for path in [file.path, alternate.path] {
-                group.addTask {
-                    do { try await backend.copy(from: path, to: racing.path); return true }
-                    catch { return false }
-                }
-            }
-            var results: [Bool] = []
-            for await value in group { results.append(value) }
-            return results
-        }
-        XCTAssertEqual(won.filter { $0 }.count, 1)
-        XCTAssertTrue([bytes, Data("other".utf8)].contains(try Data(contentsOf: racing)))
-    }
-
-    func testUnifiedLocalCopyAndFinderUseOneNumberingPolicy() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("报告.txt")
-        let directory = root.appendingPathComponent("directory")
-        try Data([0, 255, 17]).write(to: file)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let backend = LocalWorkspaceBackend.shared
-
-        let first = await backend.transferLocalFiles([file], into: root.path)
-        let second = await backend.transferLocalFiles([file], into: root.path)
-        XCTAssertEqual(first.copied, [root.appendingPathComponent("报告 copy.txt").path])
-        XCTAssertEqual(second.copied, [root.appendingPathComponent("报告 copy 2.txt").path])
-        XCTAssertTrue(first.failures.isEmpty)
-        XCTAssertTrue(second.failures.isEmpty)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let internalCopy = await tree.performFileOperation(.copy, paths: [file.path], into: root.path)
-        XCTAssertEqual(internalCopy.succeeded.first?.destination,
-                       root.appendingPathComponent("报告 copy 3.txt").path)
-        for name in ["报告.txt", "报告 copy.txt", "报告 copy 2.txt", "报告 copy 3.txt"] {
-            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(name)), Data([0, 255, 17]))
-        }
-        let folderCopy = await backend.transferLocalFiles([directory], into: root.path)
-        XCTAssertEqual(folderCopy.copied, [root.appendingPathComponent("directory copy").path])
-        let forbidden = await backend.transferLocalFiles([directory], into: directory.path)
-        XCTAssertTrue(forbidden.copied.isEmpty)
-        XCTAssertEqual(forbidden.failures.count, 1)
-    }
-
-    func testLocalCopyPreservesPermissionsTimesAndExtendedAttributes() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let into = root.appendingPathComponent("target")
-        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let original = root.appendingPathComponent("binary.dat")
-        let content = Data((0..<1_048_576).map { UInt8(truncatingIfNeeded: $0) })
-        try content.write(to: original)
-        try FileManager.default.setAttributes([
-            .posixPermissions: 0o640,
-            .modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
-        ], ofItemAtPath: original.path)
-        let attribute = Data("custom-marker".utf8)
-        let written = attribute.withUnsafeBytes { bytes in
-            original.path.withCString { path in
-                "com.chiimagnus.bailey.test".withCString { key in
-                    setxattr(path, key, bytes.baseAddress, attribute.count, 0, 0)
-                }
-            }
-        }
-        XCTAssertEqual(written, 0)
-        let result = await LocalWorkspaceBackend.shared.transferLocalFiles([original], into: into.path)
-        XCTAssertEqual(result.copied.count, 1, result.failures.joined(separator: "\n"))
-        let copied = into.appendingPathComponent("binary.dat")
-        XCTAssertEqual(try Data(contentsOf: copied), content)
-        let sourceInfo = try XCTUnwrap(LocalFileIdentity.read(original.path))
-        let copyInfo = try XCTUnwrap(LocalFileIdentity.read(copied.path))
-        XCTAssertEqual(sourceInfo.mode & 0o7777, copyInfo.mode & 0o7777)
-        XCTAssertEqual(sourceInfo.modifiedSeconds, copyInfo.modifiedSeconds)
-        XCTAssertEqual(sourceInfo.modifiedNanoseconds, copyInfo.modifiedNanoseconds)
-        var copiedAttribute = [UInt8](repeating: 0, count: attribute.count)
-        let read = copiedAttribute.withUnsafeMutableBufferPointer { bytes in
-            copied.path.withCString { path in
-                "com.chiimagnus.bailey.test".withCString { key in
-                    getxattr(path, key, bytes.baseAddress, bytes.count, 0, 0)
-                }
-            }
-        }
-        XCTAssertEqual(read, attribute.count)
-        XCTAssertEqual(Data(copiedAttribute), attribute)
-    }
-
     /// Only a purpose-built test disk image can activate these destructive tests.
     private func mountedClipboardTestVolume() throws -> URL {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -3345,235 +1749,6 @@ final class FileTreeTests: XCTestCase {
                            into.appendingPathComponent("cross-volume.bin").path)))
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), bytes)
         XCTAssertNil(LocalFileIdentity.read(source.path))
-    }
-
-    func testLocalCopyHandlesLongUnicodeNamesAndMoreThanOneHundredNumberedConflicts() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("entry.txt")
-        try Data("exact".utf8).write(to: source)
-        for number in 1...105 {
-            let suffix = number == 1 ? " copy" : " copy \(number)"
-            try Data("existing \(number)".utf8).write(
-                to: root.appendingPathComponent("entry\(suffix).txt")
-            )
-        }
-        let backend = LocalWorkspaceBackend.shared
-        let result = await backend.transferLocalFiles([source], into: root.path)
-        XCTAssertEqual(result.copied, [root.appendingPathComponent("entry copy 106.txt").path],
-                       "Numbering must not silently stop after an arbitrary limit")
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("entry copy 106.txt")),
-                       Data("exact".utf8))
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("entry copy 105.txt")),
-                       Data("existing 105".utf8))
-
-        let longName = String(repeating: "名", count: 83) + ".txt"
-        let long = root.appendingPathComponent(longName)
-        try Data("unicode bytes".utf8).write(to: long)
-        let duplicate = await backend.transferLocalFiles([long], into: root.path)
-        XCTAssertEqual(duplicate.copied.count, 1, duplicate.failures.joined(separator: "\n"))
-        let created = try XCTUnwrap(duplicate.copied.first)
-        XCTAssertTrue(created.hasSuffix(" copy.txt"))
-        XCTAssertLessThanOrEqual((created as NSString).lastPathComponent.utf8.count, 255)
-        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: created)), Data("unicode bytes".utf8))
-        XCTAssertEqual(try Data(contentsOf: long), Data("unicode bytes".utf8))
-    }
-
-    func testLocalPasteBindsEachSourceIdentityAfterAsyncPreparation() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let sourceFolder = root.appendingPathComponent("source")
-        let destination = root.appendingPathComponent("destination")
-        for folder in [sourceFolder, destination] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        defer { try? FileManager.default.removeItem(at: root) }
-        let original = sourceFolder.appendingPathComponent("payload.txt")
-        try Data("the selected file".utf8).write(to: original)
-        let originalIdentity = try XCTUnwrap(LocalFileIdentity.read(original.path))
-        let replacement = sourceFolder.appendingPathComponent("replacement.txt")
-        try Data("a different file".utf8).write(to: replacement)
-        try FileManager.default.removeItem(at: original)
-        try FileManager.default.moveItem(at: replacement, to: original)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let rejectedTransfer = await tree.importFromFinder(
-            [original], into: destination.path, move: true,
-            expectedIdentities: [original.path: originalIdentity], isCurrentTarget: { true }
-        )
-        let refused = try XCTUnwrap(rejectedTransfer)
-        XCTAssertTrue(refused.moved.isEmpty)
-        XCTAssertEqual(refused.failures.count, 1)
-        XCTAssertEqual(try Data(contentsOf: original), Data("a different file".utf8))
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: destination.appendingPathComponent(original.lastPathComponent).path
-        ))
-
-        let appearedLate = sourceFolder.appendingPathComponent("late.txt")
-        try Data("late arrival".utf8).write(to: appearedLate)
-        let lateTransfer = await tree.importFromFinder(
-            [appearedLate], into: destination.path, move: true,
-            expectedIdentities: [:], isCurrentTarget: { true }
-        )
-        let absentAtStart = try XCTUnwrap(lateTransfer)
-        XCTAssertTrue(absentAtStart.moved.isEmpty)
-        XCTAssertEqual(absentAtStart.failures.count, 1)
-        XCTAssertEqual(try Data(contentsOf: appearedLate), Data("late arrival".utf8))
-    }
-
-    func testLocalTransferBackendRechecksAuthorizedDestinationRoot() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let authorized = root.appendingPathComponent("authorized")
-        let outside = root.appendingPathComponent("outside")
-        let redirected = authorized.appendingPathComponent("redirection")
-        for folder in [authorized, outside] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = outside.appendingPathComponent("file.txt")
-        try Data("must never escape".utf8).write(to: source)
-        try FileManager.default.createSymbolicLink(at: redirected, withDestinationURL: outside)
-        let backend = LocalWorkspaceBackend.shared
-        let result = await backend.transferLocalFiles(
-            [source], into: redirected.path, authorizedRoot: authorized.path
-        )
-        XCTAssertEqual(result.failures.count, 1)
-        XCTAssertTrue(result.copied.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: outside.appendingPathComponent("file copy.txt").path
-        ))
-        XCTAssertEqual(try Data(contentsOf: source), Data("must never escape".utf8))
-        try FileManager.default.removeItem(at: redirected)
-        try FileManager.default.createDirectory(at: redirected, withIntermediateDirectories: false)
-        let valid = await backend.transferLocalFiles(
-            [source], into: redirected.path, authorizedRoot: authorized.path
-        )
-        XCTAssertEqual(valid.copied.count, 1, valid.failures.joined(separator: "\n"))
-        XCTAssertEqual(try Data(contentsOf: redirected.appendingPathComponent("file.txt")),
-                       Data("must never escape".utf8))
-    }
-
-    func testLocalMoveIsExclusiveAndKeepsEntityIdentity() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let from = root.appendingPathComponent("from")
-        let into = root.appendingPathComponent("into")
-        for folder in [from, into] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = from.appendingPathComponent("payload.bin")
-        try Data([3, 2, 0, 255]).write(to: source)
-        let originalIdentity = try XCTUnwrap(LocalFileIdentity.read(source.path))
-        let backend = LocalWorkspaceBackend.shared
-        let unchanged = try await backend.transferLocalFile(from: source.path, into: from.path, move: true)
-        if case .unchanged = unchanged {} else { XCTFail("Moving to the same parent must be a no-op") }
-        XCTAssertEqual(LocalFileIdentity.read(source.path), originalIdentity)
-
-        let outcome = try await backend.transferLocalFile(from: source.path, into: into.path, move: true)
-        if case .moved(let path) = outcome {
-            XCTAssertEqual(path, into.appendingPathComponent("payload.bin").path)
-        } else { XCTFail("Expected an atomic same-volume move") }
-        let destination = into.appendingPathComponent("payload.bin")
-        XCTAssertTrue(LocalFileIdentity.read(destination.path)?.refersToSameEntry(as: originalIdentity) == true)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
-        XCTAssertEqual(try Data(contentsOf: destination), Data([3, 2, 0, 255]))
-        try Data("collision".utf8).write(to: source)
-        do {
-            _ = try await backend.transferLocalFile(from: source.path, into: into.path, move: true)
-            XCTFail("Existing destination must never be overwritten")
-        } catch {}
-        XCTAssertEqual(try Data(contentsOf: source), Data("collision".utf8))
-        XCTAssertEqual(try Data(contentsOf: destination), Data([3, 2, 0, 255]))
-    }
-
-    func testLocalMoveRejectsStaleSourceAndNeverDeletesSubstitutedFile() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let into = root.appendingPathComponent("target")
-        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("original.txt")
-        try Data("first".utf8).write(to: source)
-        let snapshot = try XCTUnwrap(LocalFileIdentity.read(source.path))
-        let replaced = root.appendingPathComponent("substitution")
-        try Data("new file".utf8).write(to: replaced)
-        try FileManager.default.removeItem(at: source)
-        try FileManager.default.moveItem(at: replaced, to: source)
-
-        do {
-            _ = try await LocalWorkspaceBackend.shared.transferLocalFile(
-                from: source.path, into: into.path, move: true, expectedIdentity: snapshot
-            )
-            XCTFail("A substituted source must be rejected before the move")
-        } catch {}
-        XCTAssertEqual(try Data(contentsOf: source), Data("new file".utf8))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: into.appendingPathComponent("original.txt").path))
-    }
-
-    func testLocalTransfersCoalesceParentChildAndPreserveInputOrder() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let source = root.appendingPathComponent("source")
-        let nested = source.appendingPathComponent("nested")
-        let into = root.appendingPathComponent("target")
-        for folder in [nested, into] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        defer { try? FileManager.default.removeItem(at: root) }
-        let child = nested.appendingPathComponent("child.txt")
-        let standalone = source.appendingPathComponent("z.txt")
-        try Data("child".utf8).write(to: child)
-        try Data("standalone".utf8).write(to: standalone)
-
-        let report = await LocalWorkspaceBackend.shared.transferLocalFiles(
-            [standalone, child, nested, standalone], into: into.path
-        )
-        XCTAssertEqual(report.copied.map { ($0 as NSString).lastPathComponent }, ["z.txt", "nested"])
-        XCTAssertTrue(report.failures.isEmpty, report.failures.joined(separator: "\n"))
-        XCTAssertEqual(try Data(contentsOf: into.appendingPathComponent("nested/child.txt")),
-                       Data("child".utf8))
-        XCTAssertEqual(try Data(contentsOf: into.appendingPathComponent("z.txt")), Data("standalone".utf8))
-        let invalid = await LocalWorkspaceBackend.shared.transferLocalFiles(
-            [URL(string: "https://example.com/no-file")!], into: into.path
-        )
-        XCTAssertTrue(invalid.copied.isEmpty)
-        XCTAssertEqual(invalid.failures.count, 1)
-    }
-
-    func testCopyPastedIntoSameFolderCreatesNumberedCopiesWithoutOverwriting() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("hello.txt")
-        try Data("original".utf8).write(to: source)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let first = await tree.performFileOperation(.copy, paths: [source.path], into: root.path)
-        XCTAssertTrue(first.failures.isEmpty)
-        XCTAssertEqual(first.succeeded.first?.destination, root.appendingPathComponent("hello copy.txt").path)
-        let second = await tree.performFileOperation(.copy, paths: [source.path], into: root.path)
-        XCTAssertTrue(second.failures.isEmpty)
-        XCTAssertEqual(second.succeeded.first?.destination, root.appendingPathComponent("hello copy 2.txt").path)
-        for name in ["hello.txt", "hello copy.txt", "hello copy 2.txt"] {
-            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8),
-                           "original")
-        }
-
-        let folder = root.appendingPathComponent("folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data("nested".utf8).write(to: folder.appendingPathComponent("child.txt"))
-        let folderCopy = await tree.performFileOperation(.copy, paths: [folder.path], into: root.path)
-        XCTAssertEqual(folderCopy.succeeded.first?.destination,
-                       root.appendingPathComponent("folder copy").path)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("folder copy/child.txt")),
-                       Data("nested".utf8))
-        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("child.txt")),
-                       Data("nested".utf8))
-        let again = await tree.performFileOperation(.copy, paths: [folder.path], into: folder.path)
-        XCTAssertTrue(again.succeeded.isEmpty)
-        XCTAssertEqual(again.failures.count, 1,
-                       "A real directory cannot be pasted into itself or a descendant")
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent("folder copy 2").path))
     }
 
     func testFileTreeBatchCopyMoveAndDeleteReportRealPartialResults() async throws {
@@ -3732,539 +1907,6 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(commands, [.moveTo], "Text/terminal focus must not route to Files")
     }
 
-    func testRenameAndCreateCannotEscapeProjectThroughDirectorySymlink() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = base.appendingPathComponent("project")
-        let outside = base.appendingPathComponent("outside")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let source = outside.appendingPathComponent("external.txt")
-        try Data("untouched".utf8).write(to: source)
-        let alias = root.appendingPathComponent("linked")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let directory = try XCTUnwrap(tree.items.first { $0.path == alias.path })
-        await tree.toggle(directory)
-        let externalRow = try XCTUnwrap(tree.items.first {
-            $0.path == alias.appendingPathComponent("external.txt").path
-        })
-        let renamed = await tree.rename(externalRow, to: "renamed.txt")
-        XCTAssertNil(renamed)
-        XCTAssertEqual(try Data(contentsOf: source), Data("untouched".utf8))
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: outside.appendingPathComponent("renamed.txt").path
-        ))
-        await tree.beginNewFile(in: alias.path)
-        let created = await tree.commitDraft(name: "unauthorized.txt")
-        XCTAssertNil(created)
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: outside.appendingPathComponent("unauthorized.txt").path
-        ))
-        await tree.beginNewFolder(in: alias.path)
-        _ = await tree.commitDraft(name: "unauthorized-folder")
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: outside.appendingPathComponent("unauthorized-folder").path
-        ))
-    }
-
-    func testFileTreeCopyUsesResolvedParentWhenDirectorySymlinkChangesDuringIO() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = base.appendingPathComponent("project")
-        let inside = root.appendingPathComponent("inside")
-        let outside = base.appendingPathComponent("outside")
-        let target = root.appendingPathComponent("target")
-        for folder in [inside, outside, target] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        defer { try? FileManager.default.removeItem(at: base) }
-        let alias = root.appendingPathComponent("alias")
-        let source = alias.appendingPathComponent("a.txt")
-        try Data("inside".utf8).write(to: inside.appendingPathComponent("a.txt"))
-        try Data("outside".utf8).write(to: outside.appendingPathComponent("a.txt"))
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: inside)
-        let backend = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        await backend.onNextCopy {
-            try FileManager.default.removeItem(at: alias)
-            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
-        }
-        let result = await tree.performFileOperation(
-            .copy, paths: [source.path], into: target.path
-        )
-        XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
-        XCTAssertEqual(result.succeeded.count, 1)
-        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("a.txt")), Data("inside".utf8))
-        XCTAssertEqual(try Data(contentsOf: outside.appendingPathComponent("a.txt")), Data("outside".utf8))
-    }
-
-    func testFileTreeBatchCannotWriteThroughOutsideRootSymlinkOrDeleteRoot() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = base.appendingPathComponent("root")
-        let outside = base.appendingPathComponent("outside")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let source = root.appendingPathComponent("source.txt")
-        try Data("safe".utf8).write(to: source)
-        let symlink = root.appendingPathComponent("escape")
-        try FileManager.default.createSymbolicLink(atPath: symlink.path, withDestinationPath: outside.path)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-
-        let blocked = await tree.performFileOperation(.copy, paths: [source.path], into: symlink.path)
-        XCTAssertTrue(blocked.succeeded.isEmpty)
-        XCTAssertEqual(blocked.failures.count, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("source.txt").path))
-
-        let outsideFile = outside.appendingPathComponent("untouched.txt")
-        try Data("outside content".utf8).write(to: outsideFile)
-        let deleteOutside = await tree.performFileOperation(
-            .delete, paths: [symlink.appendingPathComponent("untouched.txt").path], into: nil
-        )
-        XCTAssertTrue(deleteOutside.succeeded.isEmpty)
-        XCTAssertEqual(deleteOutside.failures.count, 1)
-        XCTAssertEqual(try String(contentsOf: outsideFile, encoding: .utf8), "outside content")
-        let moveOutside = await tree.performFileOperation(
-            .move, paths: [symlink.appendingPathComponent("untouched.txt").path], into: root.path
-        )
-        XCTAssertTrue(moveOutside.succeeded.isEmpty)
-        XCTAssertEqual(try String(contentsOf: outsideFile, encoding: .utf8), "outside content")
-
-        let rootDelete = await tree.performFileOperation(.delete, paths: [root.path], into: nil)
-        XCTAssertTrue(rootDelete.succeeded.isEmpty)
-        XCTAssertEqual(rootDelete.failures.count, 1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-    }
-
-    func testFilenameWhitespaceIsPreservedForRenameAndDraftCreation() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent(" original ")
-        try Data("kept".utf8).write(to: source)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
-        let item = try XCTUnwrap(tree.items.first { $0.path == source.path })
-        let renamed = await tree.rename(item, to: " renamed ")
-        XCTAssertEqual(renamed, root.appendingPathComponent(" renamed ").path)
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(" renamed "), encoding: .utf8), "kept")
-        await tree.beginNewFile(in: root.path)
-        _ = await tree.commitDraft(name: " new file ")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(" new file ").path))
-        await tree.beginNewFolder(in: root.path)
-        _ = await tree.commitDraft(name: " dir ")
-        var isDirectory: ObjCBool = false
-        XCTAssertTrue(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent(" dir ").path, isDirectory: &isDirectory))
-        XCTAssertTrue(isDirectory.boolValue)
-    }
-
-    func testFinderImportDirectoryBoundaryIncludesRootButNotSiblingNames() {
-        let root = "/"
-        XCTAssertTrue(LocalPathScope.contains(root, in: root))
-        XCTAssertTrue(LocalPathScope.contains("/tmp", in: root))
-        XCTAssertTrue(LocalPathScope.contains("/private/tmp/child.txt", in: root))
-        XCTAssertTrue(LocalPathScope.contains("/tmp/child", in: "/tmp"))
-        XCTAssertTrue(LocalPathScope.contains("/tmp", in: "/tmp"))
-        XCTAssertFalse(LocalPathScope.contains("/tmp-other", in: "/tmp"))
-        XCTAssertFalse(LocalPathScope.contains("/tmp/child", in: "/tmp/children"))
-        XCTAssertFalse(LocalPathScope.contains("/tmp", in: "/tmp/child"))
-        XCTAssertFalse(LocalPathScope.contains("tmp/child", in: "/"))
-        XCTAssertFalse(LocalPathScope.contains("/", in: "/tmp"))
-        XCTAssertFalse(LocalPathScope.contains("/tmp", in: ""))
-    }
-
-    func testFinderImportIntoSubdirectoryWhenWorkspaceRootIsSlash() async throws {
-        let sourceDir = fixture.appendingPathComponent("source")
-        let targetDir = fixture.appendingPathComponent("destination")
-        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
-        let source = sourceDir.appendingPathComponent("root-scope.txt")
-        let destination = targetDir.appendingPathComponent(source.lastPathComponent)
-        let data = Data("root-project-import".utf8)
-        try data.write(to: source)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: "/", backend: backend)
-        let result = await tree.importFromFinder(
-            [source], into: targetDir.path, isCurrentTarget: { true }
-        )
-        XCTAssertEqual(result?.copied, [destination.path])
-        XCTAssertEqual(result?.failures, [])
-        XCTAssertEqual(try Data(contentsOf: destination), data)
-        XCTAssertEqual(try Data(contentsOf: source), data)
-    }
-
-    func testFinderDropCopiesFilesAndDirectoriesIntoExactLocalTargetAndRefreshesTree() async throws {
-        let sources = fixture.appendingPathComponent("source")
-        let workspace = fixture.appendingPathComponent("workspace")
-        let nested = workspace.appendingPathComponent("nested")
-        let package = sources.appendingPathComponent("folder")
-        for folder in [sources, nested, package] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        let sourceFile = sources.appendingPathComponent("文件 with spaces.txt")
-        let nestedSource = package.appendingPathComponent("inner.md")
-        try Data("source-content".utf8).write(to: sourceFile)
-        try Data("nested-content".utf8).write(to: nestedSource)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: workspace.path, backend: backend)
-        let folderRow = try XCTUnwrap(tree.items.first { $0.path == nested.path })
-        await tree.toggle(folderRow)
-        let dropped = await tree.importFromFinder(
-            [sourceFile, package], into: nested.path, isCurrentTarget: { true }
-        )
-        let report = try XCTUnwrap(dropped)
-        XCTAssertEqual(report.copied.count, 2)
-        XCTAssertTrue(report.failures.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: nested.appendingPathComponent(sourceFile.lastPathComponent)),
-                       Data("source-content".utf8))
-        XCTAssertEqual(try Data(contentsOf: nested.appendingPathComponent("folder/inner.md")),
-                       Data("nested-content".utf8))
-        XCTAssertEqual(try Data(contentsOf: sourceFile), Data("source-content".utf8))
-        XCTAssertEqual(try Data(contentsOf: nestedSource), Data("nested-content".utf8))
-        XCTAssertTrue(tree.items.contains { $0.path == nested.appendingPathComponent("folder").path },
-                      "Visible Files tree must refresh after the copy")
-    }
-
-    func testFinderDropNeverOverwritesAndReportsPartialConflictsAndSelfCopy() async throws {
-        let sources = fixture.appendingPathComponent("origin")
-        let target = fixture.appendingPathComponent("dest")
-        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        let duplicate = sources.appendingPathComponent("duplicate.txt")
-        let unique = sources.appendingPathComponent("unique.txt")
-        try Data("source-value".utf8).write(to: duplicate)
-        try Data("unique-value".utf8).write(to: unique)
-        try Data("keep-original".utf8).write(to: target.appendingPathComponent("duplicate.txt"))
-
-        let tree = FileTreeModel()
-        await tree.sync(root: target.path, backend: backend)
-        var shownErrors: [String] = []
-        tree.onError = { _, detail in shownErrors.append(detail) }
-        let dropped = await tree.importFromFinder(
-            [duplicate, unique], into: target.path, isCurrentTarget: { true }
-        )
-        let report = try XCTUnwrap(dropped)
-        XCTAssertEqual(report.copied.count, 1)
-        XCTAssertEqual(report.failures.count, 1)
-        XCTAssertEqual(shownErrors.count, 1)
-        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("duplicate.txt")),
-                       Data("keep-original".utf8))
-        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("unique.txt")),
-                       Data("unique-value".utf8))
-        XCTAssertEqual(try Data(contentsOf: duplicate), Data("source-value".utf8))
-        XCTAssertEqual(try Data(contentsOf: unique), Data("unique-value".utf8))
-
-        let sub = target.appendingPathComponent("sub")
-        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
-        let recursive = await tree.importFromFinder(
-            [target], into: sub.path, isCurrentTarget: { true }
-        )
-        let selfReport = try XCTUnwrap(recursive)
-        XCTAssertTrue(selfReport.copied.isEmpty)
-        XCTAssertEqual(selfReport.failures.count, 1, "A folder cannot be copied into its descendant")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sub.appendingPathComponent("dest").path))
-    }
-
-    func testFinderCopyFailureDoesNotPublishPartiallyCopiedDirectory() async throws {
-        let source = fixture.appendingPathComponent("incomplete-folder")
-        let target = fixture.appendingPathComponent("target")
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        let readable = source.appendingPathComponent("a-allowed.txt")
-        let blocked = source.appendingPathComponent("z-unreadable.txt")
-        try Data("allowed".utf8).write(to: readable)
-        try Data("blocked".utf8).write(to: blocked)
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: blocked.path) }
-        if (try? Data(contentsOf: blocked)) != nil {
-            throw XCTSkip("Test host bypasses POSIX source-read protection")
-        }
-
-        let result = await backend.transferLocalFiles([source], into: target.path)
-        XCTAssertTrue(result.copied.isEmpty)
-        XCTAssertEqual(result.failures.count, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent(source.lastPathComponent).path),
-                       "A failed recursive import must not leave a partial visible folder")
-        XCTAssertEqual(try Data(contentsOf: readable), Data("allowed".utf8))
-    }
-
-    func testConcurrentFinderCopySameDestinationHasOneWinnerWithoutOverwrite() async throws {
-        let sourceDirectory = fixture.appendingPathComponent("source")
-        let target = fixture.appendingPathComponent("target")
-        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        let source = sourceDirectory.appendingPathComponent("same.txt")
-        let content = Data("concurrent-copy-source".utf8)
-        try content.write(to: source)
-
-        let reports = await withTaskGroup(of: LocalFileTransferResult.self) { group in
-            for _ in 0..<12 {
-                group.addTask {
-                    await LocalWorkspaceBackend.shared.transferLocalFiles([source], into: target.path)
-                }
-            }
-            var reports: [LocalFileTransferResult] = []
-            for await report in group { reports.append(report) }
-            return reports
-        }
-        XCTAssertEqual(reports.flatMap(\.copied).count, 1,
-                       "Atomic no-overwrite publish admits only one concurrent importer")
-        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(source.lastPathComponent)), content)
-        XCTAssertEqual(try Data(contentsOf: source), content)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [source.lastPathComponent],
-                       "Failed imports leave no partial or temporary workspace entries")
-    }
-
-    func testFinderCopyRefusesOutsideSymlinkTargetsAndExistingDanglingDestinations() async throws {
-        let workspace = fixture.appendingPathComponent("root")
-        let outside = fixture.appendingPathComponent("outside")
-        let sourceFolder = fixture.appendingPathComponent("source")
-        for folder in [workspace, outside, sourceFolder] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        let source = sourceFolder.appendingPathComponent("dangling.txt")
-        try Data("safe".utf8).write(to: source)
-        let link = workspace.appendingPathComponent("escape")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
-        let tree = FileTreeModel()
-        await tree.sync(root: workspace.path, backend: backend)
-        var errors: [(title: String, detail: String)] = []
-        tree.onError = { title, detail in errors.append((title, detail)) }
-        let rejected = await tree.importFromFinder([source], into: link.path, isCurrentTarget: { true })
-        XCTAssertNil(rejected, "A symlink row must not redirect Finder import beyond project root")
-        XCTAssertEqual(errors.count, 1, "The accepted drop must explain why its visible target was rejected")
-        XCTAssertTrue(errors.first?.detail.contains(link.lastPathComponent) == true)
-        let outsideRoot = await tree.importFromFinder([source], into: outside.path, isCurrentTarget: { true })
-        XCTAssertNil(outsideRoot)
-        XCTAssertEqual(errors.count, 2, "An out-of-root folder also needs an explicit error")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent(source.lastPathComponent).path))
-
-        let destination = workspace.appendingPathComponent("dangling.txt")
-        try FileManager.default.createSymbolicLink(
-            at: destination, withDestinationURL: fixture.appendingPathComponent("missing.txt")
-        )
-        let attempted = await tree.importFromFinder(
-            [source], into: workspace.path, isCurrentTarget: { true }
-        )
-        let report = try XCTUnwrap(attempted)
-        XCTAssertTrue(report.copied.isEmpty)
-        XCTAssertEqual(report.failures.count, 1)
-        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: destination.path),
-                       fixture.appendingPathComponent("missing.txt").path)
-        XCTAssertEqual(try Data(contentsOf: source), Data("safe".utf8))
-    }
-
-    func testFinderImportUsesValidatedPhysicalDestinationForInRootDirectoryAlias() async throws {
-        let workspace = fixture.appendingPathComponent("workspace")
-        let sourceDir = fixture.appendingPathComponent("origin")
-        let realDestination = workspace.appendingPathComponent("real")
-        let outside = fixture.appendingPathComponent("outside")
-        for directory in [sourceDir, realDestination, outside] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        let source = sourceDir.appendingPathComponent("safe.txt")
-        let bytes = Data([0, 255, 10, 128])
-        try bytes.write(to: source)
-        let alias = workspace.appendingPathComponent("alias")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: realDestination)
-        let tree = FileTreeModel()
-        await tree.sync(root: workspace.path, backend: backend)
-
-        let result = await tree.importFromFinder([source], into: alias.path, isCurrentTarget: { true })
-        XCTAssertEqual(result?.failures, [])
-        XCTAssertEqual(result?.copied, [realDestination.appendingPathComponent("safe.txt").path],
-                       "Import must pin the physical directory validated before asynchronous I/O")
-        XCTAssertEqual(try Data(contentsOf: realDestination.appendingPathComponent("safe.txt")), bytes)
-        try FileManager.default.removeItem(at: alias)
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("safe.txt").path))
-        XCTAssertEqual(try Data(contentsOf: realDestination.appendingPathComponent("safe.txt")), bytes)
-        XCTAssertEqual(try Data(contentsOf: source), bytes)
-    }
-
-    func testFinderCopyPreservesSymlinksInsteadOfDereferencingOrRejectingThem() async throws {
-        let fm = FileManager.default
-        let origin = fixture.appendingPathComponent("origin")
-        let workspace = fixture.appendingPathComponent("workspace")
-        let target = workspace.appendingPathComponent("target")
-        for directory in [origin, target] {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        let missing = origin.appendingPathComponent("no-longer-here")
-        let brokenLink = origin.appendingPathComponent("dangling-link")
-        let directoryLink = origin.appendingPathComponent("workspace-link")
-        let regular = origin.appendingPathComponent("good.txt")
-        try fm.createSymbolicLink(at: brokenLink, withDestinationURL: missing)
-        try fm.createSymbolicLink(at: directoryLink, withDestinationURL: workspace)
-        try Data("still good".utf8).write(to: regular)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: workspace.path, backend: backend)
-        let result = await tree.importFromFinder(
-            [brokenLink, directoryLink, regular], into: target.path, isCurrentTarget: { true }
-        )
-        let report = try XCTUnwrap(result)
-        XCTAssertEqual(Set(report.copied), Set([
-            target.appendingPathComponent("dangling-link").path,
-            target.appendingPathComponent("workspace-link").path,
-            target.appendingPathComponent("good.txt").path,
-        ]), "Copy the links themselves, not a recursive copy of their destinations")
-        XCTAssertTrue(report.failures.isEmpty, report.failures.joined(separator: "\n"))
-        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: target.appendingPathComponent("dangling-link").path), missing.path)
-        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: target.appendingPathComponent("workspace-link").path), workspace.path)
-        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("good.txt")), Data("still good".utf8))
-        XCTAssertEqual(try Data(contentsOf: regular), Data("still good".utf8))
-    }
-
-    func testFinderCopyRejectsSpecialFilesWithoutReadingPipesOrDevices() async throws {
-        let origin = fixture.appendingPathComponent("specials")
-        let target = fixture.appendingPathComponent("destination")
-        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        let pipe = origin.appendingPathComponent("blocking.fifo")
-        XCTAssertEqual(Darwin.mkfifo(pipe.path, 0o600), 0)
-        let report = await backend.transferLocalFiles([pipe, URL(fileURLWithPath: "/dev/null")], into: target.path)
-        XCTAssertTrue(report.copied.isEmpty)
-        XCTAssertEqual(report.failures.count, 2)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("blocking.fifo").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("null").path))
-    }
-
-    func testFinderCopyLargeMixedBatchKeepsDuplicatesAndCollisionsIsolated() async throws {
-        let origin = fixture.appendingPathComponent("origin")
-        let other = fixture.appendingPathComponent("other")
-        let target = fixture.appendingPathComponent("target")
-        for directory in [origin, other, target] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        var inputs: [URL] = []
-        for index in 0..<55 {
-            let file = origin.appendingPathComponent(String(format: "item-%03d.txt", index))
-            try Data("payload-\(index)".utf8).write(to: file)
-            inputs.append(file)
-        }
-        let collision = other.appendingPathComponent("item-022.txt")
-        try Data("must stay separate".utf8).write(to: collision)
-        let report = await backend.transferLocalFiles(inputs + [inputs[0], collision], into: target.path)
-        XCTAssertEqual(report.copied.count, 55, "Same URL is idempotent; unique files keep copying")
-        XCTAssertEqual(report.failures.count, 1, "Different source with an already used name cannot overwrite")
-        for index in 0..<55 {
-            let filename = String(format: "item-%03d.txt", index)
-            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(filename)), Data("payload-\(index)".utf8))
-            XCTAssertEqual(try Data(contentsOf: origin.appendingPathComponent(filename)), Data("payload-\(index)".utf8))
-        }
-        XCTAssertEqual(try Data(contentsOf: collision), Data("must stay separate".utf8))
-    }
-
-    func testFinderDropRejectsRemoteOrStaleTreeAndOutsideRoot() async throws {
-        let root = fixture.appendingPathComponent("root")
-        let external = fixture.appendingPathComponent("outside.txt")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try Data("remain outside".utf8).write(to: external)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend, scope: "ssh:remote")
-        let remote = await tree.importFromFinder([external], into: root.path, isCurrentTarget: { true })
-        XCTAssertNil(remote)
-        await tree.sync(root: root.path, backend: backend)
-        let stale = await tree.importFromFinder([external], into: root.path, isCurrentTarget: { false })
-        XCTAssertNil(stale)
-        let outside = await tree.importFromFinder([external], into: fixture.path, isCurrentTarget: { true })
-        XCTAssertNil(outside)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("outside.txt").path))
-    }
-
-    func testExclusiveCreationAndConcurrentRace() async throws {
-        let file = fixture.appendingPathComponent("exclusive.txt")
-        try await backend.createFile(path: file.path)
-        XCTAssertEqual(try Data(contentsOf: file), Data())
-        try Data("preserve".utf8).write(to: file)
-        do {
-            try await backend.createFile(path: file.path)
-            XCTFail("Existing file must not be overwritten")
-        } catch {}
-        XCTAssertEqual(try Data(contentsOf: file), Data("preserve".utf8))
-
-        let race = fixture.appendingPathComponent("race.txt").path
-        let winners = await withTaskGroup(of: Bool.self) { group in
-            for _ in 0..<12 {
-                group.addTask {
-                    do { try await LocalWorkspaceBackend.shared.createFile(path: race); return true }
-                    catch { return false }
-                }
-            }
-            var count = 0
-            for await won in group where won { count += 1 }
-            return count
-        }
-        XCTAssertEqual(winners, 1)
-    }
-
-    func testTreeExpansionDraftAndRename() async throws {
-        let root = fixture.appendingPathComponent("root")
-        let nested = root.appendingPathComponent("dir/inner")
-        let empty = root.appendingPathComponent("empty")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
-        let original = nested.appendingPathComponent("a.swift")
-        try Data().write(to: original)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let dir = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("dir").path })
-        await tree.toggle(dir)
-        let inner = try XCTUnwrap(tree.items.first { $0.path == nested.path })
-        XCTAssertEqual(inner.displayName, "inner")
-        await tree.toggle(inner)
-        let compact = try XCTUnwrap(tree.items.first { $0.path == nested.path })
-        XCTAssertEqual(compact.displayName, "dir / inner")
-        XCTAssertTrue(tree.items.contains { $0.path == original.path })
-
-        await tree.beginNewFile(in: nested.path)
-        XCTAssertTrue(tree.items.contains { $0.isDraft && $0.depth == 1 })
-        let created = await tree.commitDraft(name: "draft.swift")
-        XCTAssertEqual(created, nested.appendingPathComponent("draft.swift").path)
-        XCTAssertTrue(tree.items.contains { $0.path == created }, "Created item must appear immediately")
-
-        let renamed = await tree.rename(compact, to: "renamed")
-        XCTAssertEqual(renamed, root.appendingPathComponent("dir/renamed").path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed! + "/draft.swift"))
-        XCTAssertEqual(tree.items.first { $0.path == renamed }?.displayName, "dir / renamed")
-    }
-
-    func testExpansionIsScopedByRootAndWorkspaceIdentity() async throws {
-        let firstRoot = fixture.appendingPathComponent("a")
-        let secondRoot = fixture.appendingPathComponent("b")
-        let firstNested = firstRoot.appendingPathComponent("dir/inner")
-        let secondNested = secondRoot.appendingPathComponent("other")
-        try FileManager.default.createDirectory(at: firstNested, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: secondNested, withIntermediateDirectories: true)
-        try Data().write(to: firstNested.appendingPathComponent("a.swift"))
-        try Data().write(to: secondNested.appendingPathComponent("b.swift"))
-
-        let tree = FileTreeModel()
-        await tree.sync(root: firstRoot.path, backend: backend)
-        let dir = try XCTUnwrap(tree.items.first { $0.path == firstRoot.appendingPathComponent("dir").path })
-        await tree.toggle(dir)
-        let compact = try XCTUnwrap(tree.items.first { $0.path == firstNested.path })
-        await tree.toggle(compact)
-        XCTAssertTrue(tree.isExpanded(compact))
-
-        await tree.sync(root: secondRoot.path, backend: backend)
-        XCTAssertFalse(tree.isExpanded(compact))
-        await tree.sync(root: firstRoot.path, backend: backend)
-        XCTAssertTrue(tree.isExpanded(compact))
-        await tree.sync(root: firstRoot.path, backend: backend, scope: "ssh:fixture")
-        XCTAssertFalse(tree.isExpanded(compact))
-        await tree.sync(root: firstRoot.path, backend: backend, scope: "local")
-        XCTAssertTrue(tree.isExpanded(compact))
-    }
-
     func testObservableTreeKeepsRealFileOperationsAndErrorsOutsideModelUI() async throws {
         let existing = fixture.appendingPathComponent("existing.txt")
         let candidate = fixture.appendingPathComponent("candidate.txt")
@@ -4320,63 +1962,6 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(failures.count, 3)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.path).sorted(),
                        ["candidate.txt", "existing.txt", "unique-smoke.txt"])
-    }
-
-    func testExternalRefreshAndUnreadableRootPreservesDisplayedEntries() async throws {
-        let root = fixture.appendingPathComponent("external")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(tree.items.isEmpty)
-
-        let created = root.appendingPathComponent("created.txt")
-        try Data("created\n".utf8).write(to: created)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.items.map(\.path), [created.path])
-
-        let renamed = root.appendingPathComponent("renamed.txt")
-        try FileManager.default.moveItem(at: created, to: renamed)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.items.map(\.path), [renamed.path])
-
-        let savedRoot = fixture.appendingPathComponent("temporarily-unreachable")
-        try FileManager.default.moveItem(at: root, to: savedRoot)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.items.map(\.path), [renamed.path],
-                       "A failed directory read must not report an empty folder")
-        try FileManager.default.moveItem(at: savedRoot, to: root)
-        try FileManager.default.removeItem(at: renamed)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertTrue(tree.items.isEmpty)
-    }
-
-    func testSymlinkDirectoryBrokenLinkAndCycleRemainBounded() async throws {
-        let root = fixture.appendingPathComponent("symlinks")
-        let nested = root.appendingPathComponent("real")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try Data("a".utf8).write(to: nested.appendingPathComponent("a.txt"))
-        try Data("b".utf8).write(to: nested.appendingPathComponent("b.txt"))
-        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias"),
-                                                    withDestinationURL: nested)
-        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("broken"),
-                                                    withDestinationURL: root.appendingPathComponent("absent"))
-        try FileManager.default.createSymbolicLink(at: nested.appendingPathComponent("loop"),
-                                                    withDestinationURL: nested)
-
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        let alias = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("alias").path })
-        XCTAssertTrue(alias.isDirectory)
-        XCTAssertTrue(tree.hasVisibleDirectorySymlinks,
-                      "Windows event streams do not follow external symlink targets")
-        let broken = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("broken").path })
-        XCTAssertFalse(broken.isDirectory)
-        await tree.toggle(alias)
-        XCTAssertTrue(tree.items.contains { $0.path == alias.path + "/a.txt" })
-        XCTAssertTrue(tree.items.contains { $0.path == alias.path + "/loop" })
-        let nestedCycle = try XCTUnwrap(tree.items.first { $0.path == alias.path + "/loop" })
-        await tree.toggle(nestedCycle)
-        XCTAssertLessThan(tree.items.count, 75, "Symlink loops cannot generate an unbounded tree")
     }
 
     func testFileCommandTargetsDoNotScaleWithUnselectedRows() async throws {
@@ -4504,288 +2089,6 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(tree.items.contains { $0.path == newFile.path })
         let reopened = await counting.requests
         XCTAssertEqual(reopened[folders[0].path], 2)
-    }
-
-    func testColdCompactedDirectoryPreservesRowIdentityAndRereadsOnOpen() async throws {
-        let root = fixture.appendingPathComponent("bounded-compact")
-        let a = root.appendingPathComponent("A")
-        let b = a.appendingPathComponent("B")
-        let c = b.appendingPathComponent("C")
-        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
-        for index in 0..<9_000 {
-            try Data().write(to: c.appendingPathComponent("file-\(index).swift"))
-        }
-        let counting = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: counting)
-        for directory in [a, b, c] {
-            await tree.toggle(try XCTUnwrap(tree.items.first { $0.path == directory.path }))
-        }
-        let row = try XCTUnwrap(tree.items.first { $0.path == c.path })
-        XCTAssertEqual(row.displayName, "A / B / C")
-        XCTAssertEqual(tree.items.count, 9_001)
-        tree.select(row)
-        await tree.toggle(row)
-        XCTAssertEqual(tree.items.count, 1)
-        XCTAssertEqual(tree.items.first?.path, c.path)
-        XCTAssertEqual(tree.items.first?.displayName, row.displayName)
-        let before = await counting.requests
-        await tree.sync(root: root.path, backend: counting)
-        let after = await counting.requests
-        XCTAssertEqual(after[c.path], before[c.path], "A folded oversized directory must not refresh its entire listing")
-        XCTAssertEqual(tree.items.first?.displayName, row.displayName)
-        XCTAssertEqual(tree.selectedPath, c.path)
-        let newFile = c.appendingPathComponent("new.swift")
-        try Data().write(to: newFile)
-        await tree.toggle(try XCTUnwrap(tree.items.first))
-        XCTAssertEqual(tree.items.count, 9_002)
-        XCTAssertTrue(tree.items.contains { $0.path == newFile.path })
-        XCTAssertEqual(tree.items.first?.displayName, row.displayName)
-        let reopened = await counting.requests
-        XCTAssertEqual(reopened[c.path], 2)
-    }
-
-    func testCollapsedAndExpandedFoldersDoNotRereadUnchangedDirectories() async throws {
-        let root = fixture.appendingPathComponent("cached")
-        let sub = root.appendingPathComponent("sub")
-        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
-        try Data("initial".utf8).write(to: root.appendingPathComponent("root.txt"))
-        try Data("child".utf8).write(to: sub.appendingPathComponent("child.txt"))
-        let counting = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: counting)
-        let folder = try XCTUnwrap(tree.items.first { $0.path == sub.path })
-        let readsAfterInitial = await counting.requests
-        XCTAssertNil(readsAfterInitial[sub.path], "Cold tree must not read a collapsed directory")
-        await tree.toggle(folder)
-        XCTAssertTrue(tree.items.contains { $0.path == sub.appendingPathComponent("child.txt").path })
-        let readsAfterExpansion = await counting.requests
-        XCTAssertEqual(readsAfterExpansion[sub.path], 1, "Only the clicked folder should be fetched")
-        await tree.toggle(folder)
-        await tree.toggle(folder)
-        let readsAfterRepeat = await counting.requests
-        XCTAssertEqual(readsAfterRepeat, readsAfterExpansion)
-        await tree.sync(root: root.path, backend: counting)
-        let batch = await counting.lastBatch
-        XCTAssertEqual(batch?.contains(sub.path), true)
-    }
-
-    func testFolderIconChangesBeforeRemoteContentsArrive() async throws {
-        let root = fixture.appendingPathComponent("slow")
-        let parent = root.appendingPathComponent("parent")
-        let first = parent.appendingPathComponent("first")
-        let second = parent.appendingPathComponent("second")
-        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
-        try Data().write(to: first.appendingPathComponent("a.txt"))
-        try Data().write(to: second.appendingPathComponent("b.txt"))
-
-        let counting = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: counting)
-        let folder = try XCTUnwrap(tree.items.first { $0.path == parent.path })
-        XCTAssertFalse(folder.isExpanded)
-        await counting.delay(parent.path)
-        defer { Task { await counting.release() } }
-        let opening = Task { await tree.toggle(folder) }
-        let deadline = Date().addingTimeInterval(5)
-        while await !counting.awaitingDirectory && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(tree.items.first(where: { $0.path == parent.path })?.isExpanded == true,
-                      "The open icon must not wait for the SSH reply")
-        await counting.release()
-        await opening.value
-        XCTAssertTrue(tree.items.contains { $0.path == first.path })
-    }
-
-    func testOfflineRefreshRetainsExistingTreeWithoutCrossWorkspaceLeak() async throws {
-        let root = fixture.appendingPathComponent("offline")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("keep.txt"))
-        let counting = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: counting, scope: "ssh:one")
-        let previous = tree.items
-        XCTAssertFalse(previous.isEmpty)
-        await counting.setUnavailable(true)
-        await tree.sync(root: root.path, backend: counting, scope: "ssh:one")
-        XCTAssertEqual(tree.items, previous)
-        await tree.sync(root: root.path, backend: counting, scope: "ssh:two")
-        XCTAssertTrue(tree.items.isEmpty, "A different SSH target cannot inherit the old tree")
-    }
-
-    func testCompactFoldersReadOnlyTheClickedLevel() async throws {
-        let root = fixture.appendingPathComponent("lazy-compact")
-        let a = root.appendingPathComponent("A")
-        let b = a.appendingPathComponent("B")
-        let c = b.appendingPathComponent("C")
-        let sibling = root.appendingPathComponent("unopened")
-        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
-        try Data().write(to: c.appendingPathComponent("leaf.swift"))
-
-        let counting = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: counting, scope: "ssh:lazy-test")
-        XCTAssertEqual(Set(tree.items.map(\.path)), [a.path, sibling.path])
-        let initialReads = await counting.requests
-        XCTAssertEqual(initialReads, [root.path: 1],
-                       "An unopened folder must not be queried to compute compact names")
-
-        let first = try XCTUnwrap(tree.items.first { $0.path == a.path })
-        tree.select(first)
-        await tree.toggle(first)
-        XCTAssertEqual(tree.selectedPath, a.path)
-        XCTAssertEqual(tree.items.first(where: { $0.path == a.path })?.isExpanded, true,
-                       "Clicking a folder must visibly expand it, not only rename its row")
-        XCTAssertEqual(tree.items.first(where: { $0.path == b.path })?.displayName, "B")
-        let afterA = await counting.requests
-        XCTAssertEqual(afterA[a.path], 1)
-        XCTAssertNil(afterA[b.path], "Compaction may use A's entry metadata but must not read B")
-        XCTAssertNil(afterA[c.path])
-        XCTAssertNil(afterA[sibling.path])
-
-        let second = try XCTUnwrap(tree.items.first { $0.path == b.path })
-        tree.select(second)
-        await tree.toggle(second)
-        XCTAssertEqual(tree.selectedPath, b.path)
-        XCTAssertEqual(tree.items.first(where: { $0.path == b.path })?.displayName, "A / B")
-        XCTAssertEqual(tree.items.first(where: { $0.path == b.path })?.isExpanded, true)
-        XCTAssertEqual(tree.items.first(where: { $0.path == c.path })?.displayName, "C")
-        let afterB = await counting.requests
-        XCTAssertEqual(afterB[b.path], 1)
-        XCTAssertNil(afterB[c.path], "Do not inspect C until its row is opened")
-
-        let third = try XCTUnwrap(tree.items.first { $0.path == c.path })
-        tree.select(third)
-        await tree.toggle(third)
-        XCTAssertEqual(tree.selectedPath, c.path)
-        XCTAssertEqual(tree.items.first(where: { $0.path == c.path })?.displayName, "A / B / C")
-        let leaf = try XCTUnwrap(tree.visibleItem(at: c.appendingPathComponent("leaf.swift").path))
-        XCTAssertEqual(tree.visibleParent(of: leaf)?.path, c.path)
-        XCTAssertNil(tree.visibleParent(of: try XCTUnwrap(tree.visibleItem(at: c.path))),
-                     "Compacted ancestors do not become separate keyboard targets")
-        let afterC = await counting.requests
-        XCTAssertEqual(afterC[c.path], 1)
-        XCTAssertNil(afterC[sibling.path])
-    }
-
-    func testCompactedRowTargetsEachRealDirectoryAndCreatesAtSelectedLevel() async throws {
-        let root = fixture.appendingPathComponent("compact-actions")
-        let a = root.appendingPathComponent("a1")
-        let b = a.appendingPathComponent("b1")
-        let c = b.appendingPathComponent("c1")
-        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
-        try Data().write(to: c.appendingPathComponent("existing.swift"))
-        let other = root.appendingPathComponent("other.swift")
-        try Data().write(to: other)
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        for path in [a.path, b.path, c.path] {
-            let row = try XCTUnwrap(tree.items.first { $0.path == path })
-            await tree.toggle(row)
-        }
-        let compact = try XCTUnwrap(tree.items.first { $0.path == c.path })
-        XCTAssertEqual(compact.displayName, "a1 / b1 / c1")
-        XCTAssertEqual(compact.compactComponents.map(\.path), [a.path, b.path, c.path])
-        for part in compact.compactComponents {
-            XCTAssertEqual(tree.operationDirectory(for: compact.item(for: part)), part.path)
-        }
-        let existing = c.appendingPathComponent("existing.swift")
-        let file = try XCTUnwrap(tree.items.first { $0.path == existing.path })
-        tree.select(file)
-        XCTAssertEqual(tree.selectedDirectoryPath, c.path)
-        XCTAssertEqual(tree.operationDirectory(for: file), c.path)
-
-        tree.select(compact)
-        tree.select(try XCTUnwrap(tree.items.first { $0.path == other.path }), toggling: true)
-        XCTAssertEqual(tree.selectedPaths, [compact.path, other.path])
-        tree.selectForContextMenu(compact, componentPath: a.path)
-        XCTAssertEqual(tree.selectedPaths, [compact.path, other.path],
-                       "Right-clicking a compact segment must not mutate the prior multi-selection")
-        XCTAssertEqual(tree.selectedOperationPaths, [compact.path, other.path],
-                       "The ordinary Edit target must remain the explicit selection")
-        XCTAssertEqual(tree.contextMenuTargetPath, a.path,
-                       "The context menu must separately identify the compact component")
-
-        tree.select(compact, componentPath: a.path)
-        XCTAssertEqual(tree.selectedDirectoryPath, a.path)
-        XCTAssertEqual(tree.selectedOperationPaths, [a.path])
-        tree.select(compact, componentPath: b.path)
-        XCTAssertEqual(tree.selectedDirectoryPath, b.path)
-        XCTAssertEqual(tree.selectedOperationPaths, [b.path])
-        tree.select(compact, componentPath: c.path)
-        XCTAssertEqual(tree.selectedDirectoryPath, c.path)
-
-        for (dir, name) in [(c.path, "in-c.swift"), (b.path, "in-b.swift"), (a.path, "in-a.swift")] {
-            await tree.beginNewFile(in: dir)
-            let result = await tree.commitDraft(name: name)
-            XCTAssertEqual(result, (dir as NSString).appendingPathComponent(name))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: result!))
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: c.appendingPathComponent("in-a.swift").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: c.appendingPathComponent("in-b.swift").path))
-    }
-
-    func testCompactFolderRenameAndDragTargetAncestorsWithoutUnfoldState() async throws {
-        let root = fixture.appendingPathComponent("compact-edit")
-        let a = root.appendingPathComponent("a1")
-        let b = a.appendingPathComponent("b1")
-        let c = b.appendingPathComponent("c1")
-        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
-        try Data().write(to: c.appendingPathComponent("leaf.swift"))
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: backend)
-        for path in [a.path, b.path, c.path] {
-            await tree.toggle(try XCTUnwrap(tree.items.first { $0.path == path }))
-        }
-        let compact = try XCTUnwrap(tree.items.first { $0.path == c.path })
-        let ancestor = compact.item(for: compact.compactComponents[0])
-        let drag = try XCTUnwrap(tree.beginDrag(for: ancestor))
-        XCTAssertEqual(drag.paths, [a.path])
-        XCTAssertTrue(tree.consumeDrag(nonce: drag.nonce, paths: drag.paths))
-
-        let other = fixture.appendingPathComponent("compact-other-root")
-        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        await tree.sync(root: other.path, backend: backend)
-        await tree.sync(root: root.path, backend: backend)
-        XCTAssertEqual(tree.items.filter(\.isDirectory).map(\.displayName),
-                       ["a1 / b1 / c1"], "Compaction must survive switching back to the project")
-
-        tree.beginRename(ancestor)
-        try await waitForCondition("Renaming an intermediate folder must reveal the real row") {
-            tree.items.contains { $0.path == a.path }
-        }
-        let renamed = await tree.rename(ancestor, to: "renamed-a1")
-        let destination = root.appendingPathComponent("renamed-a1")
-        XCTAssertEqual(renamed, destination.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: destination.appendingPathComponent("b1/c1/leaf.swift").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: a.path))
-    }
-
-    func testFirstLoadDoesNotReadCollapsedSiblingFolders() async throws {
-        let root = fixture.appendingPathComponent("siblings")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let folders = (0..<12).map { root.appendingPathComponent("dir\($0)") }
-        for folder in folders {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data().write(to: folder.appendingPathComponent("content.txt"))
-        }
-        let counting = CountingFileBackend()
-        let tree = FileTreeModel()
-        await tree.sync(root: root.path, backend: counting)
-        XCTAssertEqual(tree.items.filter(\.isDirectory).count, folders.count)
-        let batch = await counting.lastBatch
-        XCTAssertEqual(batch, [root.path], "Cold tree must query only the root")
-        let initialReads = await counting.requests
-        XCTAssertEqual(initialReads, [root.path: 1])
-        let first = try XCTUnwrap(tree.items.first { $0.path == folders[0].path })
-        await tree.toggle(first)
-        let afterClick = await counting.requests
-        XCTAssertEqual(afterClick[folders[0].path], 1)
-        XCTAssertTrue(folders.dropFirst().allSatisfy { afterClick[$0.path] == nil },
-                      "Siblings remain unloaded until clicked")
     }
 
     func testNativeDragRespectsModifierFilteredAppKitOperationMask() {
@@ -5373,6 +2676,2755 @@ final class FileTreeTests: XCTestCase {
         }
     }
 
+    func testSharedPathTreeRepeatedDisclosureAtOneTenAndHundredThousandRows() {
+        for count in [1_000, 10_000, 100_000] {
+            let files = (0..<count).map { index in
+                TreeDisplayModel.Row(name: "file-\(index).swift",
+                    path: "Sources/group-\(index / (count / 10))/nested/file-\(index).swift",
+                    isDirectory: false, status: .modified)
+            }
+            let tree = TreeDisplayModel.PathTree(files, section: "history")
+            let expanded = tree.rows(collapsed: [])
+            let foldedKeys = Set((0..<10).map { "history:Sources/group-\($0)/nested" })
+            let folded = tree.rows(collapsed: foldedKeys)
+            XCTAssertEqual(expanded.count, count + 11)
+            XCTAssertEqual(folded.count, 11)
+            XCTAssertTrue(folded.dropFirst().allSatisfy { $0.isDirectory && !$0.isExpanded })
+            XCTAssertEqual(expanded.filter { !$0.isDirectory }.count, count)
+            var open: [Double] = [], closed: [Double] = []
+            for _ in 0..<30 {
+                var start = CFAbsoluteTimeGetCurrent()
+                let reopened = tree.rows(collapsed: [])
+                open.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
+                XCTAssertEqual(reopened.count, expanded.count)
+                start = CFAbsoluteTimeGetCurrent()
+                let refolded = tree.rows(collapsed: foldedKeys)
+                closed.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
+                XCTAssertEqual(refolded, folded)
+            }
+            XCTAssertEqual(tree.rows(collapsed: []), expanded)
+            let partial = tree.rows(collapsed: ["history:Sources/group-0/nested"])
+            XCTAssertEqual(partial.count, expanded.count - count / 10)
+            print("PATH_TREE_DISCLOSURE count=\(count) open_median=\(open.sorted()[15]) open_p95=\(open.sorted()[28]) open_max=\(open.max()!) folded_median=\(closed.sorted()[15]) folded_p95=\(closed.sorted()[28]) folded_max=\(closed.max()!)")
+        }
+    }
+
+}
+
+@MainActor
+final class FileTreeProjectionTests: FileTreeFixture {
+    func testFailedDirectoryRefreshReportsFailureWithoutDiscardingTrustedRows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.txt")
+        let added = root.appendingPathComponent("added.txt")
+        try Data("old".utf8).write(to: original)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+
+        let initial = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(initial)
+        XCTAssertTrue(tree.items.contains { $0.path == original.path })
+
+        try Data("new".utf8).write(to: added)
+        await backend.setUnavailable(true)
+        let failed = await tree.sync(root: root.path, backend: backend)
+        XCTAssertFalse(failed, "A missing remote batch response must restore watcher fallback polling")
+        XCTAssertTrue(tree.items.contains { $0.path == original.path })
+        XCTAssertFalse(tree.items.contains { $0.path == added.path })
+
+        await backend.setUnavailable(false)
+        let recovered = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(recovered)
+        XCTAssertTrue(tree.items.contains { $0.path == added.path })
+    }
+
+    func testConcurrentSameTargetSyncReportsTheCompletedReadInsteadOfFalseFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("real.swift")
+        try Data("actual directory entry".utf8).write(to: file)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await backend.delay(root.path)
+        let first = Task { await tree.sync(root: root.path, backend: backend) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingDirectory
+        XCTAssertTrue(awaiting, "The first read must be pending before a second Files refresh")
+        let release = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            await backend.release()
+        }
+        let secondSucceeded = await tree.sync(root: root.path, backend: backend)
+        await release.value
+        let firstSucceeded = await first.value
+        XCTAssertTrue(firstSucceeded)
+        XCTAssertTrue(secondSucceeded,
+                      "A coalesced refresh must report its completed disk read, not false failure")
+        XCTAssertEqual(tree.rootPath, root.path)
+        XCTAssertTrue(tree.items.contains { $0.path == file.path },
+                      "Both completed requests must observe the real disk entry")
+    }
+
+    func testConcurrentSameTargetSyncKeepsFailedDiskReadAsFailureUntilRecovered() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await backend.delay(root.path)
+        await backend.setUnavailable(true)
+        let first = Task { await tree.sync(root: root.path, backend: backend) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingDirectory
+        XCTAssertTrue(awaiting)
+        let release = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            await backend.release()
+        }
+        let secondSucceeded = await tree.sync(root: root.path, backend: backend)
+        await release.value
+        let firstSucceeded = await first.value
+        XCTAssertFalse(firstSucceeded)
+        XCTAssertFalse(secondSucceeded,
+                       "Failed shared SSH reads must not be misreported as healthy")
+        await backend.setUnavailable(false)
+        let recovered = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(recovered, "A subsequent successful disk read must recover")
+    }
+
+    func testQueuedSameTargetSyncCannotClaimSuccessAfterRootSwitch() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let oldRoot = base.appendingPathComponent("old")
+        let newRoot = base.appendingPathComponent("new")
+        try FileManager.default.createDirectory(at: oldRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: newRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let oldFile = oldRoot.appendingPathComponent("old.swift")
+        let newFile = newRoot.appendingPathComponent("new.swift")
+        try Data("old".utf8).write(to: oldFile)
+        try Data("new".utf8).write(to: newFile)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await backend.delay(oldRoot.path)
+        let first = Task { await tree.sync(root: oldRoot.path, backend: backend) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingDirectory
+        XCTAssertTrue(awaiting)
+        let replacement = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            let succeeded = await tree.sync(root: newRoot.path, backend: backend)
+            await backend.release()
+            return succeeded
+        }
+        let outdated = await tree.sync(root: oldRoot.path, backend: backend)
+        let newSucceeded = await replacement.value
+        let firstSucceeded = await first.value
+        XCTAssertFalse(outdated, "A queued old-root refresh cannot validate the new workspace")
+        XCTAssertFalse(firstSucceeded)
+        XCTAssertTrue(newSucceeded)
+        XCTAssertEqual(tree.rootPath, newRoot.path)
+        XCTAssertTrue(tree.items.contains { $0.path == newFile.path })
+        XCTAssertFalse(tree.items.contains { $0.path == oldFile.path },
+                       "A late response cannot revive rows from an obsolete root")
+    }
+
+    func testFilesDistinguishRealSymbolicLinksWithoutChangingDirectoryType() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("sources")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.txt")
+        try Data("target contents".utf8).write(to: original)
+
+        let directoryLink = root.appendingPathComponent("directory-link")
+        let relativeDirectory = root.appendingPathComponent("relative-directory-link")
+        let fileLink = root.appendingPathComponent("file-link.txt")
+        let dangling = root.appendingPathComponent("dangling.txt")
+        let loop = root.appendingPathComponent("cycle")
+        try FileManager.default.createSymbolicLink(at: directoryLink, withDestinationURL: folder)
+        try FileManager.default.createSymbolicLink(atPath: relativeDirectory.path, withDestinationPath: folder.lastPathComponent)
+        try FileManager.default.createSymbolicLink(atPath: fileLink.path, withDestinationPath: original.lastPathComponent)
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: "not-present")
+        try FileManager.default.createSymbolicLink(atPath: loop.path, withDestinationPath: loop.lastPathComponent)
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let marker = String(localized: "Symbolic Link", table: "Sidebar")
+        for (url, isDirectory, isLink) in [
+            (folder, true, false), (original, false, false), (directoryLink, true, true),
+            (relativeDirectory, true, true), (fileLink, false, true),
+            (dangling, false, true), (loop, false, true)
+        ] {
+            let row = try XCTUnwrap(tree.visibleItem(at: url.path))
+            XCTAssertEqual(row.isDirectory, isDirectory, url.lastPathComponent)
+            XCTAssertEqual(row.accessibilityLabel, isLink ? row.name + ", " + marker : row.name)
+        }
+        XCTAssertTrue(tree.hasVisibleDirectorySymlinks)
+        let requests = await backend.requests
+        XCTAssertEqual(requests, [root.path: 1], "Closed and unresolved symlinks are not enumerated")
+        let file = FileTab(path: fileLink.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "target contents")
+        let identity = try XCTUnwrap(tree.visibleItem(at: fileLink.path)).id
+        try FileManager.default.removeItem(at: fileLink)
+        try Data("replacement".utf8).write(to: fileLink)
+        await tree.sync(root: root.path, backend: backend)
+        let replacement = try XCTUnwrap(tree.visibleItem(at: fileLink.path))
+        XCTAssertEqual(replacement.id, identity, "Link metadata changes should not replace the row identity")
+        XCTAssertEqual(replacement.accessibilityLabel, fileLink.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: original), Data("target contents".utf8))
+    }
+
+    func testPaletteRootMatchingRejectsSamePathFromAnotherMachine() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let local = PanelContext(
+            identity: .init(project: id, workspace: nil, directory: root.path),
+            backend: LocalWorkspaceBackend.shared
+        )
+        let remote = PanelContext(
+            identity: .init(project: id, workspace: "ssh:fixture", directory: root.path),
+            backend: CountingFileBackend()
+        )
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: local.backend, scope: local.scope,
+                        panelIdentity: local.identity, connectionRevision: local.connectionRevision)
+        XCTAssertTrue(tree.matchesIndexTarget(root: root.path, context: local))
+        XCTAssertFalse(tree.matchesIndexTarget(root: root.path, context: remote),
+                       "Equal path strings on different machines are never the same file-index root")
+        await tree.sync(root: root.path, backend: remote.backend, scope: remote.scope,
+                        panelIdentity: remote.identity, connectionRevision: remote.connectionRevision)
+        XCTAssertTrue(tree.matchesIndexTarget(root: root.path, context: remote))
+        XCTAssertFalse(tree.matchesIndexTarget(root: root.path, context: local))
+    }
+
+    func testExternalRefreshOnlyChangesFileIndexRevisionOnNewDiskContent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.swift")
+        let second = root.appendingPathComponent("second.swift")
+        try Data("first".utf8).write(to: first)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let initial = tree.contentRevision
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.contentRevision, initial,
+                       "Unchanged refresh must not reindex an open Command Palette")
+
+        try Data("second".utf8).write(to: second)
+        await backend.setUnavailable(true)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.contentRevision, initial,
+                       "A missing remote listing is not a directory deletion")
+        XCTAssertFalse(tree.items.contains { $0.path == second.path })
+        await backend.setUnavailable(false)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertGreaterThan(tree.contentRevision, initial)
+        XCTAssertTrue(tree.items.contains { $0.path == second.path })
+        let afterCreation = tree.contentRevision
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.contentRevision, afterCreation)
+        try FileManager.default.removeItem(at: first)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertGreaterThan(tree.contentRevision, afterCreation)
+        XCTAssertFalse(tree.items.contains { $0.path == first.path })
+    }
+
+    func testPinnedSSHReconnectKeepsTrustedRowsIfNewChannelCannotListRoot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let oldFile = root.appendingPathComponent("old.swift")
+        let newFile = root.appendingPathComponent("new.swift")
+        try Data("original".utf8).write(to: oldFile)
+
+        let backend = CountingFileBackend()
+        let identity = PanelContext.Identity(
+            project: UUID(), workspace: "ssh:fixture", directory: root.path
+        )
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend,
+                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 1)
+        let row = try XCTUnwrap(tree.items.first { $0.path == oldFile.path })
+        tree.select(row)
+        tree.selectForContextMenu(row)
+        let drag = try XCTUnwrap(tree.beginDrag(for: row))
+        await backend.setUnavailable(true)
+        await tree.sync(root: root.path, backend: backend,
+                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 2)
+        XCTAssertEqual(tree.items.map(\.path), [oldFile.path],
+                       "An unreadable new SSH channel must preserve the last trustworthy tree")
+        XCTAssertEqual(tree.selectedPath, oldFile.path,
+                       "Reconnection alone must not discard the current cursor")
+        XCTAssertEqual(tree.selectedPaths, [oldFile.path],
+                       "An unreadable new channel retains the last trustworthy Selection")
+        XCTAssertNil(tree.contextMenuTargetPath)
+        XCTAssertFalse(tree.hasActiveDrag, "A drag cannot survive replacement of its SSH channel")
+        XCTAssertFalse(tree.consumeDrag(nonce: drag.nonce, paths: drag.paths))
+        let destination = root.appendingPathComponent("moved")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let denied = await tree.performFileOperation(
+            .move, paths: [oldFile.path], into: destination.path
+        )
+        XCTAssertTrue(denied.succeeded.isEmpty)
+        XCTAssertFalse(denied.failures.isEmpty,
+                       "Old rows must remain visible but not editable on an unverified connection")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("old.swift").path))
+        let deniedRename = await tree.rename(row, to: "unsafe.swift")
+        XCTAssertNil(deniedRename)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("unsafe.swift").path))
+        let deniedCopy = await tree.performFileOperation(
+            .copy, paths: [oldFile.path], into: destination.path
+        )
+        XCTAssertTrue(deniedCopy.succeeded.isEmpty,
+                      "Stale SSH rows must not start a copy into an unverified destination")
+        XCTAssertFalse(deniedCopy.failures.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("old.swift").path))
+        await tree.beginNewFile(in: root.path)
+        let deniedCreate = await tree.commitDraft(name: "stale-file.swift")
+        XCTAssertNil(deniedCreate)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("stale-file.swift").path))
+        await tree.cancelDraft()
+        await tree.beginNewFolder(in: root.path)
+        _ = await tree.commitDraft(name: "stale-folder")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("stale-folder").path))
+        await tree.cancelDraft()
+
+        await backend.setUnavailable(false)
+        try FileManager.default.removeItem(at: oldFile)
+        try Data("replacement".utf8).write(to: newFile)
+        await tree.sync(root: root.path, backend: backend,
+                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 2)
+        XCTAssertEqual(tree.items.map(\.path), [destination.path, newFile.path],
+                       "Only a successful new listing may replace preserved rows")
+        XCTAssertFalse(tree.selectedPaths.contains(oldFile.path))
+        let verifiedCopy = await tree.performFileOperation(
+            .copy, paths: [newFile.path], into: destination.path
+        )
+        XCTAssertTrue(verifiedCopy.failures.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("new.swift")),
+                       Data("replacement".utf8))
+        await tree.beginNewFile(in: root.path)
+        let verifiedCreate = await tree.commitDraft(name: "verified.swift")
+        XCTAssertEqual(verifiedCreate, root.appendingPathComponent("verified.swift").path)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("verified.swift")), Data())
+        await tree.beginNewFolder(in: root.path)
+        _ = await tree.commitDraft(name: "verified-folder")
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("verified-folder").path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+    }
+
+    func testSamePinnedSSHIdentityNewConnectionRefreshDoesNotWaitForOldBackend() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let oldFile = root.appendingPathComponent("old.swift")
+        let newFile = root.appendingPathComponent("new.swift")
+        try Data("old".utf8).write(to: oldFile)
+        let backend = CountingFileBackend()
+        let identity = PanelContext.Identity(
+            project: UUID(), workspace: "ssh:fixture", directory: root.path
+        )
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend,
+                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 1)
+        await backend.delay(root.path)
+        let oldRefresh = Task {
+            await tree.sync(root: root.path, backend: backend,
+                            scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 1)
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let blocked = await backend.awaitingDirectory
+        XCTAssertTrue(blocked)
+        try FileManager.default.removeItem(at: oldFile)
+        try Data("new".utf8).write(to: newFile)
+
+        await tree.sync(root: root.path, backend: backend,
+                        scope: "ssh:fixture", panelIdentity: identity, connectionRevision: 2)
+        XCTAssertTrue(tree.items.contains { $0.path == newFile.path },
+                      "Fresh connection must not wait for previous SSH request to time out")
+        XCTAssertFalse(tree.items.contains { $0.path == oldFile.path })
+        await backend.release()
+        await oldRefresh.value
+        XCTAssertTrue(tree.items.contains { $0.path == newFile.path },
+                      "Late data from the old channel must not replace new results")
+        XCTAssertFalse(tree.items.contains { $0.path == oldFile.path })
+    }
+
+    func testFilesExcludeGlobAnchoringUnicodeAndInvalidRules() throws {
+        func excludes(_ path: String, patterns: [String], ignoreCase: Bool = true) throws -> Bool {
+            try FilesExcludeGlob(patterns).excludes(path, ignoreCase: ignoreCase)
+        }
+        let patterns = ["**/.git", "**/node_modules", "src/**/build?.log"]
+        XCTAssertTrue(try excludes(".git", patterns: patterns))
+        XCTAssertTrue(try excludes("src/inner/.git", patterns: patterns))
+        XCTAssertTrue(try excludes("node_modules", patterns: patterns))
+        XCTAssertTrue(try excludes("src/x/node_modules", patterns: patterns))
+        XCTAssertTrue(try excludes("src/build1.log", patterns: patterns))
+        XCTAssertTrue(try excludes("src/a/b/buildZ.log", patterns: patterns))
+        XCTAssertFalse(try excludes("build1.log", patterns: patterns))
+        XCTAssertFalse(try excludes("src/build11.log", patterns: patterns))
+        XCTAssertFalse(try excludes(".gitignore", patterns: patterns))
+        XCTAssertTrue(try excludes("rapport.log", patterns: ["*.log"]))
+        XCTAssertFalse(try excludes("notes/rapport.log", patterns: ["*.log"]))
+        XCTAssertTrue(try excludes("notes/rapport.log", patterns: ["**/*.log"]))
+        XCTAssertTrue(try excludes("notes/café.txt", patterns: ["notes/cafe\u{301}.txt"]))
+        XCTAssertTrue(try excludes("folder/a b.swift", patterns: ["**/a b.swift"]))
+        XCTAssertTrue(try excludes("folder/CAFÉ.txt", patterns: ["**/cafe\u{301}.txt"]))
+        XCTAssertFalse(try excludes("folder/CAFÉ.txt", patterns: ["**/cafe\u{301}.txt"], ignoreCase: false))
+        let mixed = try FilesExcludeGlob(["**/{cache,build}", "src/**/*.log", "!cache/keep"])
+        XCTAssertTrue(mixed.excludes("cache/private/item.swift"))
+        XCTAssertFalse(mixed.excludes("cache/keep/item.swift"))
+        XCTAssertTrue(mixed.excludes("src/nested/debug.log"))
+        XCTAssertFalse(mixed.excludes("src/building/item.swift"))
+        XCTAssertFalse(try excludes("folder/a b.swift", patterns: ["**/ a b.swift"]))
+        XCTAssertTrue(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"]))
+        XCTAssertFalse(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"], ignoreCase: false))
+        XCTAssertTrue(try excludes("src/output.log", patterns: ["src/{build[1-9],output}.log"]))
+        XCTAssertFalse(try excludes("src/buildA.log", patterns: ["src/{build[1-9],output}.log"]))
+        XCTAssertTrue(try excludes("src/routes/[id]/page.swift", patterns: ["src/routes/[[]id[]]/**"]))
+        XCTAssertTrue(try excludes("more/a.html", patterns: ["{**/*.html,**/*.txt}"]))
+        XCTAssertFalse(try excludes("folder/readme.md", patterns: []))
+        let metadataRules = try FilesExcludeGlob(["**/.git", "!.GIT/hooks", "!**/first.log"])
+        XCTAssertTrue(metadataRules.excludes(".git/hooks/first.log", ignoreCase: false))
+        XCTAssertFalse(metadataRules.excludes(".git/hooks/first.log", ignoreCase: true))
+        for invalid in ["", "/tmp", "../a", "foo/../bar", "foo//bar",
+                        "./foo", "bar[0-9", "{foo,bar", "a\\b", "!/tmp", "!"] {
+            XCTAssertThrowsError(try FilesExcludeGlob([invalid]), "Accepted: \(invalid)")
+        }
+        XCTAssertNoThrow(try FilesExcludeGlob(["**/.git", "src/**/foo?.log", " a ",
+                                                         "{foo,bar}", "bar[0-9]", "folder/"]))
+    }
+
+    func testFilesExcludeExceptionsKeepOnlyReachableBranches() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = directory.appendingPathComponent("project")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paths = ["cache/kept/first.log", "cache/kept/hidden.log", "cache/private/other.log",
+                     ".git/objects/first.log", ".git/hooks/example", "nested/.DS_Store", "node_modules/plugin"]
+        for path in paths {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: url)
+        }
+        let settings = AppSettings(configURL: directory.appendingPathComponent("config.toml"))
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertNotNil(tree.items.first { $0.name == "node_modules" })
+        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
+        let hidden = root.appendingPathComponent("nested/.DS_Store").path
+        let defaultReveal = await tree.revealFile(hidden, automatically: true)
+        XCTAssertFalse(defaultReveal)
+
+        let defaults = AppSettings.defaultFilesExclude
+        try settings.applyFilesExclude(defaults + ["!**/first.log", "cache"])
+        await tree.refreshVisibility()
+        let first = root.appendingPathComponent("cache/kept/first.log").path
+        let revealed = await tree.revealFile(first, automatically: true)
+        XCTAssertTrue(revealed, "The exception, not Show Excluded, keeps its ancestors accessible")
+        XCTAssertFalse(tree.showExcluded)
+        XCTAssertFalse(tree.items.contains { $0.name == "hidden.log" || $0.name == ".git" })
+        let requests = await backend.requests
+        XCTAssertNil(requests[root.appendingPathComponent(".git").path],
+                     "Broad exceptions must not enumerate the repository's metadata")
+
+        try settings.applyFilesExclude(defaults + ["cache", "!cache/kept", "**/*.log", "!.git/hooks"])
+        await tree.refreshVisibility()
+        XCTAssertTrue(tree.items.contains { $0.name == "hidden.log" },
+                      "An excepted folder restores its whole subtree regardless of the rule order")
+        XCTAssertFalse(tree.items.contains { $0.name == "private" || $0.name == "objects" })
+        let hook = root.appendingPathComponent(".git/hooks/example").path
+        let hookRevealed = await tree.revealFile(hook, automatically: true)
+        XCTAssertTrue(hookRevealed)
+        XCTAssertFalse(tree.showExcluded)
+        XCTAssertFalse(tree.items.contains { $0.name == "objects" })
+    }
+
+    func testFilesExcludeVisibilityTogglePreservesCachedDirectoryListings() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let config = fixture.appendingPathComponent("settings/config.toml")
+        let root = fixture.appendingPathComponent("tree")
+        for dir in [".git", ".visible", "node_modules", "folder", "folder/nested"] {
+            try FileManager.default.createDirectory(
+                at: root.appendingPathComponent(dir), withIntermediateDirectories: true
+            )
+        }
+        for file in ["folder/readme.md", "folder/nested/check.log"] {
+            try Data("content".utf8).write(to: root.appendingPathComponent(file))
+        }
+        defer { try? FileManager.default.removeItem(at: fixture) }
+
+        let settings = AppSettings(configURL: config)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
+        XCTAssertTrue(tree.items.contains { $0.name == ".visible" })
+        XCTAssertTrue(tree.items.contains { $0.name == "node_modules" })
+        let folder = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("folder").path })
+        await tree.toggle(folder)
+        XCTAssertTrue(tree.items.contains { $0.path == root.appendingPathComponent("folder/readme.md").path })
+        let initialRequests = await backend.requests
+
+        try settings.applyFilesExclude(["**/.git", "folder", "node_modules"])
+        await tree.refreshVisibility()
+        XCTAssertFalse(tree.items.contains { $0.path == folder.path })
+        XCTAssertFalse(tree.items.contains { $0.name == "node_modules" })
+        let hiddenRequests = await backend.requests
+        XCTAssertEqual(hiddenRequests, initialRequests,
+                       "Visibility changes must reproject raw cached directory entries")
+
+        try settings.applyFilesExclude(["**/.git"])
+        await tree.refreshVisibility()
+        XCTAssertTrue(tree.items.contains { $0.path == folder.path })
+        XCTAssertTrue(tree.items.contains { $0.path == root.appendingPathComponent("folder/readme.md").path })
+        XCTAssertTrue(tree.items.contains { $0.name == "node_modules" })
+        let unhiddenRequests = await backend.requests
+        XCTAssertEqual(unhiddenRequests, initialRequests,
+                       "Unhiding an expanded directory must not list it again")
+
+        await tree.setShowExcluded(true)
+        let gitFolder = try XCTUnwrap(tree.items.first { $0.name == ".git" })
+        let beforeOpening = await backend.requests
+        XCTAssertNil(beforeOpening[gitFolder.path], "Revealing a collapsed folder must not read it")
+        await tree.toggle(gitFolder)
+        XCTAssertEqual(settings.filesExclude, ["**/.git"])
+        await tree.setShowExcluded(false)
+        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
+        var expectedRequests = initialRequests
+        expectedRequests[root.appendingPathComponent(".git").path] = 1
+        let finalRequests = await backend.requests
+        XCTAssertEqual(finalRequests, expectedRequests,
+                       "A newly revealed directory may be listed once; cached ones must not re-list")
+    }
+
+    func testFilesExcludeChangedWhileDirectoryReadIsPendingUsesLatestProjection() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(".git"), withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("logs"), withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
+        let backend = CountingFileBackend()
+        await backend.delay(root.path)
+        let tree = FileTreeModel(settings: settings)
+        let read = Task { await tree.sync(root: root.path, backend: backend) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingDirectory
+        XCTAssertTrue(awaiting, "The original tree query must still be in flight")
+        try settings.applyFilesExclude([])
+        await tree.refreshVisibility()
+        await backend.release()
+        await read.value
+        XCTAssertTrue(tree.items.contains { $0.name == ".git" },
+                      "An old query must not overwrite the newer visibility rules")
+        XCTAssertTrue(tree.items.contains { $0.name == "logs" })
+    }
+
+    func testRevealFileExpandsHiddenAncestorsWithoutPersistingShowExcluded() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        let nested = root.appendingPathComponent("hidden/a/b")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let target = nested.appendingPathComponent("code.swift")
+        let sibling = nested.appendingPathComponent("other.swift")
+        try Data("let x = 1".utf8).write(to: target)
+        try Data("let y = 2".utf8).write(to: sibling)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["hidden"])
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        XCTAssertFalse(tree.items.contains { $0.path == target.path })
+        XCTAssertFalse(tree.showExcluded)
+
+        let automatic = await tree.revealFile(target.path, automatically: true)
+        XCTAssertFalse(automatic, "Auto Reveal must respect the configured exclusions")
+        XCTAssertNil(tree.selectedPath)
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        XCTAssertFalse(tree.showExcluded)
+
+        let revealed = await tree.revealFile(target.path)
+        XCTAssertTrue(revealed)
+        XCTAssertEqual(tree.selectedPath, target.path)
+        XCTAssertTrue(tree.items.contains { $0.path == target.path })
+        XCTAssertFalse(tree.showExcluded)
+        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
+        XCTAssertEqual(settings.filesExclude, ["hidden"])
+        XCTAssertTrue(tree.items.contains { $0.path == nested.path })
+
+        await tree.setShowExcluded(true)
+        XCTAssertTrue(tree.items.contains { $0.path == sibling.path })
+        await tree.setShowExcluded(false)
+        XCTAssertFalse(tree.items.contains { $0.path == target.path })
+        XCTAssertEqual(settings.filesExclude, ["hidden"], "Reveal must never change persisted rules")
+    }
+
+    func testDisplayedExcludedFilesProjectOnlyTheirRowsAndReuseCachedListings() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        let hidden = root.appendingPathComponent("Hidden")
+        let similarRoot = fixture.appendingPathComponent("project-other")
+        for directory in [hidden, similarRoot] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let a = hidden.appendingPathComponent("A.swift")
+        let b = hidden.appendingPathComponent("B.swift")
+        let c = hidden.appendingPathComponent("C.swift")
+        let outside = similarRoot.appendingPathComponent("outside.swift")
+        let escaped = hidden.appendingPathComponent("escape.swift")
+        for file in [a, b, c, outside] { try Data("content".utf8).write(to: file) }
+        try FileManager.default.createSymbolicLink(at: escaped, withDestinationURL: outside)
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["hidden"])
+        let backend = CountingFileBackend()
+        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
+                                   backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity)
+        XCTAssertFalse(tree.items.contains { $0.path == hidden.path })
+
+        await tree.updateDisplayedFiles([a.path, escaped.path, outside.path, hidden.path + "/../Hidden/C.swift"],
+                                        in: context)
+        let opened = await tree.revealFile(a.path, automatically: true)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(tree.selectedPaths, [a.path])
+        XCTAssertTrue(tree.items.contains { $0.path == hidden.path })
+        XCTAssertFalse(tree.items.contains { [b.path, c.path, escaped.path, outside.path].contains($0.path) })
+        XCTAssertFalse(tree.showExcluded)
+
+        let listed = await backend.requests
+        await tree.updateDisplayedFiles([a.path, b.path], in: context)
+        XCTAssertTrue(tree.items.contains { $0.path == a.path })
+        XCTAssertTrue(tree.items.contains { $0.path == b.path })
+        XCTAssertFalse(tree.items.contains { $0.path == c.path })
+        XCTAssertEqual(tree.selectedPaths, [a.path], "A split's visibility must not select its file")
+        await tree.updateDisplayedFiles([b.path], in: context)
+        XCTAssertFalse(tree.items.contains { $0.path == a.path })
+        XCTAssertTrue(tree.items.contains { $0.path == b.path })
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        await tree.updateDisplayedFiles([], in: context)
+        XCTAssertFalse(tree.items.contains { $0.path == hidden.path })
+        let finalListings = await backend.requests
+        XCTAssertEqual(finalListings, listed, "Switching displayed files only reprojects unchanged listings")
+        let newer = hidden.appendingPathComponent("newer.swift")
+        try Data("created after the directory was listed".utf8).write(to: newer)
+        await tree.updateDisplayedFiles([newer.path], in: context)
+        XCTAssertTrue(tree.items.contains { $0.path == newer.path }, "An actual document can postdate a cold/stale listing")
+        var refreshed = finalListings
+        refreshed[hidden.path, default: 0] += 1
+        let finalWithNewFile = await backend.requests
+        XCTAssertEqual(finalWithNewFile, refreshed, "Only the stale parent should be listed again")
+        await tree.setShowExcluded(true)
+        XCTAssertTrue(tree.items.contains { $0.path == c.path })
+        await tree.setShowExcluded(false)
+        XCTAssertTrue(tree.items.contains { $0.path == newer.path })
+        XCTAssertFalse(tree.items.contains { $0.path == c.path })
+        XCTAssertEqual(settings.filesExclude, ["hidden"])
+    }
+
+    func testDisplayedExcludedRemoteSymlinkNeverRevealsAnOutsideTarget() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let inside = root.appendingPathComponent("inside.txt")
+        let outside = fixture.appendingPathComponent("outside.txt")
+        try Data("inside".utf8).write(to: inside)
+        try Data("outside".utf8).write(to: outside)
+        let confined = root.appendingPathComponent("confined-link")
+        let escaping = root.appendingPathComponent("escaping-link")
+        try FileManager.default.createSymbolicLink(at: confined, withDestinationURL: inside)
+        try FileManager.default.createSymbolicLink(at: escaping, withDestinationURL: outside)
+        let backend = CountingFileBackend(followsSymlinkStat: true)
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["*-link"])
+        let context = PanelContext(identity: .init(project: UUID(), workspace: "ssh:fixture",
+                                                   directory: root.path), backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend, scope: context.scope,
+                        panelIdentity: context.identity, displayedFiles: [confined.path, escaping.path])
+        XCTAssertTrue(tree.items.contains { $0.path == confined.path && $0.isSymlink })
+        XCTAssertFalse(tree.items.contains { $0.path == escaping.path })
+        let unsafe = await tree.revealFile(escaping.path)
+        XCTAssertFalse(unsafe)
+        let safe = await tree.revealFile(confined.path, automatically: true)
+        XCTAssertTrue(safe)
+        XCTAssertEqual(tree.selectedPaths, [confined.path])
+    }
+
+    func testDisplayedExcludedFilesFollowLatestProjectionAndWorkspaceIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appendingPathComponent("first.swift")
+        let b = root.appendingPathComponent("next.swift")
+        try Data("first".utf8).write(to: a)
+        try Data("next".utf8).write(to: b)
+        let backend = CountingFileBackend()
+        let settings = AppSettings(configURL: root.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["*.swift"])
+        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
+                                   backend: backend)
+        let foreign = PanelContext(identity: .init(project: UUID(), workspace: "ssh:fixture", directory: root.path),
+                                   backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        await backend.delay(root.path)
+        let load = Task {
+            await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
+                            displayedFiles: [a.path])
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingDirectory
+        XCTAssertTrue(awaiting)
+        await tree.updateDisplayedFiles([b.path], in: context)
+        await tree.updateDisplayedFiles([a.path], in: foreign)
+        await backend.release()
+        _ = await load.value
+        XCTAssertFalse(tree.items.contains { $0.path == a.path })
+        XCTAssertTrue(tree.items.contains { $0.path == b.path })
+        await tree.sync(root: root.path, backend: backend, scope: foreign.scope,
+                        panelIdentity: foreign.identity, displayedFiles: [])
+        XCTAssertFalse(tree.items.contains { [a.path, b.path].contains($0.path) })
+        await tree.updateDisplayedFiles([a.path], in: context)
+        XCTAssertFalse(tree.items.contains { $0.path == a.path })
+    }
+
+    func testRevealFileRejectsMissingOutsideAndEscapingDirectorySymlinks() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        let outside = fixture.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("outside".utf8).write(to: outside.appendingPathComponent("secret.swift"))
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("link"), withDestinationURL: outside
+        )
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let outsideResult = await tree.revealFile(outside.appendingPathComponent("secret.swift").path)
+        let missingResult = await tree.revealFile(root.appendingPathComponent("missing.swift").path)
+        let rootResult = await tree.revealFile(root.path)
+        let escapingLinkResult = await tree.revealFile(
+            root.appendingPathComponent("link/secret.swift").path
+        )
+        XCTAssertFalse(outsideResult)
+        XCTAssertFalse(missingResult)
+        XCTAssertFalse(rootResult)
+        XCTAssertFalse(escapingLinkResult,
+                       "A directory symlink must not reveal a file outside the workspace")
+        XCTAssertNil(tree.selectedPath)
+    }
+
+    func testRevealLocalFileSymlinkSelectsItsOwnRowAndRejectsInvalidTargets() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        let folder = root.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+
+        let target = folder.appendingPathComponent("actual.swift")
+        try Data("let value = 1".utf8).write(to: target)
+        let link = folder.appendingPathComponent("alias.swift")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let broken = folder.appendingPathComponent("missing.swift")
+        try FileManager.default.createSymbolicLink(
+            at: broken, withDestinationURL: folder.appendingPathComponent("absent.swift")
+        )
+        let folderLink = root.appendingPathComponent("directory-link")
+        try FileManager.default.createSymbolicLink(at: folderLink, withDestinationURL: folder)
+        let outside = fixture.appendingPathComponent("outside.swift")
+        try Data("outside".utf8).write(to: outside)
+        let escaping = folder.appendingPathComponent("external.swift")
+        try FileManager.default.createSymbolicLink(at: escaping, withDestinationURL: outside)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let selected = await tree.revealFile(link.path)
+        XCTAssertTrue(selected, "An open local symlink to a file should reveal the link's own row")
+        XCTAssertEqual(tree.selectedPath, link.path)
+        XCTAssertTrue(tree.items.contains { $0.path == link.path })
+        let missing = await tree.revealFile(broken.path)
+        let directory = await tree.revealFile(folderLink.path)
+        let outsideTarget = await tree.revealFile(escaping.path)
+        XCTAssertFalse(missing)
+        XCTAssertFalse(directory)
+        XCTAssertFalse(outsideTarget, "File symlinks may not escape the current workspace")
+    }
+
+    func testRevealWaitsForExistingRefreshAndSelectsTheRightFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("target.swift")
+        try Data("target".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        await backend.delay(root.path)
+        let refresh = Task { await tree.sync(root: root.path, backend: backend) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let wasAwaiting = await backend.awaitingDirectory
+        XCTAssertTrue(wasAwaiting)
+        let reveal = Task { await tree.revealFile(file.path) }
+        try await Task.sleep(for: .milliseconds(20))
+        await backend.release()
+        await refresh.value
+        let succeeded = await reveal.value
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(tree.selectedPath, file.path)
+    }
+}
+
+@MainActor
+final class FileTreeSelectionTests: FileTreeFixture {
+    func testAutomaticFileRevealCannotReplaceNewerManualMultiSelection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.swift")
+        let last = root.appendingPathComponent("last.swift")
+        for file in [first, last] { try Data("source\n".utf8).write(to: file) }
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let firstRow = try XCTUnwrap(tree.items.first { $0.path == first.path })
+        let lastRow = try XCTUnwrap(tree.items.first { $0.path == last.path })
+        tree.select(firstRow)
+        await backend.delayStat(first.path)
+        let pending = Task { await tree.revealFile(first.path, automatically: true) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingStat { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingStat
+        XCTAssertTrue(awaiting, "Auto Reveal must have started before the user changes selection")
+        tree.select(lastRow, toggling: true)
+        XCTAssertEqual(tree.selectedPaths, [first.path, last.path])
+        XCTAssertEqual(tree.selectedPath, last.path)
+        await backend.releaseStat()
+        let completed = await pending.value
+        XCTAssertFalse(completed, "Stale automatic navigation was cancelled, not performed")
+        XCTAssertEqual(tree.selectedPaths, [first.path, last.path],
+                       "A completed older automatic reveal cannot clear newer manual selection")
+        XCTAssertEqual(tree.selectedPath, last.path)
+        let explicitlyRevealed = await tree.revealFile(first.path)
+        XCTAssertTrue(explicitlyRevealed,
+                      "An explicitly requested reveal must still move selection")
+        XCTAssertEqual(tree.selectedPaths, [first.path])
+    }
+
+    func testAutomaticRevealCannotOverrideSelectionAfterUserReturnsToSameState() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.swift")
+        let last = root.appendingPathComponent("last.swift")
+        for file in [first, last] { try Data("source\n".utf8).write(to: file) }
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let firstRow = try XCTUnwrap(tree.items.first { $0.path == first.path })
+        let lastRow = try XCTUnwrap(tree.items.first { $0.path == last.path })
+        tree.select(firstRow)
+        await backend.delayStat(last.path)
+        let pending = Task { await tree.revealFile(last.path, automatically: true) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingStat { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let suspended = await backend.awaitingStat
+        XCTAssertTrue(suspended)
+        tree.select(lastRow)
+        tree.select(firstRow)
+        XCTAssertEqual(tree.selectedPath, first.path)
+        XCTAssertEqual(tree.selectedPaths, [first.path])
+        await backend.releaseStat()
+        let applied = await pending.value
+        XCTAssertFalse(applied, "An intervening user action must supersede stale auto reveal even after returning to its prior state")
+        XCTAssertEqual(tree.selectedPath, first.path)
+        XCTAssertEqual(tree.selectedPaths, [first.path])
+    }
+
+    func testStaleAutomaticRevealCannotClearNewerContextMenuOrActiveDrag() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.swift")
+        let last = root.appendingPathComponent("last.swift")
+        for file in [first, last] { try Data("source\n".utf8).write(to: file) }
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let firstRow = try XCTUnwrap(tree.items.first { $0.path == first.path })
+        let lastRow = try XCTUnwrap(tree.items.first { $0.path == last.path })
+        tree.select(firstRow)
+
+        func delayedReveal() async -> Task<Bool, Never> {
+            await backend.delayStat(first.path)
+            let request = Task { await tree.revealFile(first.path, automatically: true) }
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                if await backend.awaitingStat { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            let pending = await backend.awaitingStat
+            XCTAssertTrue(pending, "The old automatic reveal must be waiting on real stat")
+            return request
+        }
+
+        let menuRequest = await delayedReveal()
+        tree.selectForContextMenu(lastRow)
+        XCTAssertEqual(tree.contextMenuTargetPath, last.path)
+        await backend.releaseStat()
+        let menuResult = await menuRequest.value
+        XCTAssertFalse(menuResult, "A new context target must cancel stale navigation")
+        XCTAssertEqual(tree.contextMenuTargetPath, last.path,
+                       "The old automatic reveal must not dismiss the user's menu")
+        XCTAssertEqual(tree.selectedPath, first.path)
+        tree.dismissContextMenu(target: last.path)
+
+        let dragRequest = await delayedReveal()
+        let drag = try XCTUnwrap(tree.beginDrag(for: lastRow))
+        XCTAssertTrue(tree.hasActiveDrag)
+        await backend.releaseStat()
+        let dragResult = await dragRequest.value
+        XCTAssertFalse(dragResult, "A new drag must cancel stale navigation")
+        XCTAssertTrue(tree.hasActiveDrag,
+                      "The old automatic reveal must not cancel a newer file drag")
+        XCTAssertTrue(tree.consumeDrag(nonce: drag.nonce, paths: drag.paths),
+                      "The active drag must still be valid for its actual target")
+    }
+
+    func testLargeDirectoryCursorClampsToVisibleBoundsAndPreservesUnicodeIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 0..<1_024 {
+            let path = root.appendingPathComponent(String(format: "entry-%04d.swift", index))
+            XCTAssertTrue(FileManager.default.createFile(atPath: path.path, contents: Data()))
+        }
+        let unicode = ["空格 名字.swift", "emoji-😀.swift", String(repeating: "长", count: 48) + ".swift"]
+        for name in unicode {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        XCTAssertEqual(tree.items.count, 1_024 + unicode.count)
+        let first = try XCTUnwrap(tree.items.first)
+        let last = try XCTUnwrap(tree.items.last)
+        XCTAssertEqual(tree.moveSelection(by: tree.items.count + 10)?.path, last.path)
+        XCTAssertEqual(tree.moveSelection(by: 1)?.path, last.path)
+        XCTAssertEqual(tree.moveSelection(by: -(tree.items.count + 10))?.path, first.path)
+        XCTAssertEqual(tree.moveSelection(by: -1)?.path, first.path)
+        for name in unicode {
+            let path = root.appendingPathComponent(name).path
+            let item = try XCTUnwrap(tree.items.first { $0.path == path })
+            tree.select(item)
+            XCTAssertEqual(tree.selectedPath, path)
+        }
+        tree.clearSelection()
+        XCTAssertNil(tree.selectedPath)
+    }
+
+    func testFocusedRowNavigationTracksVisibleItemsAndResetsOnRootChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let otherRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: otherRoot)
+        }
+        for name in ["alpha.swift", "beta.swift"] {
+            try "let x = 1\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let folder = root.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "let nested = 1\n".write(to: folder.appendingPathComponent("child.swift"),
+                                       atomically: true, encoding: .utf8)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        XCTAssertNil(tree.selectedPath)
+        let first = try XCTUnwrap(tree.items.first { !$0.isDraft })
+        tree.select(first)
+        XCTAssertEqual(tree.selectedPath, first.path)
+        let next = try XCTUnwrap(tree.moveSelection(by: 1))
+        XCTAssertEqual(tree.selectedPath, next.path)
+        XCTAssertEqual(tree.selectedPaths, [first.path],
+                       "VS Code keeps Selection while arrow keys move only Focus")
+        XCTAssertEqual(tree.selectedOperationPaths, [next.path],
+                       "An Edit action follows Focus when it is outside Selection")
+        XCTAssertEqual(tree.moveSelection(by: -1)?.path, first.path)
+        XCTAssertEqual(tree.selectedPath, first.path)
+
+        let directory = try XCTUnwrap(tree.items.first { $0.path == folder.path })
+        XCTAssertNil(tree.nextVisibleChild(of: directory),
+                     "Right Arrow on a collapsed directory must not jump to a sibling")
+        await tree.toggle(directory)
+        let child = try XCTUnwrap(tree.items.first { $0.path == folder.appendingPathComponent("child.swift").path })
+        XCTAssertEqual(tree.nextVisibleChild(of: directory)?.path, child.path)
+        XCTAssertEqual(tree.visibleParent(of: child)?.path, directory.path)
+        XCTAssertNil(tree.visibleParent(of: directory))
+        tree.select(child)
+        XCTAssertEqual(tree.selectedPath, child.path)
+        await tree.toggle(directory)
+        XCTAssertEqual(tree.selectedPath, folder.path,
+                       "Collapsing a selected descendant should focus the visible ancestor")
+        XCTAssertNil(tree.nextVisibleChild(of: directory),
+                     "Right Arrow on a collapsed tree must not choose another directory")
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared,
+                        scope: "remote-workspace-with-same-directory-string")
+        XCTAssertNil(tree.selectedPath, "A machine change with the same pathname must clear selection")
+        tree.select(try XCTUnwrap(tree.items.first { !$0.isDraft }))
+        await tree.sync(root: otherRoot.path, backend: LocalWorkspaceBackend.shared)
+        XCTAssertNil(tree.selectedPath, "A new root must never inherit the old selection")
+    }
+
+    func testIndexedRowsAndSelectionExcludeOnlyTheDraft() async throws {
+        let root = fixture.appendingPathComponent("draft-projection")
+        let folder = root.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for url in [folder.appendingPathComponent("inside.txt"), root.appendingPathComponent("outside.txt")] {
+            try Data().write(to: url)
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        await tree.beginNewFile(in: folder.path)
+        let all = tree.items
+        let draftIndex = try XCTUnwrap(all.firstIndex { $0.isDraft })
+        XCTAssertGreaterThan(draftIndex, 0)
+        XCTAssertLessThan(draftIndex, all.count - 1)
+        let actual = all.filter { !$0.isDraft }
+        for includingDraft in [false, true] {
+            let expected = includingDraft ? all : actual
+            XCTAssertEqual(tree.displayRowCount(includingDraft: includingDraft), expected.count)
+            for (index, row) in expected.enumerated() {
+                XCTAssertEqual(tree.displayRow(at: index, includingDraft: includingDraft).id, row.id)
+                XCTAssertEqual(tree.displayRowIndex(of: row.path, includingDraft: includingDraft), index)
+            }
+        }
+        XCTAssertNil(tree.displayRowIndex(of: all[draftIndex].path, includingDraft: false))
+        tree.select(actual[0])
+        XCTAssertEqual(tree.moveSelection(by: 1)?.id, actual[1].id)
+        tree.select(actual[0])
+        tree.select(try XCTUnwrap(actual.last), extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set(actual.map(\.path)))
+        tree.selectAllVisible()
+        XCTAssertEqual(tree.selectedOperationPaths, actual.map(\.path))
+    }
+
+    func testFileTreeMultiSelectionRespectsVisibleOrderAndKeepsSingleCursor() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["alpha", "beta", "gamma", "delta"] {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let rows = tree.items
+        XCTAssertEqual(rows.count, 4)
+
+        tree.select(rows[0])
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
+        tree.select(rows[2], extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set(rows[0...2].map(\.path)))
+        XCTAssertEqual(tree.selectedPath, rows[2].path)
+        tree.select(rows[1], toggling: true)
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path, rows[2].path])
+        XCTAssertEqual(tree.selectedPath, rows[1].path)
+        XCTAssertEqual(tree.contextSelection(for: rows[2]), [rows[0].path, rows[2].path])
+        XCTAssertEqual(tree.contextSelection(for: rows[3]), [rows[3].path])
+
+        tree.select(rows[1])
+        _ = tree.moveSelection(by: 1, extending: true)
+        _ = tree.moveSelection(by: 1, extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set(rows[1...3].map(\.path)))
+        _ = tree.moveSelection(by: -1, extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set(rows[1...2].map(\.path)))
+        tree.selectAllVisible()
+        XCTAssertEqual(tree.selectedPaths, Set(rows.map(\.path)))
+        tree.clearSelection()
+        XCTAssertNil(tree.selectedPath)
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        _ = tree.moveSelection(by: 1)
+        XCTAssertTrue(tree.selectedPaths.isEmpty, "Focus navigation never creates Selection")
+        XCTAssertEqual(tree.selectedPath, rows[0].path)
+        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path])
+        tree.select(rows[2])
+        tree.clearExplicitSelection()
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        XCTAssertEqual(tree.selectedPath, rows[2].path,
+                       "Escape clears Selection without discarding the keyboard Focus")
+        XCTAssertEqual(tree.selectedOperationPaths, [rows[2].path])
+        tree.focus(rows[1])
+        XCTAssertTrue(tree.selectedPaths.isEmpty,
+                      "Focusing a row must not silently create a Selection")
+        XCTAssertEqual(tree.selectedPath, rows[1].path)
+    }
+
+    func testMouseRangeSelectionPreservesOtherIslandsAndCopiesOnlyItsTargets() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a", "b", "c", "d", "e", "文件🙂"] {
+            try Data(name.utf8).write(to: root.appendingPathComponent(name))
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let rows = tree.items
+        XCTAssertEqual(rows.count, 6)
+
+        tree.select(rows[0])
+        tree.select(rows[2], toggling: true)
+        tree.select(rows[4], extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set([0, 2, 3, 4].map { rows[$0].path }))
+        tree.select(rows[3], extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set([0, 2, 3].map { rows[$0].path }))
+        tree.select(rows[1], extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set([0, 1, 2].map { rows[$0].path }))
+
+        for mask in 0..<(1 << rows.count) {
+            let selected = Set(rows.indices.filter { mask & (1 << $0) != 0 })
+            for anchor in rows.indices {
+                for target in rows.indices {
+                    tree.clearSelection()
+                    for index in selected.sorted() { tree.select(rows[index], toggling: true) }
+                    tree.focus(rows[anchor])
+                    let connected = selected.union([anchor])
+                    var lower = anchor
+                    var upper = anchor
+                    while lower > 0 && connected.contains(lower - 1) { lower -= 1 }
+                    while upper + 1 < rows.count && connected.contains(upper + 1) { upper += 1 }
+                    let expected = selected.subtracting(lower...upper)
+                        .union(min(anchor, target)...max(anchor, target))
+                    tree.select(rows[target], extending: true)
+                    XCTAssertEqual(tree.selectedPaths, Set(expected.map { rows[$0].path }),
+                                   "mask=\(mask), anchor=\(anchor), target=\(target)")
+                    XCTAssertEqual(tree.selectedPath, rows[target].path)
+                    XCTAssertEqual(tree.selectedOperationPaths, expected.sorted().map { rows[$0].path })
+                }
+            }
+        }
+
+        tree.select(rows[0])
+        tree.select(rows[2], toggling: true)
+        tree.select(rows[4], extending: true)
+        let targets = tree.selectedOperationPaths
+        let destination = root.appendingPathComponent("output")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let result = await tree.performFileOperation(.copy, paths: targets, into: destination.path)
+        XCTAssertTrue(result.failures.isEmpty)
+        XCTAssertEqual(Set(result.succeeded.map(\.source)), Set(targets))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted(),
+                       targets.map { ($0 as NSString).lastPathComponent }.sorted())
+        for path in targets {
+            XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent((path as NSString).lastPathComponent)),
+                           try Data(contentsOf: URL(fileURLWithPath: path)))
+        }
+    }
+
+    func testKeyboardRangeSelectionUsesFocusMembershipAndDoesNotMutateAtEdges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a", "b", "c", "d", "e", "文件🙂"] {
+            try Data(name.utf8).write(to: root.appendingPathComponent(name))
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let rows = tree.items
+        XCTAssertEqual(rows.count, 6)
+        for mask in 0..<(1 << rows.count) {
+            let selected = Set(rows.indices.filter { mask & (1 << $0) != 0 })
+            for cursor in rows.indices {
+                for direction in [-1, 1] {
+                    tree.clearSelection()
+                    for index in selected.sorted() { tree.select(rows[index], toggling: true) }
+                    tree.focus(rows[cursor])
+                    let next = max(0, min(rows.count - 1, cursor + direction))
+                    var expected = selected
+                    if next != cursor {
+                        if selected.contains(next) { expected.remove(cursor) }
+                        else { expected.insert(next) }
+                    }
+                    XCTAssertEqual(tree.moveSelection(by: direction, extending: true)?.path, rows[next].path)
+                    XCTAssertEqual(tree.selectedPaths, Set(expected.map { rows[$0].path }),
+                                   "mask=\(mask), cursor=\(cursor), direction=\(direction)")
+                }
+            }
+        }
+        tree.clearSelection()
+        XCTAssertEqual(tree.moveSelection(by: 1, extending: true)?.path, rows[0].path)
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
+        tree.clearSelection()
+        XCTAssertEqual(tree.moveSelection(by: -1, extending: true)?.path, rows.last?.path)
+        XCTAssertEqual(tree.selectedPaths, [try XCTUnwrap(rows.last).path])
+
+        tree.focus(rows[2])
+        tree.selectAllVisible()
+        _ = tree.moveSelection(by: 1, extending: true)
+        tree.select(rows[5], extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set([0, 1, 3, 4, 5].map { rows[$0].path }),
+                       "Select All clears Anchor; subsequent mouse Shift starts at the current Focus")
+        tree.clearExplicitSelection()
+        tree.select(rows[3], extending: true)
+        XCTAssertEqual(tree.selectedPaths, Set(rows[3...5].map(\.path)))
+    }
+
+    func testContextSelectionPreservesExplicitSelectionWhileTargetingClickedRow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["alpha", "beta", "gamma"] {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let rows = tree.items
+        XCTAssertEqual(rows.count, 3)
+
+        tree.select(rows[0])
+        tree.select(rows[2], toggling: true)
+        tree.focus(rows[1])
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path, rows[2].path])
+        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path, rows[2].path],
+                       "VS Code Explorer getContext(true) uses multi-Selection even if Focus is outside")
+        tree.selectForContextMenu(rows[0])
+        XCTAssertEqual(tree.contextSelection(for: rows[0]), [rows[0].path, rows[2].path],
+                       "A right-click inside multi-selection uses the selection")
+        XCTAssertEqual(tree.selectedPath, rows[1].path,
+                       "Right click cannot replace the current keyboard cursor")
+        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path, rows[2].path],
+                       "Context-clicking one of the selected rows keeps the selected set")
+
+        tree.selectForContextMenu(rows[1])
+        XCTAssertEqual(tree.contextSelection(for: rows[1]), [rows[1].path],
+                       "Right-click outside the selection uses the clicked row")
+        XCTAssertEqual(tree.contextMenuTargetPath, rows[1].path)
+        XCTAssertEqual(tree.selectedPath, rows[1].path)
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path, rows[2].path],
+                       "A context click only changes the temporary menu target")
+        XCTAssertEqual(tree.contextSelection(for: rows[1]), [rows[1].path],
+                       "An unselected context target is still acted on alone")
+        tree.dismissContextMenu(target: rows[1].path)
+        XCTAssertNil(tree.contextMenuTargetPath,
+                     "Canceling the menu must restore ordinary File commands")
+        XCTAssertEqual(tree.selectedOperationPaths, [rows[0].path, rows[2].path],
+                       "Esc must leave the original explicit selection and Edit target intact")
+    }
+
+    func testContextMenuRingHasOneOwnerAndDismissalDoesNotClearNewerTarget() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["alpha", "beta", "gamma"] {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let rows = tree.items
+        tree.select(rows[0])
+        XCTAssertNil(tree.contextMenuTargetPath)
+
+        tree.selectForContextMenu(rows[1])
+        XCTAssertEqual(tree.contextMenuTargetPath, rows[1].path)
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
+        tree.selectForContextMenu(rows[2])
+        XCTAssertEqual(tree.selectedPaths, [rows[0].path])
+        XCTAssertEqual(tree.contextMenuTargetPath, rows[2].path,
+                       "The next context click must replace the previous outline")
+        tree.dismissContextMenu(target: rows[1].path)
+        XCTAssertEqual(tree.contextMenuTargetPath, rows[2].path,
+                       "A delayed menu-close callback must not clear the newer target")
+        tree.dismissContextMenu(target: rows[2].path)
+        XCTAssertNil(tree.contextMenuTargetPath,
+                     "The context outline must end with its menu")
+        tree.selectForContextMenu(rows[1])
+        tree.select(rows[0])
+        XCTAssertNil(tree.contextMenuTargetPath,
+                     "A left click must leave no old context outline")
+        tree.selectForContextMenu(rows[1])
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared,
+                        scope: "different-machine-with-same-root-path")
+        XCTAssertNil(tree.contextMenuTargetPath,
+                     "Changing the underlying machine must not retain a context outline")
+    }
+
+    func testEscapeClearsSelectionAndInvalidatesPendingFileDrag() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("source.txt")
+        try Data("keep".utf8).write(to: file)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let row = try XCTUnwrap(tree.items.first { $0.path == file.path })
+        tree.select(row)
+        let oldDrag = try XCTUnwrap(tree.beginDrag(for: row))
+        XCTAssertTrue(tree.hasActiveDrag)
+        tree.clearExplicitSelection()
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        XCTAssertEqual(tree.selectedPath, file.path, "Escape must retain keyboard focus")
+        XCTAssertFalse(tree.hasActiveDrag, "Escape must invalidate the earlier drag payload")
+        XCTAssertFalse(tree.consumeDrag(nonce: oldDrag.nonce, paths: oldDrag.paths),
+                       "Late drop cannot act on files whose Selection was cancelled")
+        XCTAssertEqual(try Data(contentsOf: file), Data("keep".utf8))
+    }
+
+    func testCommandDeselectionStaysEmptyAfterDirectoryRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("selected.txt")
+        try Data("unchanged".utf8).write(to: file)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let row = try XCTUnwrap(tree.items.first { $0.path == file.path })
+        tree.select(row)
+        tree.select(row, toggling: true)
+        XCTAssertEqual(tree.selectedPath, file.path, "Keyboard cursor must remain independent")
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        XCTAssertEqual(tree.selectedPath, file.path)
+        XCTAssertTrue(tree.selectedPaths.isEmpty,
+                      "Refresh must not reselect an explicitly deselected row")
+        XCTAssertEqual(tree.selectedOperationPaths, [file.path],
+                       "With no Selection the VS Code command context uses Focus")
+    }
+
+    func testFileTreeMultiSelectionTracksCollapseRenameAndWorkspaceSwitch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let child = folder.appendingPathComponent("child.swift")
+        try Data().write(to: child)
+        let sibling = root.appendingPathComponent("z.swift")
+        try Data().write(to: sibling)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let dir = try XCTUnwrap(tree.items.first { $0.path == folder.path })
+        await tree.toggle(dir)
+        let childRow = try XCTUnwrap(tree.items.first { $0.path == child.path })
+        let siblingRow = try XCTUnwrap(tree.items.first { $0.path == sibling.path })
+        tree.select(childRow)
+        tree.select(siblingRow, toggling: true)
+        XCTAssertEqual(tree.selectedPaths.count, 2)
+        XCTAssertEqual(tree.selectedOperationPaths, [child.path, sibling.path])
+        await tree.beginNewFile(in: root.path)
+        XCTAssertNotNil(tree.visibleDraftPath)
+        XCTAssertEqual(tree.selectedOperationPaths, [child.path, sibling.path])
+        XCTAssertEqual(tree.moveSelection(by: -1)?.path, child.path)
+        XCTAssertEqual(tree.moveSelection(by: 1)?.path, sibling.path)
+        await tree.cancelDraft()
+        XCTAssertNil(tree.visibleDraftPath)
+        XCTAssertEqual(tree.selectedOperationPaths, [child.path, sibling.path])
+
+        let newFolder = root.appendingPathComponent("renamed")
+        let moved = await tree.rename(dir, to: newFolder.lastPathComponent)
+        XCTAssertEqual(moved, newFolder.path)
+        XCTAssertTrue(tree.selectedPaths.contains(newFolder.appendingPathComponent("child.swift").path))
+        XCTAssertTrue(tree.selectedPaths.contains(sibling.path))
+        XCTAssertEqual(tree.selectedOperationPaths, [newFolder.appendingPathComponent("child.swift").path, sibling.path])
+        let renamedDir = try XCTUnwrap(tree.items.first { $0.path == newFolder.path })
+        await tree.toggle(renamedDir)
+        XCTAssertFalse(tree.selectedPaths.contains(newFolder.appendingPathComponent("child.swift").path))
+        XCTAssertTrue(tree.selectedPaths.contains(sibling.path))
+        XCTAssertEqual(tree.selectedOperationPaths, [sibling.path])
+        XCTAssertNil(tree.visibleItem(at: newFolder.appendingPathComponent("child.swift").path))
+
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared, scope: "ssh:another-machine")
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        XCTAssertNil(tree.selectedPath)
+        XCTAssertTrue(tree.selectedOperationPaths.isEmpty)
+    }
+
+    func testSelectionAnchorFollowsRenameMoveDeletionAndVisibilityWithoutRevivingOldPaths() async throws {
+        let root = fixture.appendingPathComponent("projection")
+        let destination = root.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("config.toml"))
+        let tree = FileTreeModel(settings: settings)
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            try Data(name.utf8).write(to: root.appendingPathComponent(name))
+        }
+        await tree.sync(root: root.path, backend: backend)
+        func row(_ name: String) throws -> FileTreeModel.Item {
+            try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent(name).path })
+        }
+        func paths(_ names: [String]) -> Set<String> {
+            Set(names.map { root.appendingPathComponent($0).path })
+        }
+        tree.select(try row("a"))
+        tree.select(try row("c"), toggling: true)
+        let renamed = await tree.rename(try row("c"), to: "cc")
+        XCTAssertEqual(renamed, root.appendingPathComponent("cc").path)
+        tree.select(try row("e"), extending: true)
+        XCTAssertEqual(tree.selectedPaths, paths(["a", "cc", "d", "e"]))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("cc")), Data("c".utf8))
+
+        await tree.toggle(try row("folder"))
+        let moved = await tree.performFileOperation(.move, paths: [try row("cc").path], into: destination.path)
+        XCTAssertTrue(moved.failures.isEmpty)
+        XCTAssertEqual(tree.selectedPaths, paths(["a", "folder/cc", "d", "e"]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("cc").path))
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("cc")), Data("c".utf8))
+        tree.select(try row("a"), extending: true)
+        XCTAssertEqual(tree.selectedPaths, paths(["folder/cc", "a", "d", "e"]))
+
+        try FileManager.default.removeItem(at: destination.appendingPathComponent("cc"))
+        await tree.sync(root: root.path, backend: backend)
+        tree.select(try row("f"), extending: true)
+        XCTAssertEqual(tree.selectedPaths, paths(["a", "b", "d", "e", "f"]))
+        XCTAssertEqual(tree.selectedPath, root.appendingPathComponent("f").path)
+        try settings.applyFilesExclude(["b", "e"])
+        await tree.refreshVisibility()
+        XCTAssertEqual(tree.selectedPaths, paths(["a", "d", "f"]))
+        try settings.applyFilesExclude([])
+        await tree.refreshVisibility()
+        XCTAssertEqual(tree.selectedPaths, paths(["a", "d", "f"]), "Unhiding cannot revive Selection")
+        try FileManager.default.removeItem(at: root.appendingPathComponent("a"))
+        try Data("replacement".utf8).write(to: root.appendingPathComponent("a"))
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.selectedPaths, paths(["a", "d", "f"]), "Identity is the scoped path, not an inode")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("a")), Data("replacement".utf8))
+    }
+
+    func testRenameKeepsFilesCursorOnRenamedFileAndDirectoryDescendant() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("old-file.swift")
+        try "unchanged\n".write(to: file, atomically: true, encoding: .utf8)
+        let folder = root.appendingPathComponent("old-folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let child = folder.appendingPathComponent("child.swift")
+        try "child\n".write(to: child, atomically: true, encoding: .utf8)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+
+        let originalFile = try XCTUnwrap(tree.items.first { $0.path == file.path })
+        tree.select(originalFile)
+        let renamedFile = root.appendingPathComponent("new-file.swift")
+        let movedFilePath = await tree.rename(originalFile, to: renamedFile.lastPathComponent)
+        XCTAssertEqual(movedFilePath, renamedFile.path)
+        XCTAssertEqual(tree.selectedPath, renamedFile.path)
+        XCTAssertEqual(try String(contentsOf: renamedFile, encoding: .utf8), "unchanged\n")
+
+        let originalFolder = try XCTUnwrap(tree.items.first { $0.path == folder.path })
+        await tree.toggle(originalFolder)
+        let descendant = try XCTUnwrap(tree.items.first { $0.path == child.path })
+        tree.select(descendant)
+        let renamedFolder = root.appendingPathComponent("new-folder")
+        let movedFolderPath = await tree.rename(originalFolder, to: renamedFolder.lastPathComponent)
+        XCTAssertEqual(movedFolderPath, renamedFolder.path)
+        XCTAssertEqual(tree.selectedPath, renamedFolder.appendingPathComponent("child.swift").path)
+        XCTAssertNotNil(tree.selectedItem)
+        XCTAssertEqual(try String(contentsOf: renamedFolder.appendingPathComponent("child.swift"),
+                                  encoding: .utf8), "child\n")
+    }
+}
+
+@MainActor
+final class FileTreeTransferTests: FileTreeFixture {
+    func testLocalWorkspaceCopyPreservesFilesDirectoriesAndLinksWithoutOverwriting() async throws {
+        let source = fixture.appendingPathComponent("source '中文")
+        let destination = fixture.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let file = source.appendingPathComponent("hello.txt")
+        let bytes = Data([0, 255, 10, 0, 128])
+        try bytes.write(to: file)
+        let linked = source.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: "missing")
+        let folder = source.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try bytes.write(to: folder.appendingPathComponent("child.txt"))
+
+        let backend = LocalWorkspaceBackend.shared
+        try await backend.copy(from: file.path, to: destination.appendingPathComponent("file-copy.txt").path)
+        try await backend.copy(from: linked.path, to: destination.appendingPathComponent("link-copy").path)
+        try await backend.copy(from: folder.path, to: destination.appendingPathComponent("folder-copy").path)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("file-copy.txt")), bytes)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("folder-copy/child.txt")), bytes)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(
+            atPath: destination.appendingPathComponent("link-copy").path
+        ), "missing")
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let occupied = destination.appendingPathComponent("file-copy.txt")
+        do {
+            try await backend.copy(from: folder.path, to: occupied.path)
+            XCTFail("Copy must not overwrite a competing file")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: occupied), bytes)
+        do {
+            try await backend.copy(from: folder.path, to: folder.appendingPathComponent("subfolder").path)
+            XCTFail("Cannot publish a recursive self-copy")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("subfolder").path))
+        let alternate = source.appendingPathComponent("alternate.bin")
+        try Data("other".utf8).write(to: alternate)
+        let racing = destination.appendingPathComponent("winner.bin")
+        let won = await withTaskGroup(of: Bool.self) { group in
+            for path in [file.path, alternate.path] {
+                group.addTask {
+                    do { try await backend.copy(from: path, to: racing.path); return true }
+                    catch { return false }
+                }
+            }
+            var results: [Bool] = []
+            for await value in group { results.append(value) }
+            return results
+        }
+        XCTAssertEqual(won.filter { $0 }.count, 1)
+        XCTAssertTrue([bytes, Data("other".utf8)].contains(try Data(contentsOf: racing)))
+    }
+
+    func testUnifiedLocalCopyAndFinderUseOneNumberingPolicy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("报告.txt")
+        let directory = root.appendingPathComponent("directory")
+        try Data([0, 255, 17]).write(to: file)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let backend = LocalWorkspaceBackend.shared
+
+        let first = await backend.transferLocalFiles([file], into: root.path)
+        let second = await backend.transferLocalFiles([file], into: root.path)
+        XCTAssertEqual(first.copied, [root.appendingPathComponent("报告 copy.txt").path])
+        XCTAssertEqual(second.copied, [root.appendingPathComponent("报告 copy 2.txt").path])
+        XCTAssertTrue(first.failures.isEmpty)
+        XCTAssertTrue(second.failures.isEmpty)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let internalCopy = await tree.performFileOperation(.copy, paths: [file.path], into: root.path)
+        XCTAssertEqual(internalCopy.succeeded.first?.destination,
+                       root.appendingPathComponent("报告 copy 3.txt").path)
+        for name in ["报告.txt", "报告 copy.txt", "报告 copy 2.txt", "报告 copy 3.txt"] {
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(name)), Data([0, 255, 17]))
+        }
+        let folderCopy = await backend.transferLocalFiles([directory], into: root.path)
+        XCTAssertEqual(folderCopy.copied, [root.appendingPathComponent("directory copy").path])
+        let forbidden = await backend.transferLocalFiles([directory], into: directory.path)
+        XCTAssertTrue(forbidden.copied.isEmpty)
+        XCTAssertEqual(forbidden.failures.count, 1)
+    }
+
+    func testLocalCopyPreservesPermissionsTimesAndExtendedAttributes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let into = root.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("binary.dat")
+        let content = Data((0..<1_048_576).map { UInt8(truncatingIfNeeded: $0) })
+        try content.write(to: original)
+        try FileManager.default.setAttributes([
+            .posixPermissions: 0o640,
+            .modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+        ], ofItemAtPath: original.path)
+        let attribute = Data("custom-marker".utf8)
+        let written = attribute.withUnsafeBytes { bytes in
+            original.path.withCString { path in
+                "com.chiimagnus.bailey.test".withCString { key in
+                    setxattr(path, key, bytes.baseAddress, attribute.count, 0, 0)
+                }
+            }
+        }
+        XCTAssertEqual(written, 0)
+        let result = await LocalWorkspaceBackend.shared.transferLocalFiles([original], into: into.path)
+        XCTAssertEqual(result.copied.count, 1, result.failures.joined(separator: "\n"))
+        let copied = into.appendingPathComponent("binary.dat")
+        XCTAssertEqual(try Data(contentsOf: copied), content)
+        let sourceInfo = try XCTUnwrap(LocalFileIdentity.read(original.path))
+        let copyInfo = try XCTUnwrap(LocalFileIdentity.read(copied.path))
+        XCTAssertEqual(sourceInfo.mode & 0o7777, copyInfo.mode & 0o7777)
+        XCTAssertEqual(sourceInfo.modifiedSeconds, copyInfo.modifiedSeconds)
+        XCTAssertEqual(sourceInfo.modifiedNanoseconds, copyInfo.modifiedNanoseconds)
+        var copiedAttribute = [UInt8](repeating: 0, count: attribute.count)
+        let read = copiedAttribute.withUnsafeMutableBufferPointer { bytes in
+            copied.path.withCString { path in
+                "com.chiimagnus.bailey.test".withCString { key in
+                    getxattr(path, key, bytes.baseAddress, bytes.count, 0, 0)
+                }
+            }
+        }
+        XCTAssertEqual(read, attribute.count)
+        XCTAssertEqual(Data(copiedAttribute), attribute)
+    }
+
+    func testLocalCopyHandlesLongUnicodeNamesAndMoreThanOneHundredNumberedConflicts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("entry.txt")
+        try Data("exact".utf8).write(to: source)
+        for number in 1...105 {
+            let suffix = number == 1 ? " copy" : " copy \(number)"
+            try Data("existing \(number)".utf8).write(
+                to: root.appendingPathComponent("entry\(suffix).txt")
+            )
+        }
+        let backend = LocalWorkspaceBackend.shared
+        let result = await backend.transferLocalFiles([source], into: root.path)
+        XCTAssertEqual(result.copied, [root.appendingPathComponent("entry copy 106.txt").path],
+                       "Numbering must not silently stop after an arbitrary limit")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("entry copy 106.txt")),
+                       Data("exact".utf8))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("entry copy 105.txt")),
+                       Data("existing 105".utf8))
+
+        let longName = String(repeating: "名", count: 83) + ".txt"
+        let long = root.appendingPathComponent(longName)
+        try Data("unicode bytes".utf8).write(to: long)
+        let duplicate = await backend.transferLocalFiles([long], into: root.path)
+        XCTAssertEqual(duplicate.copied.count, 1, duplicate.failures.joined(separator: "\n"))
+        let created = try XCTUnwrap(duplicate.copied.first)
+        XCTAssertTrue(created.hasSuffix(" copy.txt"))
+        XCTAssertLessThanOrEqual((created as NSString).lastPathComponent.utf8.count, 255)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: created)), Data("unicode bytes".utf8))
+        XCTAssertEqual(try Data(contentsOf: long), Data("unicode bytes".utf8))
+    }
+
+    func testLocalPasteBindsEachSourceIdentityAfterAsyncPreparation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sourceFolder = root.appendingPathComponent("source")
+        let destination = root.appendingPathComponent("destination")
+        for folder in [sourceFolder, destination] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = sourceFolder.appendingPathComponent("payload.txt")
+        try Data("the selected file".utf8).write(to: original)
+        let originalIdentity = try XCTUnwrap(LocalFileIdentity.read(original.path))
+        let replacement = sourceFolder.appendingPathComponent("replacement.txt")
+        try Data("a different file".utf8).write(to: replacement)
+        try FileManager.default.removeItem(at: original)
+        try FileManager.default.moveItem(at: replacement, to: original)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let rejectedTransfer = await tree.importFromFinder(
+            [original], into: destination.path, move: true,
+            expectedIdentities: [original.path: originalIdentity], isCurrentTarget: { true }
+        )
+        let refused = try XCTUnwrap(rejectedTransfer)
+        XCTAssertTrue(refused.moved.isEmpty)
+        XCTAssertEqual(refused.failures.count, 1)
+        XCTAssertEqual(try Data(contentsOf: original), Data("a different file".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent(original.lastPathComponent).path
+        ))
+
+        let appearedLate = sourceFolder.appendingPathComponent("late.txt")
+        try Data("late arrival".utf8).write(to: appearedLate)
+        let lateTransfer = await tree.importFromFinder(
+            [appearedLate], into: destination.path, move: true,
+            expectedIdentities: [:], isCurrentTarget: { true }
+        )
+        let absentAtStart = try XCTUnwrap(lateTransfer)
+        XCTAssertTrue(absentAtStart.moved.isEmpty)
+        XCTAssertEqual(absentAtStart.failures.count, 1)
+        XCTAssertEqual(try Data(contentsOf: appearedLate), Data("late arrival".utf8))
+    }
+
+    func testLocalTransferBackendRechecksAuthorizedDestinationRoot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let authorized = root.appendingPathComponent("authorized")
+        let outside = root.appendingPathComponent("outside")
+        let redirected = authorized.appendingPathComponent("redirection")
+        for folder in [authorized, outside] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = outside.appendingPathComponent("file.txt")
+        try Data("must never escape".utf8).write(to: source)
+        try FileManager.default.createSymbolicLink(at: redirected, withDestinationURL: outside)
+        let backend = LocalWorkspaceBackend.shared
+        let result = await backend.transferLocalFiles(
+            [source], into: redirected.path, authorizedRoot: authorized.path
+        )
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertTrue(result.copied.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: outside.appendingPathComponent("file copy.txt").path
+        ))
+        XCTAssertEqual(try Data(contentsOf: source), Data("must never escape".utf8))
+        try FileManager.default.removeItem(at: redirected)
+        try FileManager.default.createDirectory(at: redirected, withIntermediateDirectories: false)
+        let valid = await backend.transferLocalFiles(
+            [source], into: redirected.path, authorizedRoot: authorized.path
+        )
+        XCTAssertEqual(valid.copied.count, 1, valid.failures.joined(separator: "\n"))
+        XCTAssertEqual(try Data(contentsOf: redirected.appendingPathComponent("file.txt")),
+                       Data("must never escape".utf8))
+    }
+
+    func testLocalMoveIsExclusiveAndKeepsEntityIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let from = root.appendingPathComponent("from")
+        let into = root.appendingPathComponent("into")
+        for folder in [from, into] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = from.appendingPathComponent("payload.bin")
+        try Data([3, 2, 0, 255]).write(to: source)
+        let originalIdentity = try XCTUnwrap(LocalFileIdentity.read(source.path))
+        let backend = LocalWorkspaceBackend.shared
+        let unchanged = try await backend.transferLocalFile(from: source.path, into: from.path, move: true)
+        if case .unchanged = unchanged {} else { XCTFail("Moving to the same parent must be a no-op") }
+        XCTAssertEqual(LocalFileIdentity.read(source.path), originalIdentity)
+
+        let outcome = try await backend.transferLocalFile(from: source.path, into: into.path, move: true)
+        if case .moved(let path) = outcome {
+            XCTAssertEqual(path, into.appendingPathComponent("payload.bin").path)
+        } else { XCTFail("Expected an atomic same-volume move") }
+        let destination = into.appendingPathComponent("payload.bin")
+        XCTAssertTrue(LocalFileIdentity.read(destination.path)?.refersToSameEntry(as: originalIdentity) == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(try Data(contentsOf: destination), Data([3, 2, 0, 255]))
+        try Data("collision".utf8).write(to: source)
+        do {
+            _ = try await backend.transferLocalFile(from: source.path, into: into.path, move: true)
+            XCTFail("Existing destination must never be overwritten")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: source), Data("collision".utf8))
+        XCTAssertEqual(try Data(contentsOf: destination), Data([3, 2, 0, 255]))
+    }
+
+    func testLocalMoveRejectsStaleSourceAndNeverDeletesSubstitutedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let into = root.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("original.txt")
+        try Data("first".utf8).write(to: source)
+        let snapshot = try XCTUnwrap(LocalFileIdentity.read(source.path))
+        let replaced = root.appendingPathComponent("substitution")
+        try Data("new file".utf8).write(to: replaced)
+        try FileManager.default.removeItem(at: source)
+        try FileManager.default.moveItem(at: replaced, to: source)
+
+        do {
+            _ = try await LocalWorkspaceBackend.shared.transferLocalFile(
+                from: source.path, into: into.path, move: true, expectedIdentity: snapshot
+            )
+            XCTFail("A substituted source must be rejected before the move")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: source), Data("new file".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: into.appendingPathComponent("original.txt").path))
+    }
+
+    func testLocalTransfersCoalesceParentChildAndPreserveInputOrder() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("source")
+        let nested = source.appendingPathComponent("nested")
+        let into = root.appendingPathComponent("target")
+        for folder in [nested, into] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let child = nested.appendingPathComponent("child.txt")
+        let standalone = source.appendingPathComponent("z.txt")
+        try Data("child".utf8).write(to: child)
+        try Data("standalone".utf8).write(to: standalone)
+
+        let report = await LocalWorkspaceBackend.shared.transferLocalFiles(
+            [standalone, child, nested, standalone], into: into.path
+        )
+        XCTAssertEqual(report.copied.map { ($0 as NSString).lastPathComponent }, ["z.txt", "nested"])
+        XCTAssertTrue(report.failures.isEmpty, report.failures.joined(separator: "\n"))
+        XCTAssertEqual(try Data(contentsOf: into.appendingPathComponent("nested/child.txt")),
+                       Data("child".utf8))
+        XCTAssertEqual(try Data(contentsOf: into.appendingPathComponent("z.txt")), Data("standalone".utf8))
+        let invalid = await LocalWorkspaceBackend.shared.transferLocalFiles(
+            [URL(string: "https://example.com/no-file")!], into: into.path
+        )
+        XCTAssertTrue(invalid.copied.isEmpty)
+        XCTAssertEqual(invalid.failures.count, 1)
+    }
+
+    func testCopyPastedIntoSameFolderCreatesNumberedCopiesWithoutOverwriting() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("hello.txt")
+        try Data("original".utf8).write(to: source)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let first = await tree.performFileOperation(.copy, paths: [source.path], into: root.path)
+        XCTAssertTrue(first.failures.isEmpty)
+        XCTAssertEqual(first.succeeded.first?.destination, root.appendingPathComponent("hello copy.txt").path)
+        let second = await tree.performFileOperation(.copy, paths: [source.path], into: root.path)
+        XCTAssertTrue(second.failures.isEmpty)
+        XCTAssertEqual(second.succeeded.first?.destination, root.appendingPathComponent("hello copy 2.txt").path)
+        for name in ["hello.txt", "hello copy.txt", "hello copy 2.txt"] {
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8),
+                           "original")
+        }
+
+        let folder = root.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("nested".utf8).write(to: folder.appendingPathComponent("child.txt"))
+        let folderCopy = await tree.performFileOperation(.copy, paths: [folder.path], into: root.path)
+        XCTAssertEqual(folderCopy.succeeded.first?.destination,
+                       root.appendingPathComponent("folder copy").path)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("folder copy/child.txt")),
+                       Data("nested".utf8))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("child.txt")),
+                       Data("nested".utf8))
+        let again = await tree.performFileOperation(.copy, paths: [folder.path], into: folder.path)
+        XCTAssertTrue(again.succeeded.isEmpty)
+        XCTAssertEqual(again.failures.count, 1,
+                       "A real directory cannot be pasted into itself or a descendant")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("folder copy 2").path))
+    }
+
+    func testRenameAndCreateCannotEscapeProjectThroughDirectorySymlink() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("project")
+        let outside = base.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let source = outside.appendingPathComponent("external.txt")
+        try Data("untouched".utf8).write(to: source)
+        let alias = root.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let directory = try XCTUnwrap(tree.items.first { $0.path == alias.path })
+        await tree.toggle(directory)
+        let externalRow = try XCTUnwrap(tree.items.first {
+            $0.path == alias.appendingPathComponent("external.txt").path
+        })
+        let renamed = await tree.rename(externalRow, to: "renamed.txt")
+        XCTAssertNil(renamed)
+        XCTAssertEqual(try Data(contentsOf: source), Data("untouched".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: outside.appendingPathComponent("renamed.txt").path
+        ))
+        await tree.beginNewFile(in: alias.path)
+        let created = await tree.commitDraft(name: "unauthorized.txt")
+        XCTAssertNil(created)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: outside.appendingPathComponent("unauthorized.txt").path
+        ))
+        await tree.beginNewFolder(in: alias.path)
+        _ = await tree.commitDraft(name: "unauthorized-folder")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: outside.appendingPathComponent("unauthorized-folder").path
+        ))
+    }
+
+    func testFileTreeCopyUsesResolvedParentWhenDirectorySymlinkChangesDuringIO() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("project")
+        let inside = root.appendingPathComponent("inside")
+        let outside = base.appendingPathComponent("outside")
+        let target = root.appendingPathComponent("target")
+        for folder in [inside, outside, target] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: base) }
+        let alias = root.appendingPathComponent("alias")
+        let source = alias.appendingPathComponent("a.txt")
+        try Data("inside".utf8).write(to: inside.appendingPathComponent("a.txt"))
+        try Data("outside".utf8).write(to: outside.appendingPathComponent("a.txt"))
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: inside)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        await backend.onNextCopy {
+            try FileManager.default.removeItem(at: alias)
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
+        }
+        let result = await tree.performFileOperation(
+            .copy, paths: [source.path], into: target.path
+        )
+        XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: "\n"))
+        XCTAssertEqual(result.succeeded.count, 1)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("a.txt")), Data("inside".utf8))
+        XCTAssertEqual(try Data(contentsOf: outside.appendingPathComponent("a.txt")), Data("outside".utf8))
+    }
+
+    func testFileTreeBatchCannotWriteThroughOutsideRootSymlinkOrDeleteRoot() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("root")
+        let outside = base.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let source = root.appendingPathComponent("source.txt")
+        try Data("safe".utf8).write(to: source)
+        let symlink = root.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(atPath: symlink.path, withDestinationPath: outside.path)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+
+        let blocked = await tree.performFileOperation(.copy, paths: [source.path], into: symlink.path)
+        XCTAssertTrue(blocked.succeeded.isEmpty)
+        XCTAssertEqual(blocked.failures.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("source.txt").path))
+
+        let outsideFile = outside.appendingPathComponent("untouched.txt")
+        try Data("outside content".utf8).write(to: outsideFile)
+        let deleteOutside = await tree.performFileOperation(
+            .delete, paths: [symlink.appendingPathComponent("untouched.txt").path], into: nil
+        )
+        XCTAssertTrue(deleteOutside.succeeded.isEmpty)
+        XCTAssertEqual(deleteOutside.failures.count, 1)
+        XCTAssertEqual(try String(contentsOf: outsideFile, encoding: .utf8), "outside content")
+        let moveOutside = await tree.performFileOperation(
+            .move, paths: [symlink.appendingPathComponent("untouched.txt").path], into: root.path
+        )
+        XCTAssertTrue(moveOutside.succeeded.isEmpty)
+        XCTAssertEqual(try String(contentsOf: outsideFile, encoding: .utf8), "outside content")
+
+        let rootDelete = await tree.performFileOperation(.delete, paths: [root.path], into: nil)
+        XCTAssertTrue(rootDelete.succeeded.isEmpty)
+        XCTAssertEqual(rootDelete.failures.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testFilenameWhitespaceIsPreservedForRenameAndDraftCreation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent(" original ")
+        try Data("kept".utf8).write(to: source)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
+        let item = try XCTUnwrap(tree.items.first { $0.path == source.path })
+        let renamed = await tree.rename(item, to: " renamed ")
+        XCTAssertEqual(renamed, root.appendingPathComponent(" renamed ").path)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(" renamed "), encoding: .utf8), "kept")
+        await tree.beginNewFile(in: root.path)
+        _ = await tree.commitDraft(name: " new file ")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(" new file ").path))
+        await tree.beginNewFolder(in: root.path)
+        _ = await tree.commitDraft(name: " dir ")
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent(" dir ").path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+    }
+
+    func testExclusiveCreationAndConcurrentRace() async throws {
+        let file = fixture.appendingPathComponent("exclusive.txt")
+        try await backend.createFile(path: file.path)
+        XCTAssertEqual(try Data(contentsOf: file), Data())
+        try Data("preserve".utf8).write(to: file)
+        do {
+            try await backend.createFile(path: file.path)
+            XCTFail("Existing file must not be overwritten")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: file), Data("preserve".utf8))
+
+        let race = fixture.appendingPathComponent("race.txt").path
+        let winners = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    do { try await LocalWorkspaceBackend.shared.createFile(path: race); return true }
+                    catch { return false }
+                }
+            }
+            var count = 0
+            for await won in group where won { count += 1 }
+            return count
+        }
+        XCTAssertEqual(winners, 1)
+    }
+}
+
+@MainActor
+final class FileTreeFinderImportTests: FileTreeFixture {
+    func testFinderImportDirectoryBoundaryIncludesRootButNotSiblingNames() {
+        let root = "/"
+        XCTAssertTrue(LocalPathScope.contains(root, in: root))
+        XCTAssertTrue(LocalPathScope.contains("/tmp", in: root))
+        XCTAssertTrue(LocalPathScope.contains("/private/tmp/child.txt", in: root))
+        XCTAssertTrue(LocalPathScope.contains("/tmp/child", in: "/tmp"))
+        XCTAssertTrue(LocalPathScope.contains("/tmp", in: "/tmp"))
+        XCTAssertFalse(LocalPathScope.contains("/tmp-other", in: "/tmp"))
+        XCTAssertFalse(LocalPathScope.contains("/tmp/child", in: "/tmp/children"))
+        XCTAssertFalse(LocalPathScope.contains("/tmp", in: "/tmp/child"))
+        XCTAssertFalse(LocalPathScope.contains("tmp/child", in: "/"))
+        XCTAssertFalse(LocalPathScope.contains("/", in: "/tmp"))
+        XCTAssertFalse(LocalPathScope.contains("/tmp", in: ""))
+    }
+
+    func testFinderImportIntoSubdirectoryWhenWorkspaceRootIsSlash() async throws {
+        let sourceDir = fixture.appendingPathComponent("source")
+        let targetDir = fixture.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        let source = sourceDir.appendingPathComponent("root-scope.txt")
+        let destination = targetDir.appendingPathComponent(source.lastPathComponent)
+        let data = Data("root-project-import".utf8)
+        try data.write(to: source)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: "/", backend: backend)
+        let result = await tree.importFromFinder(
+            [source], into: targetDir.path, isCurrentTarget: { true }
+        )
+        XCTAssertEqual(result?.copied, [destination.path])
+        XCTAssertEqual(result?.failures, [])
+        XCTAssertEqual(try Data(contentsOf: destination), data)
+        XCTAssertEqual(try Data(contentsOf: source), data)
+    }
+
+    func testFinderDropCopiesFilesAndDirectoriesIntoExactLocalTargetAndRefreshesTree() async throws {
+        let sources = fixture.appendingPathComponent("source")
+        let workspace = fixture.appendingPathComponent("workspace")
+        let nested = workspace.appendingPathComponent("nested")
+        let package = sources.appendingPathComponent("folder")
+        for folder in [sources, nested, package] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let sourceFile = sources.appendingPathComponent("文件 with spaces.txt")
+        let nestedSource = package.appendingPathComponent("inner.md")
+        try Data("source-content".utf8).write(to: sourceFile)
+        try Data("nested-content".utf8).write(to: nestedSource)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: workspace.path, backend: backend)
+        let folderRow = try XCTUnwrap(tree.items.first { $0.path == nested.path })
+        await tree.toggle(folderRow)
+        let dropped = await tree.importFromFinder(
+            [sourceFile, package], into: nested.path, isCurrentTarget: { true }
+        )
+        let report = try XCTUnwrap(dropped)
+        XCTAssertEqual(report.copied.count, 2)
+        XCTAssertTrue(report.failures.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: nested.appendingPathComponent(sourceFile.lastPathComponent)),
+                       Data("source-content".utf8))
+        XCTAssertEqual(try Data(contentsOf: nested.appendingPathComponent("folder/inner.md")),
+                       Data("nested-content".utf8))
+        XCTAssertEqual(try Data(contentsOf: sourceFile), Data("source-content".utf8))
+        XCTAssertEqual(try Data(contentsOf: nestedSource), Data("nested-content".utf8))
+        XCTAssertTrue(tree.items.contains { $0.path == nested.appendingPathComponent("folder").path },
+                      "Visible Files tree must refresh after the copy")
+    }
+
+    func testFinderDropNeverOverwritesAndReportsPartialConflictsAndSelfCopy() async throws {
+        let sources = fixture.appendingPathComponent("origin")
+        let target = fixture.appendingPathComponent("dest")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let duplicate = sources.appendingPathComponent("duplicate.txt")
+        let unique = sources.appendingPathComponent("unique.txt")
+        try Data("source-value".utf8).write(to: duplicate)
+        try Data("unique-value".utf8).write(to: unique)
+        try Data("keep-original".utf8).write(to: target.appendingPathComponent("duplicate.txt"))
+
+        let tree = FileTreeModel()
+        await tree.sync(root: target.path, backend: backend)
+        var shownErrors: [String] = []
+        tree.onError = { _, detail in shownErrors.append(detail) }
+        let dropped = await tree.importFromFinder(
+            [duplicate, unique], into: target.path, isCurrentTarget: { true }
+        )
+        let report = try XCTUnwrap(dropped)
+        XCTAssertEqual(report.copied.count, 1)
+        XCTAssertEqual(report.failures.count, 1)
+        XCTAssertEqual(shownErrors.count, 1)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("duplicate.txt")),
+                       Data("keep-original".utf8))
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("unique.txt")),
+                       Data("unique-value".utf8))
+        XCTAssertEqual(try Data(contentsOf: duplicate), Data("source-value".utf8))
+        XCTAssertEqual(try Data(contentsOf: unique), Data("unique-value".utf8))
+
+        let sub = target.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let recursive = await tree.importFromFinder(
+            [target], into: sub.path, isCurrentTarget: { true }
+        )
+        let selfReport = try XCTUnwrap(recursive)
+        XCTAssertTrue(selfReport.copied.isEmpty)
+        XCTAssertEqual(selfReport.failures.count, 1, "A folder cannot be copied into its descendant")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sub.appendingPathComponent("dest").path))
+    }
+
+    func testFinderCopyFailureDoesNotPublishPartiallyCopiedDirectory() async throws {
+        let source = fixture.appendingPathComponent("incomplete-folder")
+        let target = fixture.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let readable = source.appendingPathComponent("a-allowed.txt")
+        let blocked = source.appendingPathComponent("z-unreadable.txt")
+        try Data("allowed".utf8).write(to: readable)
+        try Data("blocked".utf8).write(to: blocked)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: blocked.path) }
+        if (try? Data(contentsOf: blocked)) != nil {
+            throw XCTSkip("Test host bypasses POSIX source-read protection")
+        }
+
+        let result = await backend.transferLocalFiles([source], into: target.path)
+        XCTAssertTrue(result.copied.isEmpty)
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent(source.lastPathComponent).path),
+                       "A failed recursive import must not leave a partial visible folder")
+        XCTAssertEqual(try Data(contentsOf: readable), Data("allowed".utf8))
+    }
+
+    func testConcurrentFinderCopySameDestinationHasOneWinnerWithoutOverwrite() async throws {
+        let sourceDirectory = fixture.appendingPathComponent("source")
+        let target = fixture.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let source = sourceDirectory.appendingPathComponent("same.txt")
+        let content = Data("concurrent-copy-source".utf8)
+        try content.write(to: source)
+
+        let reports = await withTaskGroup(of: LocalFileTransferResult.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    await LocalWorkspaceBackend.shared.transferLocalFiles([source], into: target.path)
+                }
+            }
+            var reports: [LocalFileTransferResult] = []
+            for await report in group { reports.append(report) }
+            return reports
+        }
+        XCTAssertEqual(reports.flatMap(\.copied).count, 1,
+                       "Atomic no-overwrite publish admits only one concurrent importer")
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(source.lastPathComponent)), content)
+        XCTAssertEqual(try Data(contentsOf: source), content)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [source.lastPathComponent],
+                       "Failed imports leave no partial or temporary workspace entries")
+    }
+
+    func testFinderCopyRefusesOutsideSymlinkTargetsAndExistingDanglingDestinations() async throws {
+        let workspace = fixture.appendingPathComponent("root")
+        let outside = fixture.appendingPathComponent("outside")
+        let sourceFolder = fixture.appendingPathComponent("source")
+        for folder in [workspace, outside, sourceFolder] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let source = sourceFolder.appendingPathComponent("dangling.txt")
+        try Data("safe".utf8).write(to: source)
+        let link = workspace.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let tree = FileTreeModel()
+        await tree.sync(root: workspace.path, backend: backend)
+        var errors: [(title: String, detail: String)] = []
+        tree.onError = { title, detail in errors.append((title, detail)) }
+        let rejected = await tree.importFromFinder([source], into: link.path, isCurrentTarget: { true })
+        XCTAssertNil(rejected, "A symlink row must not redirect Finder import beyond project root")
+        XCTAssertEqual(errors.count, 1, "The accepted drop must explain why its visible target was rejected")
+        XCTAssertTrue(errors.first?.detail.contains(link.lastPathComponent) == true)
+        let outsideRoot = await tree.importFromFinder([source], into: outside.path, isCurrentTarget: { true })
+        XCTAssertNil(outsideRoot)
+        XCTAssertEqual(errors.count, 2, "An out-of-root folder also needs an explicit error")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent(source.lastPathComponent).path))
+
+        let destination = workspace.appendingPathComponent("dangling.txt")
+        try FileManager.default.createSymbolicLink(
+            at: destination, withDestinationURL: fixture.appendingPathComponent("missing.txt")
+        )
+        let attempted = await tree.importFromFinder(
+            [source], into: workspace.path, isCurrentTarget: { true }
+        )
+        let report = try XCTUnwrap(attempted)
+        XCTAssertTrue(report.copied.isEmpty)
+        XCTAssertEqual(report.failures.count, 1)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: destination.path),
+                       fixture.appendingPathComponent("missing.txt").path)
+        XCTAssertEqual(try Data(contentsOf: source), Data("safe".utf8))
+    }
+
+    func testFinderImportUsesValidatedPhysicalDestinationForInRootDirectoryAlias() async throws {
+        let workspace = fixture.appendingPathComponent("workspace")
+        let sourceDir = fixture.appendingPathComponent("origin")
+        let realDestination = workspace.appendingPathComponent("real")
+        let outside = fixture.appendingPathComponent("outside")
+        for directory in [sourceDir, realDestination, outside] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let source = sourceDir.appendingPathComponent("safe.txt")
+        let bytes = Data([0, 255, 10, 128])
+        try bytes.write(to: source)
+        let alias = workspace.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: realDestination)
+        let tree = FileTreeModel()
+        await tree.sync(root: workspace.path, backend: backend)
+
+        let result = await tree.importFromFinder([source], into: alias.path, isCurrentTarget: { true })
+        XCTAssertEqual(result?.failures, [])
+        XCTAssertEqual(result?.copied, [realDestination.appendingPathComponent("safe.txt").path],
+                       "Import must pin the physical directory validated before asynchronous I/O")
+        XCTAssertEqual(try Data(contentsOf: realDestination.appendingPathComponent("safe.txt")), bytes)
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: outside)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("safe.txt").path))
+        XCTAssertEqual(try Data(contentsOf: realDestination.appendingPathComponent("safe.txt")), bytes)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    func testFinderCopyPreservesSymlinksInsteadOfDereferencingOrRejectingThem() async throws {
+        let fm = FileManager.default
+        let origin = fixture.appendingPathComponent("origin")
+        let workspace = fixture.appendingPathComponent("workspace")
+        let target = workspace.appendingPathComponent("target")
+        for directory in [origin, target] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let missing = origin.appendingPathComponent("no-longer-here")
+        let brokenLink = origin.appendingPathComponent("dangling-link")
+        let directoryLink = origin.appendingPathComponent("workspace-link")
+        let regular = origin.appendingPathComponent("good.txt")
+        try fm.createSymbolicLink(at: brokenLink, withDestinationURL: missing)
+        try fm.createSymbolicLink(at: directoryLink, withDestinationURL: workspace)
+        try Data("still good".utf8).write(to: regular)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: workspace.path, backend: backend)
+        let result = await tree.importFromFinder(
+            [brokenLink, directoryLink, regular], into: target.path, isCurrentTarget: { true }
+        )
+        let report = try XCTUnwrap(result)
+        XCTAssertEqual(Set(report.copied), Set([
+            target.appendingPathComponent("dangling-link").path,
+            target.appendingPathComponent("workspace-link").path,
+            target.appendingPathComponent("good.txt").path,
+        ]), "Copy the links themselves, not a recursive copy of their destinations")
+        XCTAssertTrue(report.failures.isEmpty, report.failures.joined(separator: "\n"))
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: target.appendingPathComponent("dangling-link").path), missing.path)
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: target.appendingPathComponent("workspace-link").path), workspace.path)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("good.txt")), Data("still good".utf8))
+        XCTAssertEqual(try Data(contentsOf: regular), Data("still good".utf8))
+    }
+
+    func testFinderCopyRejectsSpecialFilesWithoutReadingPipesOrDevices() async throws {
+        let origin = fixture.appendingPathComponent("specials")
+        let target = fixture.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let pipe = origin.appendingPathComponent("blocking.fifo")
+        XCTAssertEqual(Darwin.mkfifo(pipe.path, 0o600), 0)
+        let report = await backend.transferLocalFiles([pipe, URL(fileURLWithPath: "/dev/null")], into: target.path)
+        XCTAssertTrue(report.copied.isEmpty)
+        XCTAssertEqual(report.failures.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("blocking.fifo").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("null").path))
+    }
+
+    func testFinderCopyLargeMixedBatchKeepsDuplicatesAndCollisionsIsolated() async throws {
+        let origin = fixture.appendingPathComponent("origin")
+        let other = fixture.appendingPathComponent("other")
+        let target = fixture.appendingPathComponent("target")
+        for directory in [origin, other, target] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        var inputs: [URL] = []
+        for index in 0..<55 {
+            let file = origin.appendingPathComponent(String(format: "item-%03d.txt", index))
+            try Data("payload-\(index)".utf8).write(to: file)
+            inputs.append(file)
+        }
+        let collision = other.appendingPathComponent("item-022.txt")
+        try Data("must stay separate".utf8).write(to: collision)
+        let report = await backend.transferLocalFiles(inputs + [inputs[0], collision], into: target.path)
+        XCTAssertEqual(report.copied.count, 55, "Same URL is idempotent; unique files keep copying")
+        XCTAssertEqual(report.failures.count, 1, "Different source with an already used name cannot overwrite")
+        for index in 0..<55 {
+            let filename = String(format: "item-%03d.txt", index)
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(filename)), Data("payload-\(index)".utf8))
+            XCTAssertEqual(try Data(contentsOf: origin.appendingPathComponent(filename)), Data("payload-\(index)".utf8))
+        }
+        XCTAssertEqual(try Data(contentsOf: collision), Data("must stay separate".utf8))
+    }
+
+    func testFinderDropRejectsRemoteOrStaleTreeAndOutsideRoot() async throws {
+        let root = fixture.appendingPathComponent("root")
+        let external = fixture.appendingPathComponent("outside.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("remain outside".utf8).write(to: external)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend, scope: "ssh:remote")
+        let remote = await tree.importFromFinder([external], into: root.path, isCurrentTarget: { true })
+        XCTAssertNil(remote)
+        await tree.sync(root: root.path, backend: backend)
+        let stale = await tree.importFromFinder([external], into: root.path, isCurrentTarget: { false })
+        XCTAssertNil(stale)
+        let outside = await tree.importFromFinder([external], into: fixture.path, isCurrentTarget: { true })
+        XCTAssertNil(outside)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("outside.txt").path))
+    }
+}
+
+@MainActor
+final class FileTreeCacheTests: FileTreeFixture {
+    func testTreeExpansionDraftAndRename() async throws {
+        let root = fixture.appendingPathComponent("root")
+        let nested = root.appendingPathComponent("dir/inner")
+        let empty = root.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let original = nested.appendingPathComponent("a.swift")
+        try Data().write(to: original)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let dir = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("dir").path })
+        await tree.toggle(dir)
+        let inner = try XCTUnwrap(tree.items.first { $0.path == nested.path })
+        XCTAssertEqual(inner.displayName, "inner")
+        await tree.toggle(inner)
+        let compact = try XCTUnwrap(tree.items.first { $0.path == nested.path })
+        XCTAssertEqual(compact.displayName, "dir / inner")
+        XCTAssertTrue(tree.items.contains { $0.path == original.path })
+
+        await tree.beginNewFile(in: nested.path)
+        XCTAssertTrue(tree.items.contains { $0.isDraft && $0.depth == 1 })
+        let created = await tree.commitDraft(name: "draft.swift")
+        XCTAssertEqual(created, nested.appendingPathComponent("draft.swift").path)
+        XCTAssertTrue(tree.items.contains { $0.path == created }, "Created item must appear immediately")
+
+        let renamed = await tree.rename(compact, to: "renamed")
+        XCTAssertEqual(renamed, root.appendingPathComponent("dir/renamed").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed! + "/draft.swift"))
+        XCTAssertEqual(tree.items.first { $0.path == renamed }?.displayName, "dir / renamed")
+    }
+
+    func testExpansionIsScopedByRootAndWorkspaceIdentity() async throws {
+        let firstRoot = fixture.appendingPathComponent("a")
+        let secondRoot = fixture.appendingPathComponent("b")
+        let firstNested = firstRoot.appendingPathComponent("dir/inner")
+        let secondNested = secondRoot.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: firstNested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secondNested, withIntermediateDirectories: true)
+        try Data().write(to: firstNested.appendingPathComponent("a.swift"))
+        try Data().write(to: secondNested.appendingPathComponent("b.swift"))
+
+        let tree = FileTreeModel()
+        await tree.sync(root: firstRoot.path, backend: backend)
+        let dir = try XCTUnwrap(tree.items.first { $0.path == firstRoot.appendingPathComponent("dir").path })
+        await tree.toggle(dir)
+        let compact = try XCTUnwrap(tree.items.first { $0.path == firstNested.path })
+        await tree.toggle(compact)
+        XCTAssertTrue(tree.isExpanded(compact))
+
+        await tree.sync(root: secondRoot.path, backend: backend)
+        XCTAssertFalse(tree.isExpanded(compact))
+        await tree.sync(root: firstRoot.path, backend: backend)
+        XCTAssertTrue(tree.isExpanded(compact))
+        await tree.sync(root: firstRoot.path, backend: backend, scope: "ssh:fixture")
+        XCTAssertFalse(tree.isExpanded(compact))
+        await tree.sync(root: firstRoot.path, backend: backend, scope: "local")
+        XCTAssertTrue(tree.isExpanded(compact))
+    }
+
+    func testExternalRefreshAndUnreadableRootPreservesDisplayedEntries() async throws {
+        let root = fixture.appendingPathComponent("external")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(tree.items.isEmpty)
+
+        let created = root.appendingPathComponent("created.txt")
+        try Data("created\n".utf8).write(to: created)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.items.map(\.path), [created.path])
+
+        let renamed = root.appendingPathComponent("renamed.txt")
+        try FileManager.default.moveItem(at: created, to: renamed)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.items.map(\.path), [renamed.path])
+
+        let savedRoot = fixture.appendingPathComponent("temporarily-unreachable")
+        try FileManager.default.moveItem(at: root, to: savedRoot)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.items.map(\.path), [renamed.path],
+                       "A failed directory read must not report an empty folder")
+        try FileManager.default.moveItem(at: savedRoot, to: root)
+        try FileManager.default.removeItem(at: renamed)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(tree.items.isEmpty)
+    }
+
+    func testSymlinkDirectoryBrokenLinkAndCycleRemainBounded() async throws {
+        let root = fixture.appendingPathComponent("symlinks")
+        let nested = root.appendingPathComponent("real")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: nested.appendingPathComponent("a.txt"))
+        try Data("b".utf8).write(to: nested.appendingPathComponent("b.txt"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias"),
+                                                    withDestinationURL: nested)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("broken"),
+                                                    withDestinationURL: root.appendingPathComponent("absent"))
+        try FileManager.default.createSymbolicLink(at: nested.appendingPathComponent("loop"),
+                                                    withDestinationURL: nested)
+
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let alias = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("alias").path })
+        XCTAssertTrue(alias.isDirectory)
+        XCTAssertTrue(tree.hasVisibleDirectorySymlinks,
+                      "Windows event streams do not follow external symlink targets")
+        let broken = try XCTUnwrap(tree.items.first { $0.path == root.appendingPathComponent("broken").path })
+        XCTAssertFalse(broken.isDirectory)
+        await tree.toggle(alias)
+        XCTAssertTrue(tree.items.contains { $0.path == alias.path + "/a.txt" })
+        XCTAssertTrue(tree.items.contains { $0.path == alias.path + "/loop" })
+        let nestedCycle = try XCTUnwrap(tree.items.first { $0.path == alias.path + "/loop" })
+        await tree.toggle(nestedCycle)
+        XCTAssertLessThan(tree.items.count, 75, "Symlink loops cannot generate an unbounded tree")
+    }
+
+    func testColdCompactedDirectoryPreservesRowIdentityAndRereadsOnOpen() async throws {
+        let root = fixture.appendingPathComponent("bounded-compact")
+        let a = root.appendingPathComponent("A")
+        let b = a.appendingPathComponent("B")
+        let c = b.appendingPathComponent("C")
+        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
+        for index in 0..<9_000 {
+            try Data().write(to: c.appendingPathComponent("file-\(index).swift"))
+        }
+        let counting = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: counting)
+        for directory in [a, b, c] {
+            await tree.toggle(try XCTUnwrap(tree.items.first { $0.path == directory.path }))
+        }
+        let row = try XCTUnwrap(tree.items.first { $0.path == c.path })
+        XCTAssertEqual(row.displayName, "A / B / C")
+        XCTAssertEqual(tree.items.count, 9_001)
+        tree.select(row)
+        await tree.toggle(row)
+        XCTAssertEqual(tree.items.count, 1)
+        XCTAssertEqual(tree.items.first?.path, c.path)
+        XCTAssertEqual(tree.items.first?.displayName, row.displayName)
+        let before = await counting.requests
+        await tree.sync(root: root.path, backend: counting)
+        let after = await counting.requests
+        XCTAssertEqual(after[c.path], before[c.path], "A folded oversized directory must not refresh its entire listing")
+        XCTAssertEqual(tree.items.first?.displayName, row.displayName)
+        XCTAssertEqual(tree.selectedPath, c.path)
+        let newFile = c.appendingPathComponent("new.swift")
+        try Data().write(to: newFile)
+        await tree.toggle(try XCTUnwrap(tree.items.first))
+        XCTAssertEqual(tree.items.count, 9_002)
+        XCTAssertTrue(tree.items.contains { $0.path == newFile.path })
+        XCTAssertEqual(tree.items.first?.displayName, row.displayName)
+        let reopened = await counting.requests
+        XCTAssertEqual(reopened[c.path], 2)
+    }
+
+    func testCollapsedAndExpandedFoldersDoNotRereadUnchangedDirectories() async throws {
+        let root = fixture.appendingPathComponent("cached")
+        let sub = root.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data("initial".utf8).write(to: root.appendingPathComponent("root.txt"))
+        try Data("child".utf8).write(to: sub.appendingPathComponent("child.txt"))
+        let counting = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: counting)
+        let folder = try XCTUnwrap(tree.items.first { $0.path == sub.path })
+        let readsAfterInitial = await counting.requests
+        XCTAssertNil(readsAfterInitial[sub.path], "Cold tree must not read a collapsed directory")
+        await tree.toggle(folder)
+        XCTAssertTrue(tree.items.contains { $0.path == sub.appendingPathComponent("child.txt").path })
+        let readsAfterExpansion = await counting.requests
+        XCTAssertEqual(readsAfterExpansion[sub.path], 1, "Only the clicked folder should be fetched")
+        await tree.toggle(folder)
+        await tree.toggle(folder)
+        let readsAfterRepeat = await counting.requests
+        XCTAssertEqual(readsAfterRepeat, readsAfterExpansion)
+        await tree.sync(root: root.path, backend: counting)
+        let batch = await counting.lastBatch
+        XCTAssertEqual(batch?.contains(sub.path), true)
+    }
+
+    func testFolderIconChangesBeforeRemoteContentsArrive() async throws {
+        let root = fixture.appendingPathComponent("slow")
+        let parent = root.appendingPathComponent("parent")
+        let first = parent.appendingPathComponent("first")
+        let second = parent.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        try Data().write(to: first.appendingPathComponent("a.txt"))
+        try Data().write(to: second.appendingPathComponent("b.txt"))
+
+        let counting = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: counting)
+        let folder = try XCTUnwrap(tree.items.first { $0.path == parent.path })
+        XCTAssertFalse(folder.isExpanded)
+        await counting.delay(parent.path)
+        defer { Task { await counting.release() } }
+        let opening = Task { await tree.toggle(folder) }
+        let deadline = Date().addingTimeInterval(5)
+        while await !counting.awaitingDirectory && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(tree.items.first(where: { $0.path == parent.path })?.isExpanded == true,
+                      "The open icon must not wait for the SSH reply")
+        await counting.release()
+        await opening.value
+        XCTAssertTrue(tree.items.contains { $0.path == first.path })
+    }
+
+    func testOfflineRefreshRetainsExistingTreeWithoutCrossWorkspaceLeak() async throws {
+        let root = fixture.appendingPathComponent("offline")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("keep.txt"))
+        let counting = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: counting, scope: "ssh:one")
+        let previous = tree.items
+        XCTAssertFalse(previous.isEmpty)
+        await counting.setUnavailable(true)
+        await tree.sync(root: root.path, backend: counting, scope: "ssh:one")
+        XCTAssertEqual(tree.items, previous)
+        await tree.sync(root: root.path, backend: counting, scope: "ssh:two")
+        XCTAssertTrue(tree.items.isEmpty, "A different SSH target cannot inherit the old tree")
+    }
+
+    func testCompactFoldersReadOnlyTheClickedLevel() async throws {
+        let root = fixture.appendingPathComponent("lazy-compact")
+        let a = root.appendingPathComponent("A")
+        let b = a.appendingPathComponent("B")
+        let c = b.appendingPathComponent("C")
+        let sibling = root.appendingPathComponent("unopened")
+        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        try Data().write(to: c.appendingPathComponent("leaf.swift"))
+
+        let counting = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: counting, scope: "ssh:lazy-test")
+        XCTAssertEqual(Set(tree.items.map(\.path)), [a.path, sibling.path])
+        let initialReads = await counting.requests
+        XCTAssertEqual(initialReads, [root.path: 1],
+                       "An unopened folder must not be queried to compute compact names")
+
+        let first = try XCTUnwrap(tree.items.first { $0.path == a.path })
+        tree.select(first)
+        await tree.toggle(first)
+        XCTAssertEqual(tree.selectedPath, a.path)
+        XCTAssertEqual(tree.items.first(where: { $0.path == a.path })?.isExpanded, true,
+                       "Clicking a folder must visibly expand it, not only rename its row")
+        XCTAssertEqual(tree.items.first(where: { $0.path == b.path })?.displayName, "B")
+        let afterA = await counting.requests
+        XCTAssertEqual(afterA[a.path], 1)
+        XCTAssertNil(afterA[b.path], "Compaction may use A's entry metadata but must not read B")
+        XCTAssertNil(afterA[c.path])
+        XCTAssertNil(afterA[sibling.path])
+
+        let second = try XCTUnwrap(tree.items.first { $0.path == b.path })
+        tree.select(second)
+        await tree.toggle(second)
+        XCTAssertEqual(tree.selectedPath, b.path)
+        XCTAssertEqual(tree.items.first(where: { $0.path == b.path })?.displayName, "A / B")
+        XCTAssertEqual(tree.items.first(where: { $0.path == b.path })?.isExpanded, true)
+        XCTAssertEqual(tree.items.first(where: { $0.path == c.path })?.displayName, "C")
+        let afterB = await counting.requests
+        XCTAssertEqual(afterB[b.path], 1)
+        XCTAssertNil(afterB[c.path], "Do not inspect C until its row is opened")
+
+        let third = try XCTUnwrap(tree.items.first { $0.path == c.path })
+        tree.select(third)
+        await tree.toggle(third)
+        XCTAssertEqual(tree.selectedPath, c.path)
+        XCTAssertEqual(tree.items.first(where: { $0.path == c.path })?.displayName, "A / B / C")
+        let leaf = try XCTUnwrap(tree.visibleItem(at: c.appendingPathComponent("leaf.swift").path))
+        XCTAssertEqual(tree.visibleParent(of: leaf)?.path, c.path)
+        XCTAssertNil(tree.visibleParent(of: try XCTUnwrap(tree.visibleItem(at: c.path))),
+                     "Compacted ancestors do not become separate keyboard targets")
+        let afterC = await counting.requests
+        XCTAssertEqual(afterC[c.path], 1)
+        XCTAssertNil(afterC[sibling.path])
+    }
+
+    func testCompactedRowTargetsEachRealDirectoryAndCreatesAtSelectedLevel() async throws {
+        let root = fixture.appendingPathComponent("compact-actions")
+        let a = root.appendingPathComponent("a1")
+        let b = a.appendingPathComponent("b1")
+        let c = b.appendingPathComponent("c1")
+        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
+        try Data().write(to: c.appendingPathComponent("existing.swift"))
+        let other = root.appendingPathComponent("other.swift")
+        try Data().write(to: other)
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        for path in [a.path, b.path, c.path] {
+            let row = try XCTUnwrap(tree.items.first { $0.path == path })
+            await tree.toggle(row)
+        }
+        let compact = try XCTUnwrap(tree.items.first { $0.path == c.path })
+        XCTAssertEqual(compact.displayName, "a1 / b1 / c1")
+        XCTAssertEqual(compact.compactComponents.map(\.path), [a.path, b.path, c.path])
+        for part in compact.compactComponents {
+            XCTAssertEqual(tree.operationDirectory(for: compact.item(for: part)), part.path)
+        }
+        let existing = c.appendingPathComponent("existing.swift")
+        let file = try XCTUnwrap(tree.items.first { $0.path == existing.path })
+        tree.select(file)
+        XCTAssertEqual(tree.selectedDirectoryPath, c.path)
+        XCTAssertEqual(tree.operationDirectory(for: file), c.path)
+
+        tree.select(compact)
+        tree.select(try XCTUnwrap(tree.items.first { $0.path == other.path }), toggling: true)
+        XCTAssertEqual(tree.selectedPaths, [compact.path, other.path])
+        tree.selectForContextMenu(compact, componentPath: a.path)
+        XCTAssertEqual(tree.selectedPaths, [compact.path, other.path],
+                       "Right-clicking a compact segment must not mutate the prior multi-selection")
+        XCTAssertEqual(tree.selectedOperationPaths, [compact.path, other.path],
+                       "The ordinary Edit target must remain the explicit selection")
+        XCTAssertEqual(tree.contextMenuTargetPath, a.path,
+                       "The context menu must separately identify the compact component")
+
+        tree.select(compact, componentPath: a.path)
+        XCTAssertEqual(tree.selectedDirectoryPath, a.path)
+        XCTAssertEqual(tree.selectedOperationPaths, [a.path])
+        tree.select(compact, componentPath: b.path)
+        XCTAssertEqual(tree.selectedDirectoryPath, b.path)
+        XCTAssertEqual(tree.selectedOperationPaths, [b.path])
+        tree.select(compact, componentPath: c.path)
+        XCTAssertEqual(tree.selectedDirectoryPath, c.path)
+
+        for (dir, name) in [(c.path, "in-c.swift"), (b.path, "in-b.swift"), (a.path, "in-a.swift")] {
+            await tree.beginNewFile(in: dir)
+            let result = await tree.commitDraft(name: name)
+            XCTAssertEqual(result, (dir as NSString).appendingPathComponent(name))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: result!))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: c.appendingPathComponent("in-a.swift").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: c.appendingPathComponent("in-b.swift").path))
+    }
+
+    func testCompactFolderRenameAndDragTargetAncestorsWithoutUnfoldState() async throws {
+        let root = fixture.appendingPathComponent("compact-edit")
+        let a = root.appendingPathComponent("a1")
+        let b = a.appendingPathComponent("b1")
+        let c = b.appendingPathComponent("c1")
+        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
+        try Data().write(to: c.appendingPathComponent("leaf.swift"))
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        for path in [a.path, b.path, c.path] {
+            await tree.toggle(try XCTUnwrap(tree.items.first { $0.path == path }))
+        }
+        let compact = try XCTUnwrap(tree.items.first { $0.path == c.path })
+        let ancestor = compact.item(for: compact.compactComponents[0])
+        let drag = try XCTUnwrap(tree.beginDrag(for: ancestor))
+        XCTAssertEqual(drag.paths, [a.path])
+        XCTAssertTrue(tree.consumeDrag(nonce: drag.nonce, paths: drag.paths))
+
+        let other = fixture.appendingPathComponent("compact-other-root")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        await tree.sync(root: other.path, backend: backend)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertEqual(tree.items.filter(\.isDirectory).map(\.displayName),
+                       ["a1 / b1 / c1"], "Compaction must survive switching back to the project")
+
+        tree.beginRename(ancestor)
+        try await waitForCondition("Renaming an intermediate folder must reveal the real row") {
+            tree.items.contains { $0.path == a.path }
+        }
+        let renamed = await tree.rename(ancestor, to: "renamed-a1")
+        let destination = root.appendingPathComponent("renamed-a1")
+        XCTAssertEqual(renamed, destination.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destination.appendingPathComponent("b1/c1/leaf.swift").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: a.path))
+    }
+
+    func testFirstLoadDoesNotReadCollapsedSiblingFolders() async throws {
+        let root = fixture.appendingPathComponent("siblings")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let folders = (0..<12).map { root.appendingPathComponent("dir\($0)") }
+        for folder in folders {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent("content.txt"))
+        }
+        let counting = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: counting)
+        XCTAssertEqual(tree.items.filter(\.isDirectory).count, folders.count)
+        let batch = await counting.lastBatch
+        XCTAssertEqual(batch, [root.path], "Cold tree must query only the root")
+        let initialReads = await counting.requests
+        XCTAssertEqual(initialReads, [root.path: 1])
+        let first = try XCTUnwrap(tree.items.first { $0.path == folders[0].path })
+        await tree.toggle(first)
+        let afterClick = await counting.requests
+        XCTAssertEqual(afterClick[folders[0].path], 1)
+        XCTAssertTrue(folders.dropFirst().allSatisfy { afterClick[$0.path] == nil },
+                      "Siblings remain unloaded until clicked")
+    }
+
     func testSharedTreePreservesFileAndDirectoryWithTheSamePath() {
         for (fileStatus, childStatus) in [
             (TreeDisplayModel.Status.deleted, TreeDisplayModel.Status.added),
@@ -5407,39 +5459,6 @@ final class FileTreeTests: XCTestCase {
                 XCTAssertEqual(collapsed.first(where: { $0.path == "pkg/tool" && $0.isDirectory })?
                     .isExpanded, false)
             }
-        }
-    }
-
-    func testSharedPathTreeRepeatedDisclosureAtOneTenAndHundredThousandRows() {
-        for count in [1_000, 10_000, 100_000] {
-            let files = (0..<count).map { index in
-                TreeDisplayModel.Row(name: "file-\(index).swift",
-                    path: "Sources/group-\(index / (count / 10))/nested/file-\(index).swift",
-                    isDirectory: false, status: .modified)
-            }
-            let tree = TreeDisplayModel.PathTree(files, section: "history")
-            let expanded = tree.rows(collapsed: [])
-            let foldedKeys = Set((0..<10).map { "history:Sources/group-\($0)/nested" })
-            let folded = tree.rows(collapsed: foldedKeys)
-            XCTAssertEqual(expanded.count, count + 11)
-            XCTAssertEqual(folded.count, 11)
-            XCTAssertTrue(folded.dropFirst().allSatisfy { $0.isDirectory && !$0.isExpanded })
-            XCTAssertEqual(expanded.filter { !$0.isDirectory }.count, count)
-            var open: [Double] = [], closed: [Double] = []
-            for _ in 0..<30 {
-                var start = CFAbsoluteTimeGetCurrent()
-                let reopened = tree.rows(collapsed: [])
-                open.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
-                XCTAssertEqual(reopened.count, expanded.count)
-                start = CFAbsoluteTimeGetCurrent()
-                let refolded = tree.rows(collapsed: foldedKeys)
-                closed.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
-                XCTAssertEqual(refolded, folded)
-            }
-            XCTAssertEqual(tree.rows(collapsed: []), expanded)
-            let partial = tree.rows(collapsed: ["history:Sources/group-0/nested"])
-            XCTAssertEqual(partial.count, expanded.count - count / 10)
-            print("PATH_TREE_DISCLOSURE count=\(count) open_median=\(open.sorted()[15]) open_p95=\(open.sorted()[28]) open_max=\(open.max()!) folded_median=\(closed.sorted()[15]) folded_p95=\(closed.sorted()[28]) folded_max=\(closed.max()!)")
         }
     }
 
