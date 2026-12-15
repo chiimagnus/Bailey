@@ -219,28 +219,40 @@ PowerShell `FileSystemWatcher` 就绪且首次目录读取成功后，收到合�
 
 ## 验证
 
-`WorkspaceLocalFileEventsUITests` 检查非 Files 标签活动时真实外部文件事件的刷新结果。
+### 目录与原生交互
 
-**外部刷新专项。** 本机 FSEvents：独立 CLI／Finder 在根及已展开目录新建、覆盖、原子替换、移动、删除，核对磁盘与最终行。
-验证符号链接项目根、展开／压缩目录中的外部链接、根移动重开、Unicode／换行路径、丢事件重扫、突发写入、旧根隔离、首次扫描竞态和空闲 10 秒以上无周期读取。检查隐藏／重开、App 前后台和窗口／项目切换后的订阅释放及补验。
+| 宿主测试 | 验证范围 |
+| --- | --- |
+| `FileTreeProjectionTests`、`FileTreeCacheTests` | 首次仅查根目录、逐层读取、批量刷新、缓存、展开反馈及断线保留 |
+| `FileTreeSelectionTests`、`FileTreeTests` | 导航、选区、原生视口、实际焦点和容量；异步结果不覆盖过期目标 |
+| `PanelContextTests` | 面板重挂载、扫描中操作、批量关闭和新建时的目标身份 |
 
-Windows 固定 SSH 正常目录由独立 PTY 的文件事件驱动，非 Windows、不可用/断线、链接根和可见目录符号链接必须恢复 2 秒轮询。
-使用 `SSHWindowsFileEventsTests` 的获授权 Windows SSH 临时目录验证：READY 后初读、外部写入及 550 次突发操作经事件或失效后 2 秒轮询回退的真实 FileTree、两个 Files 面板共享监听、取消后回退及专属 PowerShell 进程退出、失效超时。
-隔离 Bailey Dev 的 `WorkspaceFilesUITests` 核对远端文件新建／改名／删除和隐藏后补验，不操作用户 SSH master。宿主 Files 测试不代替完整 App GUI。
+完整 App 由 `SharedTreeUITests`、`WorkspaceFilesUITests`、`WorkspaceDockUITests` 与 `GitChangesUITests`
+核对整行命中、单击／双击、右键不误预览、⌘W 后重开正文、方向键／Space、多选、
+横滚、明暗主题焦点底色及工具切换后的键盘交接。
+共享组件改变时同时验收 Files、Git 工作区、暂存区和历史树，覆盖窄面板、大字体、长名称、
+边缘点击、行尾动作及无障碍；操作目录后还核对实际 Git index，不只检查鼠标命中。
 
-`FileTreeProjectionTests`、`FileTreeCacheTests` 和 `FileTreeTests` 检查展开即时反馈、首次仅根目录查询、逐层按需读取、缓存复用、批量刷新、断线保留、
-范围与失败；`PanelContextTests` 验证 Files 重新挂载时复用有效目标、
-扫描未完成时仍可操作，以及批量关闭标签和新建文件不清除目标身份；
-`SSHFileTreeLiveTests` 验证实际 Windows SSH 批量读取、
-失败隔离及文件树冷开／热展开／刷新时的 SSH 请求次数；
-`SharedTreeUITests` 在独立 Bailey Dev 验证真实 Files／Git 整行命中、右键不误预览、单击／双击、
-窄宽横滚、右侧 Stage 操作和明暗主题焦点底色；
-`WorkspaceFilesUITests` 检查连续 ⌘W 清空文件标签后从 Files 再打开的实际正文，以及真实方向键／Space、
-修饰键多选；`FileTreeSelectionTests`、`FileTreeProjectionTests` 和 `FileTreeTests` 检查异步目录到达和过期目标；
-`WorkspaceDockUITests` 验证工具切换后旧编辑器不再接收键盘；
-共享组件改变时同时验收 Files、Git 工作区、暂存区及历史树，包含窄面板、大字体、长名称、点击边缘、
-右侧动作、键盘和无障碍。`GitChangesUITests` 从真实 App 操作文件夹的行尾按钮与右键菜单，
-再核对 Git index 只修改选定目录，不以合成鼠标命中替代验收。
+### 外部文件事件
+
+| 宿主测试 | 验证范围 |
+| --- | --- |
+| `FileTreeWatcherLifetimeTests` | 根移动重开、订阅释放、切换和空闲 10 秒以上无周期读取 |
+| `FileTreeSymlinkEventTests` | 根别名、展开／压缩外部链接、原子替换及旧目标隔离 |
+| `FileTreeNativeEventTests` | Unicode／换行路径、移动、突发写入、临时元数据的真实改名和删除 |
+| `FileTreeEventRecoveryTests` | 内容与结构变化、丢失事件重扫、缓存目录、旧根及失败恢复 |
+| `FileTreeIndexEventTests` | Git 索引、工作树外部元数据和首次订阅竞态触发文件索引更新 |
+
+`WorkspaceLocalFileEventsUITests` 核对非 Files 标签活动时的真实外部刷新；
+独立 CLI／Finder 验收根目录和展开目录的创建、覆盖、替换、移动及删除，核对磁盘与最终行。
+包含隐藏／重开、App 前后台和窗口／项目切换后的释放与补验。
+
+### 真实 SSH
+
+`SSHWindowsFileEventsTests` 核对固定 Windows SSH 的 READY 后初读、外部写入、550 次突发操作、
+失效超时及 2 秒轮询回退、共享监听、取消和 PowerShell 进程释放；`SSHFileTreeLiveTests` 核对批量读取、失败隔离及冷开／热展开／刷新请求数。
+`WorkspaceFilesUITests` 验证远端新建、改名、删除及隐藏后恢复。
+必须在获授权的临时目录中运行，不能借用用户 SSH master；环境和未测限制见[测试环境](../testing-environment.md#授权-ssh-回归)。
 
 实现入口：[FileTreeModel.swift](../../Bailey/Files/FileTreeModel.swift)、
 [TreeDisplayModel.swift](../../Bailey/Shared/Tree/TreeDisplayModel.swift)、

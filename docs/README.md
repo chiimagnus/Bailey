@@ -14,7 +14,7 @@
 | [standards.md](standards.md) | Swift、命名、并发、注释、简化与性能原则 | 开发约定或平台基线改变 |
 | [testing.md](testing.md) | 完成标准、测试层次、执行入口与通用验收 | 测试入口、覆盖范围或验收要求改变 |
 | [testing-environment.md](testing-environment.md) | Dev 隔离、原生 GUI／SSH 夹具与清理 | 测试环境、授权或夹具改变 |
-| [testing-performance.md](testing-performance.md) | 性能目标、测量方法与容量、长会话、释放证据 | 性能目标、场景或测量方式改变 |
+| [testing-performance.md](testing-performance.md) | 测试执行效率、产品性能目标、容量与资源释放测量 | 测量方式、性能目标或容量场景改变 |
 | [development.md](development.md) | 环境、本地构建与安装 | 工具链、构建入口或安装流程改变 |
 | [dependencies.md](dependencies.md) | 第三方依赖、本地补丁与生成资源 | 依赖、补丁、资源来源或生成方式改变 |
 | [release.md](release.md) | Tag 发布、版本、打包和分发流程 | workflow、版本规则或分发方式改变 |

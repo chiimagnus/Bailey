@@ -210,7 +210,7 @@ files.exclude = [
 语言按 Bundle ID 分域，终端历史与 Bark 钥匙串服务也独立。
 `--isolated-ui-test` 隔离每轮窗口快照与终端历史，并跳过保存的隧道；
 独立 UI 启动器另以临时主目录隔离 TOML。语言等 UserDefaults 和钥匙串不因临时主目录而自动隔离，
-完整边界见 [testing.md](../testing-environment.md#隔离环境)。
+完整边界见 [测试环境](../testing-environment.md#隔离环境)。
 
 隧道规则独立存储在 `tunnels.toml`，不并入普通配置；其生命周期见 [tunnels.md](tunnels.md)。
 

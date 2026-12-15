@@ -224,19 +224,19 @@ Merge 标题通常保持较弱对比度，悬停时恢复正常对比度；展�
 
 ## 验证
 
-`GitGraphSelectionTests` 核对独立多选、⌘ 切换、Shift 范围、离散选区、全选及刷新清理；
-`GitGraphHistoryOrderTests` 核对真实分支切换及同秒 detached Worktree 历史顺序，`GitHistoryPagingTests`、`GitWorktreeHistoryTests` 核对分页，`GitStatusModelTests` 核对无变化刷新不使观察依赖失效。
-`CommitGraphTopologyTests`、`CommitGraphLayoutTests` 验证拓扑、色位、检出标记变化时的几何复用和字号／宽度／车道数极值，
-父边与轨道连续性从实际发布的行一次扫描建立区间索引，逐条核对全部边；独立小型组合矩阵对照原逐行扫描规则。
-原生 Canvas 像素核对深浅色、展开子行下的分页延续；
-真实 Git 分页及浅克隆边界由 `GitHistoryPagingTests`、`GitWorktreeHistoryTests` 与 `GitStatusModelTests` 核对；
-只读工作树历史矩阵在每个对象格式的同一真实仓库中逐阶段核对本机与受控远端的独立模型，外部变更只由夹具发布一次。
-`GitGraphPaletteTests`、`GitGraphReferenceGroupTests`、`GitGraphWorktreePresentationTests`
-分别验证颜色、引用分组和 Worktree 路径与状态。
-`GitPanelVisibilityTests` 核对真实 Dock、离屏刷新、连续 Commit／Amend、48 组布局极值、
-1,026 项 Changes × 20 分支交叉压力，以及原生 AX／AppKit 鼠标命中。拓扑测试同时核对
-长历史冷计算、重复输入复用及 HEAD／Ref 变化后的缓存失效。
-容量与长会话按 [testing-performance.md](../testing-performance.md) 的多仓库场景执行。
+| 宿主测试 | 验证范围 |
+| --- | --- |
+| `GitGraphSelectionTests` | ⌘ 切换、Shift 范围、离散多选、全选及刷新清理 |
+| `GitGraphHistoryOrderTests` | 真实分支切换、同秒 detached Worktree 历史顺序 |
+| `GitHistoryPagingTests`、`GitWorktreeHistoryTests`、`GitStatusModelTests` | 分页、浅克隆、真实工作树及无变化刷新不使观察失效 |
+| `CommitGraphTopologyTests`、`CommitGraphLayoutTests` | 全部实际父边、颜色、轨道连续性、节点不穿越、几何复用及字号／宽度／车道极值；明暗 Canvas 像素与展开子行下的分页延续 |
+| `GitGraphPaletteTests`、`GitGraphReferenceGroupTests`、`GitGraphWorktreePresentationTests` | 颜色、引用分组、Worktree 路径及状态 |
+| `GitPanelVisibilityTests` | 真实 Dock、离屏刷新、连续 Commit／Amend、48 组布局极值、1,026 项 Changes × 20 分支及原生 AX／鼠标命中 |
+
+拓扑验证一次索引实际发布的行；小型组合矩阵以独立逐行判据核对索引结果。
+长历史冷计算、重复输入复用及 HEAD／Ref 变化后的缓存失效均需验证。
+工作树历史按 SHA-1／SHA-256 对本机与受控远端模型核对相同真实状态。
+容量与长会话见[性能验收](../testing-performance.md#容量与长会话)。
 
 `GitGraphUITests`、`GitGraphGeometryUITests` 核对真实 App 的行命中、Dock 拖动、横滚、
 深浅像素、键盘、多选、历史文件、分页、多级菜单及剪贴板。图谱打开时，检查本地新提交、其他工作树提交、

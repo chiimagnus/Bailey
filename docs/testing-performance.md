@@ -2,6 +2,24 @@
 
 维护测量方法、目标、容量样本和资源释放证据。测试执行入口与完成标准见 [testing.md](testing.md)。
 
+## 测试执行效率
+
+优化测试本身与优化产品性能是不同任务。先按墙钟耗时定位瓶颈，再消除重复工作：
+
+| 成本 | 优先消除的重复工作 |
+| --- | --- |
+| 构建与启动 | 增量构建、匹配产物复用、去掉重复枚举；见[执行选项](testing.md#执行选项) |
+| 夹具 IO | 独立临时数据、批量生成真实对象和只读状态复用；见[夹具](testing-environment.md#git-与文件夹具) |
+| 验证算法 | 一次投影／扫描，复用不变的独立预期结果，仍核对每条边、每个坐标或完整字节 |
+| 等待与调度 | 受控业务时钟、独立用例并行；保留真实事件观察窗口和串行性能基线 |
+
+同批对照记录提交、机器／工具链、Debug 或 Release、冷／热构建、覆盖率、工作进程数及完整命令。
+前后比较同一批实际方法及通过／失败／跳过状态，新增用例单列；
+调整验证算法时用独立参考结果证明等价或增强覆盖。
+用 `time -p make test ...` 记录端到端墙钟时间，区分构建、夹具、实际操作及断言。
+`.xcresult` 的方法耗时之和仅用于定位热点，并行时不等于墙钟时间。
+局部算法或选择性测试的倍数不能代表完整套件；只报告实际同批对照及仍未测的范围。
+
 ## 性能与内存测量
 
 先测共享热点，再减少主线程工作、重复 IO、计算和无关进程。
@@ -47,7 +65,7 @@ BAILEY_LARGE_EDITOR_BENCHMARK=1 TEST_RUNNER_BAILEY_LARGE_EDITOR_BENCHMARK=1 make
 在同一机器、配置和公开／合成样本上前后比较，记录提交、系统、硬件、屏幕、字体、布局与缓存。
 Debug 与优化构建分开，冷开和热操作分开；按实际改动选择小／中／接近上限文件、长行、密集高亮、大变更、
 多标签和本机／SSH，包含受影响的空内容、Unicode、二进制和超限边界。
-用 `make test:TextFindTests CONFIGURATION=Release`（替换为受影响的宿主测试类）测量优化后的 App。
+用 `make test:TextFindTests CONFIGURATION=Release TEST_WORKERS=1`（替换为受影响的宿主测试类）测量优化后的 App。
 仅隔离宿主构建启用 `ENABLE_TESTABILITY=YES`；测试驱动保持普通编译，App 保持 Release 优化与整模块编译。
 正式 Release 不启用测试接口；宿主性能测量不能替代独立 App 的 GUI 内存验收。
 
@@ -92,8 +110,7 @@ BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 TEST_RUNNER_BAILEY_SESSION_PERSISTENCE_BE
 长行分别记录原生通知范围、实际字符范围、输入返回与树就绪；树就绪不是正确颜色的显示帧。
 Diff 比较真实视口和源范围，分别计两侧、折叠展开、删除占位及离屏释放；保留原字节和颜色正确性。
 `DiffFoldLiveMutationTests` 核对增量行类型索引、装饰投影及混合换行符变化后的 Git-LF 坐标一致性；`NativeDiffTabTests` 对十万行 TXT／Swift 首、中、末各 30 次真实输入，以及包含折叠与删除行的结构编辑，分别断言 P95 不超过 32 ms。
-输入／撤销矩阵按位置预生成不变的预期 UTF-8 字节，每次输入和撤销均比较全文字节；
-字节核对耗时独立于原生输入计时，不以字符串是否发生变化或规范等价代替准确性。
+每次输入和撤销均比较全文 UTF-8 字节；字节核对与原生输入分别计时。
 原始 5 MiB 读取边界与解码后 5 MiB 解析树保留预算分别测，不以整篇投影查询替代滚动。
 密集短行把索引更新与原生编辑计时分开，进程累计峰值不能冒充单次编辑的分配量。
 用 Instruments Time Profiler 查 CPU，卡顿但 CPU 不高时查等待；
@@ -106,7 +123,6 @@ Diff 比较真实视口和源范围，分别计两侧、折叠展开、删除占
 
 Files 容量由 `FileTreeTests` 在真实 1k／10k／100k 本机文件目录中挂载原生 `FileTreePanel`，
 核对末项滚动、固定视口、非选中焦点与无意外打开，并分别记录创建、同步、挂载、滚动及宿主峰值 RSS；
-容量夹具在独立临时目录中按目录文件描述符创建真实、不同 inode 的空文件，不复用硬链接或模拟目录条目。
 原生高对比浅／深外观的行背景与 Focus 边框也在该宿主类以位图验证。
 这些是单次原生组件基线，不代替完整 App 的长期 Instruments 内存和帧间隔测量。
 本机事件压力样本另对比 1k／10k／100k 普通写入通知与 6,002 可见行的真实改名。
@@ -157,7 +173,8 @@ CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractio
 
 编辑器回归必须覆盖下列实际结果，不能只检查状态字段：
 
-- **性能与坐标**：`NativeEditorLayoutTests`、`TextCoordinateIndexTests` 验证 382／1,000／10,000／100,000 行，折行两态、文首／中／末各 30 次编辑，以及至少 17 次交错远跳；
+- **性能与坐标**：`NativeEditorLayoutTests`、`TextCoordinateCorrectnessTests` 与 `TextCoordinateIndexTests` 覆盖 382／1,000／10,000／100,000 行，
+  折行两态、文首／中／末各 30 次编辑，以及至少 17 次交错远跳；
   检查滚动条、长行横滚、Unicode 命中及撤销后的真实字节。
 - **十万行真实工作区闭环**：
   `NativePaneRetentionIntegrationTests` 在真实原生工作区验证十万行的首／中／末定位、编辑、
@@ -185,11 +202,10 @@ CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractio
 
 `BaileyTests/SyntaxParserBaselineTests` 用同一 Tree-sitter runtime 和 grammar 比较输入与增量；
 `BaileyTests/SyntaxNativeBaselineTests` 分开验证真实后台视口查询、谓词、嵌入 token、TextKit 属性及离屏绘制。
-历史主线程谓词计时仅属于 P1 已记录的版本。
 使用 Release 宿主测试；语法容量组需在 shell 和 XCTest runner 都设置 `BAILEY_SYNTAX_BASELINE=1`。
 
 ```sh
-BAILEY_SYNTAX_BASELINE=1 TEST_RUNNER_BAILEY_SYNTAX_BASELINE=1 make test CONFIGURATION=Release \
+BAILEY_SYNTAX_BASELINE=1 TEST_RUNNER_BAILEY_SYNTAX_BASELINE=1 make test CONFIGURATION=Release TEST_WORKERS=1 \
   ONLY_TESTING="BaileyTests/SyntaxParserBaselineTests BaileyTests/SyntaxNativeBaselineTests"
 ```
 
@@ -199,7 +215,7 @@ BAILEY_SYNTAX_BASELINE=1 TEST_RUNNER_BAILEY_SYNTAX_BASELINE=1 make test CONFIGUR
 
 回调次数和复制字节只衡量输入桥。属性和离屏字形都不等于有色首帧；
 实际帧须用授权的独占 Dev 窗口，先校准纯文本与预期 token，再用完整帧显示时间报告观察区间。
-只获目标窗口流不等于证明整块屏幕无遮挡。实验记录已从现行文档移出，原证据见 Git 历史。
+只获目标窗口流不等于证明整块屏幕无遮挡。
 
 ### 图片长会话
 

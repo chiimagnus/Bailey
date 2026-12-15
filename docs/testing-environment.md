@@ -10,20 +10,21 @@
 
 ## 隔离环境
 
-同一用户的 Bailey Dev 构建、宿主测试与 GUI 测试不能并行，即使使用不同工作树或 DerivedData：
-它们共用 Bundle ID 和系统 XCTest 会话。五个 Makefile 入口（`build:dev`、`build:test`、`test`、`build:ui`、`test:ui`）通过用户临时目录中的原生文件锁互斥；
-已有操作时立即报错，不等待或终止其他进程。持锁进程退出后系统自动释放，不需要删除锁文件。
-`TEST_WORKERS` 仅在同一次持锁的宿主测试中启用 Xcode 原生独立进程，
-不允许并行运行多个 Makefile 入口；需要桌面、共享系统状态或独立性能测量的宿主类继续串行。
-绕过 Makefile 或使用旧版构建入口的操作仍须人工协调；其他 GUI 测试也不得争用桌面焦点。
-`automationmodetool` 在 GUI 测试结束后可能显示 Automation Mode 已关闭；
-**不要仅凭状态就判定无法测试**，
-先直接运行受影响的 `make test:ui ONLY_TESTING=...` 重新发起系统授权，再根据实际运行结果判断。
-管理员免认证策略不是开启 Automation Mode 的命令，不应为一次普通验收擅自修改。
+同一用户的 Bailey Dev 构建与测试共享 Bundle ID 和系统 XCTest 会话，不能同时运行多个入口。
+`build:dev`、`build:test`、`test`、`build:ui`、`test:ui` 共用用户临时目录中的文件锁；
+已有操作时立即报错，不等待或终止其他进程，持锁进程退出后自动释放。
+指定独立 `DERIVED_DATA` 可以保留不同产物，不能隔离 Bundle ID、Runner 或桌面。
+[宿主并行执行](testing.md#执行选项)只发生在同一次持锁操作内。
+绕过 Makefile 或使用旧入口时仍须人工协调，不清理其他任务的产物。
+
+GUI 测试须独占鼠标和键盘。`automationmodetool` 在测试结束后可能显示 Automation Mode 已关闭，
+应在独立图形会话中由实际定点 UI 测试重新发起授权，不凭状态判定无法测试，
+也不擅自修改管理员免认证策略。
 
 宿主 `Bailey` Scheme 的 TestAction 向测试宿主传入 `--isolated-ui-test`。
 `BaileyInstanceMode` 识别该参数或合法 UUID 的 `BAILEY_UI_TEST_RUN_ID`；
-隔离快照使用专用 UserDefaults suite，终端历史使用测试临时目录；指定了专用 HOME 的用例从该 HOME 检查同一份历史文件，避免不同沙盒的临时目录不一致。
+隔离快照使用专用 UserDefaults suite，终端历史使用测试临时目录；
+指定专用 HOME 时从该 HOME 检查同一份历史，避免不同沙盒的临时目录不一致。
 宿主中临时创建的工作区默认只在内存运行，只有验证持久化的用例显式接入存储并等待最后的写入。
 Makefile 的测试构建使用独立 Bundle ID `chiimagnus.bailey.dev`；
 独立 UI Test 显式通过 `XCUIApplication(bundleIdentifier:)` 启动 Bailey Dev，
@@ -31,57 +32,68 @@ Makefile 的测试构建使用独立 Bundle ID `chiimagnus.bailey.dev`；
 验证 Bailey 快照重启时保留同一测试 UUID，
 并通过系统「新建窗口」建立真实场景。
 
-需要单独检查原生界面时使用相同签名的 Debug 包：
+仅需单独检查原生界面时，可手动启动相同签名的 Debug 包；此命令不另建临时 HOME：
 
 ```sh
 open -n -a "$PWD/.build/DerivedData-Dev/Build/Products/Debug/Bailey Dev.app" --args --isolated-ui-test -ApplePersistenceIgnoreState YES
 ```
 
-该模式为每个进程使用独立 UUID 快照和临时终端历史，不加载其他测试实例的项目，不启动已保存隧道。
-仅隔离测试模式禁用 SwiftUI 系统场景恢复，防止继承上一轮测试的窗口。
-UI 启动器另向本次进程传入 `-ApplePersistenceIgnoreState YES`，不恢复上一轮 AppKit 颜色面板等工具窗；
-不修改用户偏好，Bailey 自身的会话恢复仍按隔离 UUID 与 HOME 验证。正常应用的窗口恢复不变。隔离模式不自动呈现窗口，应用激活后通过已有 SwiftUI 开窗动作请求一次；
-测试直接断言只有一个窗口，不允许在启动等待超时后补发 `⌘⇧N` 掩盖缺窗故障；
-不得改为 `open -n` 后按 Bundle ID 附着（可能另起非隔离 Dev，污染普通会话快照）。
-开发版与正式版拥有不同 Bundle ID、配置路径和 DerivedData，但 GUI 仍共享桌面焦点。
-完整 UI 测试须独占图形会话的鼠标和键盘；`make build:ui` 只编译。
+隔离模式不加载其他实例的项目或已保存隧道，并禁用 SwiftUI 系统场景恢复。
+UI 启动器传入 `-ApplePersistenceIgnoreState YES`，防止恢复上一轮 AppKit 工具窗；
+正常应用的系统恢复不变，Bailey 自身的会话恢复仍以隔离 UUID 与 HOME 验证。
+应用激活后通过已有 SwiftUI 开窗动作请求一次，测试断言恰有一个窗口，
+不补发 `⌘⇧N` 掩盖缺窗，不用 `open -n` 后按 Bundle ID 附着，以免污染普通 Dev 快照。
 隔离 Bailey Dev 不再拦截 `⌘Q`：
 完整 App 测试实际验证保存失败否决退出、修复后正常退出以及原会话重启恢复；
 宿主测试不以跨进程快捷键模拟真实退出。
 
 正式版与普通 Dev 的持久化路径见[设置](features/settings.md#隔离与关联数据)。
-独立 UI 启动器使用临时 `HOME` 和 `CFFIXED_USER_HOME`，并核对 App 的 TOML 确实位于临时目录；
-仅改 `HOME` 不会改变 Foundation 的主目录。
+独立 UI 启动器将 `HOME`、`CFFIXED_USER_HOME` 和 `ZDOTDIR` 指向临时目录，
+避免加载个人 Shell 配置，并核对 App TOML 位置；仅改 `HOME` 不会改变 Foundation 主目录。
 获授权的 Windows SSH GUI 测试只在一次性测试主目录中引用 `windows-tailscale` 别名，
 统一使用经 Tailscale 网络直连的 Windows OpenSSH，不通过 Cloudflare SSH／Access 代理。
 当前验收不依赖夹具中历史遗留的 Cloudflare 缓存链接，不复制令牌、
 不修改用户 SSH 配置，不借用用户 master。测试结束只解除自己的链接，正式设置保持隔离。
 没有授权时不得连接测试主机。
-GUI 添加远端项目使用窗口内 `SSHFolderPickerView` 的主机、路径与确认控件，
-不再查找旧版系统 Sheet 的 `comboBox` 和 `textView`。
 **普通 UI 方法各自使用独立的 Bailey Dev 进程和临时数据**。
 测试前通过 `WorkspaceUITestSupport.launch(in:project:)` 将所属临时目录交给已有的
 `addLocalFolders()` 初始化工作区；不为非文件选择器测试反复点击 Add Folder、
 输入路径和等待原生 Sheet。仅验证真实添加目录、打开文件及原生选择器的用例才操作这些界面。
 同一测试方法再次请求相同实例时复用当前窗口，不隐式删除项目；
-每例结束时终止自己的 Dev 实例并清理临时主目录，不再遍历 Projects 菜单逐个关闭。
-每例仍拥有独立的文件夹、剪贴板恢复、输入法恢复和失败报告。
+每例结束时终止自己的 Dev 实例、清理临时主目录并恢复剪贴板和输入法。
 主动验证重启／退出的用例继续实际重启，不能靠进程复用冒充。
 外观、标签页字号等 TOML 夹具可经真实 App 验证，不修改现有 Dev 配置。
-Git 夹具在自身仓库配置身份和不签名策略。宿主 Scheme 与 UI Runner 的夹具进程均隔离个人及系统 Git 配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM=1`）；需要验证 hooks、filter 或全局配置的用例显式创建独立配置，不改变正式应用的 Git 环境。
-`make test` 与 `make test:ui` 向 Runner 传递当前 Xcode 工具链目录，Git 夹具无需独立安装 Command Line Tools。
-宿主默认把该工具链的 `usr/bin` 放在 PATH 前端；zsh 登录使用本次测试的独立临时 `.zprofile`，
-避免个人启动脚本重排 PATH 及每条 Git 命令经过 `/usr/bin/git` 转发。
-仍使用真实 Git 与产品的登录环境解析、子进程管道及取消路径；显式 `TEST_RUNNER_PATH` 或 `TEST_RUNNER_ZDOTDIR` 保留调用者的配置。
-非 zsh 登录环境由其真实 shell 解析；Xcode IDE 直接运行 Scheme 不使用 Makefile 的临时 profile。
 
-临时主目录不等于 UserDefaults／钥匙串全部隔离。语言持久化等设置仍须独立登录账户或明确的按键恢复；
-进程内组件测试继续显式使用临时配置与 UserDefaults suite，
-Diff 重载测试只使用隔离布局偏好，直接验证工作区编辑状态和干净快照刷新。
-临时文件、Git 仓库和受控后端不得指向正式项目。
+临时 HOME 不等于 UserDefaults 和钥匙串全部隔离。涉及语言持久化等共享设置，
+仍使用独立登录账户或明确恢复原值；组件测试显式使用临时配置、UserDefaults suite 和隔离布局偏好。
+Diff 重载核对工作区编辑状态和干净快照刷新，不能读写用户布局偏好。
+临时文件、Git 仓库及受控后端不得指向正式项目。
 
-需要保留不同构建产物时可指定独立 `DERIVED_DATA`，不得清理其他任务的目录；
-Dev 构建与测试入口仍须持有同一锁，换目录不能隔离同 Bundle ID 的应用、Runner 或桌面。
+## Git 与文件夹具
+
+Git 夹具使用真实临时仓库，不依赖个人／系统 Git 配置。
+宿主 Scheme 与 UI Runner 的 Git 夹具均设置 `GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM=1`；
+UI Runner 还清除继承的 `GIT_*` 变量。显式测试 hook、filter 或全局配置时，由用例建立独立配置。
+正式 App 的 Git 环境不变。
+
+Makefile 向 Runner 传递当前 Xcode 工具链目录，通常无需另装 Command Line Tools。
+宿主默认使用工具链 `usr/bin` 优先的 PATH 和临时 zsh 登录配置，避免个人启动脚本及系统 Git 转发开销；
+显式 `TEST_RUNNER_PATH` 或 `TEST_RUNNER_ZDOTDIR` 时保留调用者配置，不生成默认 profile。
+非 zsh 使用实际登录 shell，Xcode IDE 直接运行 Scheme 不经过此 Makefile 配置。
+UI Runner 的 Git 夹具直接执行 Xcode 或 Command Line Tools 的真实 Git 二进制，
+标准输出及错误输出写入各自临时文件，避免管道反压。
+
+[GitRepositoryFixture.swift](../BaileyTests/Git/GitRepositoryFixture.swift) 统一仓库准备：
+
+- `initializeGitFixture` 初始化独立仓库并一次写入身份和不签名策略，保留 Git 对象格式及用例指定的 hooks；
+  固定分支名在初始化时明确指定，不依赖环境默认值。
+- `importGitFixtureHistory` 为图谱、分页等前置条件批量导入真实提交及文件树；
+  支持指定分支或分离 HEAD，改文件的历史要求检出对应分支。
+  提交操作本身是被测行为时，仍逐次执行真实 Git 操作。
+
+[FileTreeFixture](../BaileyTests/Files/FileTreeTests.swift) 的容量样本在临时目录创建独立 inode 的真实空文件，
+不以硬链接或模拟目录项替代。纯算法／规则测试不创建无关真实仓库或文件。
+夹具创建时登记清理，只删除本次拥有的数据。
 
 ## Finder 与菜单夹具
 
@@ -155,11 +167,8 @@ BAILEY_P4_TEST_SSH_HOST=windows-tailscale TEST_RUNNER_BAILEY_P4_TEST_SSH_HOST=wi
 
 ## 原生 GUI 夹具
 
-`BaileyUITests` 通过一次性本机临时文件／Git 仓库作为输入，并经真实 App 的系统文件选择器、
-Dock 和键盘操作核对结果。夹具创建时即登记 XCTest 清理，失败启动也不能留下文件；
-Git 子进程使用当前 Xcode 或 Command Line Tools 的真实 Git 二进制，
-绕开 `/usr/bin/git` 在 XCTest 沙盒中的 `xcrun` 包装器；标准输出和错误输出分别写入一次性文件，
-避免管道反压，并用于核对真实 Git 结果。原生文件选择器在「前往文件夹」中粘贴完整路径并核对解析结果，
+`BaileyUITests` 使用[独立临时文件及 Git 仓库](#git-与文件夹具)，经真实 App 的系统选择器、Dock 和键盘核对结果。
+原生文件选择器在「前往文件夹」中粘贴完整路径并核对解析结果，
 需要写入剪贴板的测试须完整保留并恢复其全部项目和数据类型；
 不使用剪贴板的 Finder／SSH 拖放测试可声明 `clipboardIsReadOnly`，只核对版本号不变，
 避免读取或改写系统无法序列化的延迟剪贴板类型。
@@ -172,8 +181,7 @@ Files/Git 行用原绝对／仓库相对路径的 AX 标签后缀区分同名项
 中文界面与超长 Unicode 文件树路径均有独立 App 回归；系统「前往文件夹」的超长中文路径仍须单独验证，
 不由普通路径测试推断。构建 UI Target 不等于执行 GUI 测试。
 
-不使用 `-ApplePersistenceIgnoreState YES`，该参数会干扰原生窗口生命周期与恢复。
-已有 Bailey Dev 实例时明确失败而不终止进程，也不允许整套 XCUITest 全部跳过却返回假绿色；
+已有非本次测试拥有的 Bailey Dev 实例时明确失败，不附着或终止该进程；
 本机 GUI Runner 必须使用 Apple Development 签名而非强制 ad-hoc，否则可能被系统拒绝操作辅助功能树。
 左右修饰键、按住预览及 Option 标点的物理键专项需要 GUI Runner 的事件发送权限；普通测试缺少权限时跳过这些专项。
 首次授权可显式运行：
@@ -190,10 +198,8 @@ Runner 在启动隔离 App 前通过系统 API 申请权限；在系统设置 �
 只检查目录前缀不能防止远端输出中的引号或换行变成命令。
 系统外观 GUI 回归默认跳过；仅在显式设置 `TEST_RUNNER_BAILEY_THEME_SYSTEM_TEST_ENABLED=1`
 并从测试进程外安全切换、恢复 macOS 外观时执行，不在普通测试中修改用户系统外观。
-公共启动入口把 `HOME`、`CFFIXED_USER_HOME` 和 Zsh 的 `ZDOTDIR` 都指向测试专属目录，
-避免真实终端测试加载用户的交互插件、历史命令或污染个人 Shell 配置。
-辅助账户登录且有辅助功能权限仍可能在非 console 会话报 `Can't authenticate off console`；
-测试枚举为 0 不表示成功，不能为补测抢占当前桌面。
+辅助账户即使已登录并有辅助功能权限，仍可能在非 console 会话报 `Can't authenticate off console`；
+不能为补测抢占当前桌面。
 在 **Bailey Dev 激活后**暂选 ABC，系统选择器的路径输入框获得焦点后再次选 ABC；
 测试清理时恢复之前的输入法，并撤销 XCTest 临时启用的 Unicode Hex Input（若该输入法原本未启用）；
 此举不替代真实中文 IME 组词／候选测试。真实拼音专项应自动选择系统拼音输入源（TIS），

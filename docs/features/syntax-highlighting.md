@@ -65,7 +65,8 @@ CRLF、裸 CR、Unicode 段分隔符和代理对保存原字节，非法坐标�
 ## 验证
 
 `NativeSyntaxHighlightingTests` 检查 Swift／TSX／Markdown／HTML 等真实 TextKit 颜色、嵌入区域、坐标、退役与连续编辑；
-`TextCoordinateCorrectnessTests`、`TextCoordinateIndexTests` 核对原生／LF 索引与独立坐标；LF 预期坐标来自每个文本版本的完整 UTF-16 扫描，复用上一版本扫描结果并按序核对坐标，不重复扫描相同输入。
+`TextCoordinateCorrectnessTests`、`TextCoordinateIndexTests` 核对原生／LF 坐标；
+LF 参考值来自独立 UTF-16 全文扫描，复用上一文本版本的结果，不重复计算相同输入。
 `NativeEditorCompositionTests` 核对真实聚合编辑及新旧点；
 `HighlightQueryCacheTests` 检查共享编译与取消等待者；
 `EditorHighlightingUITests` 核对实际 App 中 Swift 和纯文本的像素差异。
