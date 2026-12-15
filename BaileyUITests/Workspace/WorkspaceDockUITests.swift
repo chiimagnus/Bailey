@@ -2131,7 +2131,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("Alpha/first.txt", text: "alpha file\n")
         let other = try fixture.file("Beta/second.txt", text: "beta file\n")
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.auto-collapse-previous-project = false\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.project-collapse-scope = \"none\"\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
             project: file.deletingLastPathComponent())
         let window = app.windows.firstMatch
@@ -2246,7 +2246,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let a = try fixture.file("alpha/a.swift", text: "let a = 1\n")
         let b = try fixture.file("alpha/b.swift", text: "let b = 2\n")
         let c = try fixture.file("bravo/c.swift", text: "let c = 3\n")
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.auto-collapse-previous-project = false\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.project-collapse-scope = \"none\"\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
             project: a.deletingLastPathComponent())
         let window = app.windows.firstMatch
@@ -2678,6 +2678,13 @@ final class WorkspaceDockUITests: XCTestCase {
                        "Option-Command-2 must select the second project")
         XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
         XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
+        app.typeKey("2", modifierFlags: [.command, .option])
+        XCTAssertTrue(secondFile.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(0).exists)
+        XCTAssertTrue(row(1).isSelected, "Collapsing the active root must not switch projects")
+        app.typeKey("2", modifierFlags: [.command, .option])
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(row(1).isSelected)
         app.typeKey("[", modifierFlags: [.command, .option])
         XCTAssertTrue(row(0).isSelected, "The previous-project shortcut also works from the submenu")
         app.typeKey("]", modifierFlags: [.command, .option])

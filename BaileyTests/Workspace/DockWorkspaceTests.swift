@@ -33,11 +33,11 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(first.filesRootExpanded, false, "Selecting the same project must not reopen it")
     }
 
-    func testProjectSwitchWithoutAutoCollapsePreservesManuallySetRoots() {
+    func testProjectSwitchWithoutAutoCollapseStillExpandsDestination() {
         let settings = AppSettings.shared
-        let original = settings.filesAutoCollapsePreviousProject
-        defer { settings.filesAutoCollapsePreviousProject = original }
-        settings.filesAutoCollapsePreviousProject = false
+        let original = settings.filesProjectCollapseScope
+        defer { settings.filesProjectCollapseScope = original }
+        settings.filesProjectCollapseScope = .none
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
         let first = Project(customDirectory: "/fixture/alpha", layout: manager.dockLayout)
@@ -47,13 +47,59 @@ final class DockWorkspaceTests: XCTestCase {
         second.filesRootExpanded = false
         manager.selectProject(id: second.id)
         XCTAssertEqual(first.filesRootExpanded, true)
-        XCTAssertEqual(second.filesRootExpanded, false)
-        settings.filesAutoCollapsePreviousProject = true
+        XCTAssertEqual(second.filesRootExpanded, true, "Disabling collapse must not disable expansion")
+        settings.filesProjectCollapseScope = .previous
         XCTAssertEqual(first.filesRootExpanded, true, "Changing the setting does not immediately alter roots")
-        XCTAssertEqual(second.filesRootExpanded, false)
+        XCTAssertEqual(second.filesRootExpanded, true)
         manager.selectProject(id: first.id)
         XCTAssertEqual(first.filesRootExpanded, true)
         XCTAssertEqual(second.filesRootExpanded, false)
+    }
+
+    func testProjectSwitchSettingsMatchAllDisclosureCombinations() {
+        let settings = AppSettings.shared
+        let original = (settings.filesProjectCollapseScope,
+                        settings.filesAutoExpandSelectedProject, settings.filesToggleCurrentProjectOnRepeat)
+        defer {
+            (settings.filesProjectCollapseScope,
+             settings.filesAutoExpandSelectedProject, settings.filesToggleCurrentProjectOnRepeat) = original
+        }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let projects = ["alpha", "beta", "gamma"].map {
+            Project(customDirectory: "/fixture/" + $0, layout: manager.dockLayout)
+        }
+        let first = projects[0], second = projects[1], third = projects[2]
+        manager.projects = projects
+        for scope in ProjectCollapseScope.allCases {
+            settings.filesProjectCollapseScope = scope
+            for expand in [false, true] {
+                settings.filesAutoExpandSelectedProject = expand
+                for repeatToggle in [false, true] {
+                    settings.filesToggleCurrentProjectOnRepeat = repeatToggle
+                    for alreadyOpen in [false, true] {
+                        manager.selectProject(id: first.id)
+                        first.filesRootExpanded = true
+                        second.filesRootExpanded = alreadyOpen
+                        third.filesRootExpanded = true
+                        let expectedOpen = alreadyOpen || expand
+                        manager.performProjectPositionCommand(id: second.id)
+                        XCTAssertEqual(manager.selectedProjectID, second.id)
+                        XCTAssertEqual(first.filesRootExpanded, scope == .none)
+                        XCTAssertEqual(second.filesRootExpanded, expectedOpen)
+                        XCTAssertEqual(third.filesRootExpanded, scope != .all)
+                        manager.performProjectPositionCommand(id: second.id)
+                        XCTAssertEqual(manager.selectedProjectID, second.id)
+                        XCTAssertEqual(second.filesRootExpanded, repeatToggle ? !expectedOpen : expectedOpen)
+                        XCTAssertEqual(first.filesRootExpanded, scope == .none)
+                        XCTAssertEqual(third.filesRootExpanded, scope != .all)
+                        manager.performProjectPositionCommand(id: UUID())
+                        XCTAssertEqual(manager.selectedProjectID, second.id)
+                        XCTAssertEqual(second.filesRootExpanded, repeatToggle ? !expectedOpen : expectedOpen)
+                    }
+                }
+            }
+        }
     }
 
     func testAutoCollapsePreservesRootsAcrossSpacesAndAppliesInUngroupedList() throws {

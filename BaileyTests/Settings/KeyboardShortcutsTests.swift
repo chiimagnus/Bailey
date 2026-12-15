@@ -299,6 +299,80 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(project.dock.hiddenGroupIDs, left.union(right))
     }
 
+    func testProjectPositionShortcutPreservesTabsAndNestedDisclosure() async throws {
+        try "shortcuts.project-positions = \"left-option+command\"".write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = load()
+        let shared = AppSettings.shared
+        let original = (shared.filesProjectCollapseScope,
+                        shared.filesAutoExpandSelectedProject, shared.filesToggleCurrentProjectOnRepeat)
+        defer {
+            (shared.filesProjectCollapseScope,
+             shared.filesAutoExpandSelectedProject, shared.filesToggleCurrentProjectOnRepeat) = original
+        }
+        shared.filesProjectCollapseScope = .previous
+        shared.filesAutoExpandSelectedProject = true
+        shared.filesToggleCurrentProjectOnRepeat = true
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 700, height: 500),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        defer { manager.windowClosed(); window.close() }
+        let roots = ["Alpha", "Bravo"].map { directory.appendingPathComponent($0) }
+        for root in roots {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("nested"),
+                                                    withIntermediateDirectories: true)
+            try "document".write(to: root.appendingPathComponent("nested/readme.txt"),
+                                 atomically: true, encoding: .utf8)
+        }
+        manager.addLocalFolders(roots)
+        let projects = manager.displayedProjects
+        XCTAssertEqual(projects.count, 2)
+        let first = projects[0], second = projects[1]
+        manager.selectProject(id: first.id)
+        let synced = await first.syncFiles(isCurrent: { true })
+        XCTAssertNotNil(synced)
+        let folder = try XCTUnwrap(first.fileTree.items.first { $0.isDirectory })
+        await first.fileTree.toggle(folder)
+        XCTAssertTrue(first.fileTree.isExpanded(folder))
+        manager.openFile(roots[0].appendingPathComponent("nested/readme.txt").path)
+        let tabs = first.tabs.map(\.id)
+        let selectedTab = first.selectedTabID
+        XCTAssertFalse(tabs.isEmpty)
+
+        let presentation = MainMenuPresentation()
+        func press(_ key: UInt16) throws -> Bool {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true))
+            cg.flags = CGEventFlags(rawValue: UInt64(NSEvent.ModifierFlags.command.rawValue
+                | NSEvent.ModifierFlags.option.rawValue | 32))
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            return presentation.performSidedShortcut(event, settings: settings, application: application, in: window)
+        }
+        XCTAssertTrue(try press(18))
+        XCTAssertEqual(manager.selectedProjectID, first.id)
+        XCTAssertEqual(first.filesRootExpanded, false)
+        XCTAssertTrue(first.fileTree.isExpanded(folder))
+        XCTAssertEqual(first.tabs.map(\.id), tabs)
+        XCTAssertEqual(first.selectedTabID, selectedTab)
+        XCTAssertTrue(try press(18))
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertTrue(first.fileTree.isExpanded(folder))
+        shared.filesAutoExpandSelectedProject = false
+        second.filesRootExpanded = false
+        XCTAssertTrue(try press(19))
+        XCTAssertEqual(manager.selectedProjectID, second.id)
+        XCTAssertEqual(first.filesRootExpanded, false)
+        XCTAssertEqual(second.filesRootExpanded, false)
+        XCTAssertTrue(try press(19))
+        XCTAssertEqual(second.filesRootExpanded, true)
+        shared.filesToggleCurrentProjectOnRepeat = false
+        XCTAssertTrue(try press(19))
+        XCTAssertEqual(second.filesRootExpanded, true)
+        XCTAssertFalse(try press(20))
+        XCTAssertEqual(manager.selectedProjectID, second.id)
+    }
+
     func testEachModifierCanBeQualifiedIndependently() throws {
         let cases: [(String, EventModifiers, NSEvent.ModifierFlags, UInt, UInt)] = [
             ("command", .command, .command, 8, 16),

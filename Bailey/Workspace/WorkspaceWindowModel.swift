@@ -155,15 +155,22 @@ final class WorkspaceWindowModel {
             let previous = oldValue.flatMap { id in projects.first { $0.id == id } }
             let project = selectedProject
             let settings = AppSettings.shared
-            if settings.filesAutoCollapsePreviousProject, let previous, let project,
+            if let previous, let project,
                !settings.spacesEnabled || spaceID(for: previous.id) == spaceID(for: project.id) {
-                previous.filesRootExpanded = false
-                project.filesRootExpanded = true
+                switch settings.filesProjectCollapseScope {
+                case .none: break
+                case .previous: previous.filesRootExpanded = false
+                case .all:
+                    for other in displayedProjects where other !== project {
+                        other.filesRootExpanded = false
+                    }
+                }
+                if settings.filesAutoExpandSelectedProject { project.filesRootExpanded = true }
             }
             previous?.dock.clearContextTarget()
             previous?.tabs.forEach { $0.content.deactivate() }
             if let project {
-                if project.filesRootExpanded == nil { project.filesRootExpanded = true }
+                if project.filesRootExpanded == nil { project.filesRootExpanded = settings.filesAutoExpandSelectedProject }
                 project.dock.clearContextTarget()
                 project.dock.reconcileLayout()
             }
@@ -1117,6 +1124,17 @@ final class WorkspaceWindowModel {
     func selectProject(id: UUID) {
         guard projects.contains(where: { $0.id == id }) else { return }
         selectedProjectID = id
+    }
+
+    func performProjectPositionCommand(id: UUID) {
+        guard let project = displayedProjects.first(where: { $0.id == id }) else { return }
+        if selectedProjectID == id {
+            if AppSettings.shared.filesToggleCurrentProjectOnRepeat {
+                project.filesRootExpanded = project.filesRootExpanded != true
+            }
+        } else {
+            selectProject(id: id)
+        }
     }
 
     func selectNextProject(inActiveSpace: Bool = true) {

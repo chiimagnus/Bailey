@@ -1005,7 +1005,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/final"))
     }
 
-    func testAutoCollapseProjectSettingDefaultsOnAndPersists() throws {
+    func testProjectSwitchSettingsDefaultsAndPersistIndependently() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
@@ -1015,18 +1015,34 @@ final class SettingsNavigationUITests: XCTestCase {
         let page = window.outlines.staticTexts["File Manager"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
         page.click()
-        let toggle = window.descendants(matching: .any)["bailey.settings.files.autoCollapsePreviousProject"].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 8), window.debugDescription)
-        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
-        toggle.click()
-        XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
-        let disabled = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertTrue(disabled.split(separator: "\n").contains("files.auto-collapse-previous-project = false"))
-        toggle.click()
-        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
-        let enabled = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertFalse(enabled.split(separator: "\n").contains("files.auto-collapse-previous-project = false"))
+        let scope = window.descendants(matching: .any)["bailey.settings.files.projectCollapseScope"].firstMatch
+        let pairs = [
+            ("autoExpandSelectedProject", "files.auto-expand-selected-project"),
+            ("toggleCurrentProjectOnRepeat", "files.toggle-current-project-on-repeat"),
+        ]
+        for (identifier, key) in pairs {
+            let toggle = window.descendants(matching: .any)["bailey.settings.files." + identifier].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8), window.debugDescription)
+            XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+            toggle.click()
+            XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
+            XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).split(separator: "\n").contains("\(key) = false"))
+            XCTAssertTrue(scope.exists)
+            XCTAssertTrue(scope.isEnabled)
+            toggle.click()
+            XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+            XCTAssertFalse(try String(contentsOf: config, encoding: .utf8).split(separator: "\n").contains("\(key) = false"))
+        }
+        XCTAssertTrue(scope.isEnabled)
+        for (title, value) in [("Do Not Collapse", "none"), ("All Other Projects", "all"), ("Previous Project Only", "previous")] {
+            scope.click()
+            let option = app.menuItems[title].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.click()
+            let values = try String(contentsOf: config, encoding: .utf8).split(separator: "\n")
+            XCTAssertEqual(values.contains("files.project-collapse-scope = \"\(value)\""), value != "previous")
+        }
     }
 
     func testPortForwardingSwiftUIEditorValidatesAndSavesADisabledRule() throws {

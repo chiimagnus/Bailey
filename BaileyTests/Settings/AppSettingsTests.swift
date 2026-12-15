@@ -28,7 +28,10 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# app-icon = \"default\""))
         XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
         XCTAssertTrue(source.contains("# git.smart-scroll = true"))
-        XCTAssertTrue(source.contains("# files.auto-collapse-previous-project = true"))
+        XCTAssertFalse(source.contains("files.auto-collapse-previous-project"))
+        XCTAssertTrue(source.contains("# files.project-collapse-scope = \"previous\""))
+        XCTAssertTrue(source.contains("# files.auto-expand-selected-project = true"))
+        XCTAssertTrue(source.contains("# files.toggle-current-project-on-repeat = true"))
         for kind in PreviewAppearanceKind.allCases {
             XCTAssertTrue(source.contains("# \(kind.configurationKey) = false"))
         }
@@ -445,18 +448,46 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.image.keep-light"]?.bool, true)
     }
 
-    func testAutoCollapsePreviousProjectDefaultsOnAndPersists() throws {
+    func testProjectSwitchSettingsDefaultAndPersistIndependently() throws {
         let settings = AppSettings(configURL: configURL)
-        XCTAssertTrue(settings.filesAutoCollapsePreviousProject)
-        XCTAssertNil(TOML.parse(at: configURL)?["files.auto-collapse-previous-project"])
-        settings.filesAutoCollapsePreviousProject = false
-        XCTAssertFalse(AppSettings(configURL: configURL).filesAutoCollapsePreviousProject)
-        XCTAssertEqual(TOML.parse(at: configURL)?["files.auto-collapse-previous-project"]?.bool, false)
-        settings.filesAutoCollapsePreviousProject = true
-        XCTAssertTrue(AppSettings(configURL: configURL).filesAutoCollapsePreviousProject)
-        XCTAssertNil(TOML.parse(at: configURL)?["files.auto-collapse-previous-project"])
-        try "files.auto-collapse-previous-project = 1".write(to: configURL, atomically: true, encoding: .utf8)
-        XCTAssertTrue(AppSettings(configURL: configURL).filesAutoCollapsePreviousProject)
+        let toggles: [(ReferenceWritableKeyPath<AppSettings, Bool>, String)] = [
+            (\.filesAutoExpandSelectedProject, "files.auto-expand-selected-project"),
+            (\.filesToggleCurrentProjectOnRepeat, "files.toggle-current-project-on-repeat"),
+        ]
+        for (keyPath, key) in toggles {
+            XCTAssertTrue(settings[keyPath: keyPath])
+            XCTAssertNil(TOML.parse(at: configURL)?[key])
+        }
+        XCTAssertEqual(settings.filesProjectCollapseScope, .previous)
+        XCTAssertNil(TOML.parse(at: configURL)?["files.project-collapse-scope"])
+        for scope in [ProjectCollapseScope.none, .all] {
+            settings.filesProjectCollapseScope = scope
+            XCTAssertEqual(AppSettings(configURL: configURL).filesProjectCollapseScope, scope)
+            XCTAssertEqual(TOML.parse(at: configURL)?["files.project-collapse-scope"]?.string, scope.rawValue)
+        }
+        for (keyPath, key) in toggles {
+            settings[keyPath: keyPath] = false
+            XCTAssertEqual(TOML.parse(at: configURL)?[key]?.bool, false)
+            XCTAssertFalse(AppSettings(configURL: configURL)[keyPath: keyPath])
+        }
+        let reopened = AppSettings(configURL: configURL)
+        XCTAssertEqual(reopened.filesProjectCollapseScope, .all)
+        XCTAssertEqual(TOML.parse(at: configURL)?["files.project-collapse-scope"]?.string, "all")
+        for (keyPath, key) in toggles {
+            XCTAssertFalse(reopened[keyPath: keyPath])
+            settings[keyPath: keyPath] = true
+            XCTAssertNil(TOML.parse(at: configURL)?[key])
+        }
+        settings.filesProjectCollapseScope = .previous
+        XCTAssertNil(TOML.parse(at: configURL)?["files.project-collapse-scope"])
+        try """
+        files.auto-expand-selected-project = "invalid"
+        files.toggle-current-project-on-repeat = 1
+        files.project-collapse-scope = "invalid"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let invalid = AppSettings(configURL: configURL)
+        for (keyPath, _) in toggles { XCTAssertTrue(invalid[keyPath: keyPath]) }
+        XCTAssertEqual(invalid.filesProjectCollapseScope, .previous)
     }
 
     func testSmartScrollDefaultsOnAndPersists() throws {

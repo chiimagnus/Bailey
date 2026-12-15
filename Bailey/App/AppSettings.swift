@@ -77,6 +77,22 @@ nonisolated enum GitViewMode: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+enum ProjectCollapseScope: String, CaseIterable, Identifiable {
+    case none
+    case previous
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: String(localized: "Do Not Collapse", table: "Settings")
+        case .previous: String(localized: "Previous Project Only", table: "Settings")
+        case .all: String(localized: "All Other Projects", table: "Settings")
+        }
+    }
+}
+
 /// Shared viewport wrapping policy for source text and Git comparisons.
 nonisolated enum EditorWrapMode: String, CaseIterable, Identifiable, Sendable {
     case documents
@@ -380,7 +396,9 @@ final class AppSettings {
         shortcutPreferences = candidate
     }
 
-    var filesAutoCollapsePreviousProject: Bool { didSet { save() } }
+    var filesProjectCollapseScope: ProjectCollapseScope { didSet { save() } }
+    var filesAutoExpandSelectedProject: Bool { didSet { save() } }
+    var filesToggleCurrentProjectOnRepeat: Bool { didSet { save() } }
 
     private(set) var fileExclusions: FilesExcludeGlob
     var filesExclude: [String] { fileExclusions.patterns }
@@ -458,7 +476,11 @@ final class AppSettings {
             } ?? LongLineDisplayWidth.standard.rawValue
         ) ?? .standard
         restoreTerminalHistory = toml["terminal.restore-history"]?.bool ?? false
-        filesAutoCollapsePreviousProject = toml["files.auto-collapse-previous-project"]?.bool ?? true
+        filesProjectCollapseScope = ProjectCollapseScope(
+            rawValue: toml["files.project-collapse-scope"]?.string ?? ""
+        ) ?? .previous
+        filesAutoExpandSelectedProject = toml["files.auto-expand-selected-project"]?.bool ?? true
+        filesToggleCurrentProjectOnRepeat = toml["files.toggle-current-project-on-repeat"]?.bool ?? true
         fileExclusions = toml["files.exclude"]?.strings.flatMap { try? FilesExcludeGlob($0) }
             ?? .defaults
         if controlsApplicationAppearance {
@@ -626,8 +648,12 @@ final class AppSettings {
                 "Unwrapped width in pt: 8192, 12288, 24576, or -1 (show all).")
 
         section("File Manager")
-        setting("files.auto-collapse-previous-project", String(filesAutoCollapsePreviousProject), "true",
-                "Collapse the previous project root and expand the newly selected root within the visible project list.")
+        setting("files.project-collapse-scope", TOML.quote(filesProjectCollapseScope.rawValue), TOML.quote(ProjectCollapseScope.previous.rawValue),
+                "Collapse no projects (none), the previous project (previous), or all other projects (all).")
+        setting("files.auto-expand-selected-project", String(filesAutoExpandSelectedProject), "true",
+                "Automatically expand the selected project root.")
+        setting("files.toggle-current-project-on-repeat", String(filesToggleCurrentProjectOnRepeat), "true",
+                "Toggle the current project root when its position shortcut is used again.")
         guide.append("# A list replaces defaults; [] disables configured exclusions. Does not modify .gitignore.")
         guide.append("# Root-relative globs: * within a path component, ** across levels, ! for exceptions.")
         guide.append("# Example: \"**/build_*\", \"!**/build_docs\".")
