@@ -37,25 +37,10 @@ nonisolated struct DiffSyntaxSlice {
     static func review(_ document: DiffSideDocument, visible: IndexSet) -> [Self] {
         var result: [Self] = []
         for offsets in visible.rangeView {
-            guard var index = rowIndex(in: document.lineStartOffsets, at: offsets.lowerBound) else { continue }
-            while document.rows.indices.contains(index) {
-                let start = document.lineStartOffsets[index]
-                if start >= offsets.upperBound { break }
-                let row = document.rows[index]
-                let side: DiffSyntaxSide?
-                switch row.source {
-                case .old: side = .old
-                case .new: side = .new
-                case .none: side = nil
-                }
-                if let side {
-                    let projected = NSIntersectionRange(NSRange(offsets),
-                        NSRange(location: start, length: row.sourceRange.length))
-                    if projected.length > 0 {
-                        let source = NSRange(location: row.sourceRange.location + projected.location - start,
-                                             length: projected.length)
-                        result.append(Self(side: side, source: source, target: projected))
-                    }
+            guard var index = DiffSideDocument.rowIndex(in: document.lineStartOffsets, at: offsets.lowerBound) else { continue }
+            while document.rows.indices.contains(index), document.lineStartOffsets[index] < offsets.upperBound {
+                if let slice = row(document, at: index, intersecting: NSRange(offsets)) {
+                    result.append(slice)
                 }
                 index += 1
             }
@@ -63,14 +48,21 @@ nonisolated struct DiffSyntaxSlice {
         return result
     }
 
-    static func rowIndex(in starts: [Int], at offset: Int) -> Int? {
-        guard !starts.isEmpty else { return nil }
-        var low = 0, high = starts.count
-        while low + 1 < high {
-            let middle = (low + high) / 2
-            if starts[middle] <= offset { low = middle } else { high = middle }
+    static func row(_ document: DiffSideDocument, at index: Int, intersecting visible: NSRange? = nil) -> Self? {
+        let row = document.rows[index]
+        let side: DiffSyntaxSide
+        switch row.source {
+        case .old: side = .old
+        case .new: side = .new
+        case .none: return nil
         }
-        return low
+        let start = document.lineStartOffsets[index]
+        let full = NSRange(location: start, length: row.sourceRange.length)
+        let target = visible.map { NSIntersectionRange(full, $0) } ?? full
+        guard target.length > 0 else { return nil }
+        return Self(side: side,
+                    source: NSRange(location: row.sourceRange.location + target.location - start, length: target.length),
+                    target: target)
     }
 
     @MainActor func project(_ runs: [SyntaxForegroundRun]) -> [SyntaxForegroundRun] {

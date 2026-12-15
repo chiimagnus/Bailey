@@ -2807,7 +2807,7 @@ final class NativeDiffTabTests: XCTestCase {
     func testHistoricalPlainRevisionColdLayoutAndDeepRowAreNativeAndBounded() throws {
         let count = 100_000
         let source = (0..<count).map { "revision \($0)" }.joined(separator: "\n") + "\n"
-        let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
+        let pane = DiffCodePaneView(mode: .revision, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 740, height: 310),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -2819,8 +2819,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor,
                              longLineDisplayWidth: .standard)
         pane.setEditBufferText(source)
-        pane.textView.isEditable = false
-        pane.decorations = .empty // Historical plain source has no diff rows.
+        XCTAssertFalse(pane.textView.isEditable)
+        XCTAssertTrue(pane.decorations.rows.isEmpty)
         let started = CFAbsoluteTimeGetCurrent()
         pane.layoutSubtreeIfNeeded()
         let layoutMs = (CFAbsoluteTimeGetCurrent() - started) * 1_000
@@ -8483,13 +8483,21 @@ final class NativeDiffTabTests: XCTestCase {
             let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
             pane.appearance = NSAppearance(named: appearance)
             let id = UUID()
-            pane.applyTypography(font: font, paragraphStyle: style, textColor: .black)
-            pane.presentReview(document, id: id, font: font, color: .black)
+            pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: .black)
             let storage = try XCTUnwrap(pane.textView.textStorage)
             let paint = [SyntaxForegroundRun(range: keyword, color: .systemPink)]
             pane.setReviewSyntax(paint)
-            pane.applyTypography(font: font, paragraphStyle: style, textColor: .systemBlue)
-            pane.presentReview(document, id: id, font: font, color: .systemBlue)
+            let larger = NSFont.monospacedSystemFont(ofSize: 17, weight: .regular)
+            let largerStyle = DiffTypography.paragraphStyle(for: larger)
+            pane.presentReview(document, id: id, font: larger, paragraphStyle: largerStyle, color: .black)
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
+                                             effectiveRange: nil) as? NSColor, .systemPink,
+                           "Font-only restyling must not clear already-published syntax ink")
+            XCTAssertEqual(storage.attribute(.font, at: keyword.location, effectiveRange: nil) as? NSFont, larger)
+            XCTAssertEqual((storage.attribute(.paragraphStyle, at: keyword.location,
+                                               effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight,
+                           largerStyle.maximumLineHeight)
+            pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: .systemBlue)
             // Theme publication remaps only the currently requested syntax ink.
             pane.setReviewSyntax(paint)
             XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
@@ -8515,7 +8523,8 @@ final class NativeDiffTabTests: XCTestCase {
         let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let id = UUID()
-        pane.presentReview(document, id: id, font: font, color: .black)
+        pane.presentReview(document, id: id, font: font,
+                           paragraphStyle: DiffTypography.paragraphStyle(for: font), color: .black)
         let view = pane.textView
         let storage = try XCTUnwrap(view.textStorage)
         let text = storage.string as NSString
@@ -8571,7 +8580,8 @@ final class NativeDiffTabTests: XCTestCase {
         window.orderFront(nil)
         let source = projection.unified
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        pane.presentReview(source, id: UUID(), font: font, color: .textColor)
+        pane.presentReview(source, id: UUID(), font: font,
+                           paragraphStyle: DiffTypography.paragraphStyle(for: font), color: .textColor)
         let selection = (source.text as NSString).range(of: "value")
         XCTAssertNotEqual(selection.location, NSNotFound)
         pane.textView.setSelectedRange(selection)
@@ -8811,6 +8821,9 @@ final class NativeDiffTabTests: XCTestCase {
         }
         let source = try XCTUnwrap(findNativeTextView(in: host, editable: false))
         XCTAssertEqual(source.string, content)
+        XCTAssertNil(source.onCharacterEdit, "A historical source must not register worktree mutation callbacks")
+        XCTAssertNil(source.onPendingEditingChanged)
+        XCTAssertNil(source.delegate)
         XCTAssertNotNil(source.syntaxCoordinator,
                         "A historical source is read-only, not plain unhighlighted text")
         let expected = try XCTUnwrap(SyntaxHighlightCoordinator.themeColor(

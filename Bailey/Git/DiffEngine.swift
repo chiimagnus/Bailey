@@ -1222,6 +1222,16 @@ nonisolated struct DiffSideDocument {
     /// UTF-16 offset of each row's first character in `text`; one entry per
     /// row. Row i spans `lineStart[i] ..< lineStart[i] + length(i)`.
     let lineStartOffsets: [Int]
+
+    static func rowIndex(in starts: [Int], at offset: Int) -> Int? {
+        guard !starts.isEmpty else { return nil }
+        var low = 0, high = starts.count
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if starts[middle] <= offset { low = middle } else { high = middle }
+        }
+        return low
+    }
 }
 
 /// The content-derived half of a diff — line arrays, ops, and the

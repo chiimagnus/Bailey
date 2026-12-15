@@ -47,39 +47,36 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         if pane === editPane {
             let path = diff.resolvedWorktreePath ?? diff.path
             guard MarkdownDocument.supports(path) else { return nil }
-            if rawNavigationInput?.path != path || rawNavigationInput == nil {
+            if rawNavigationInput?.path != path {
                 rawNavigationInput = DiffSyntaxInput(path: path, text: editor.string)
             }
             guard let input = rawNavigationInput else { return nil }
             return .init(input: input, before: false, offset: offset,
                          sourceRange: NSRange(location: 0, length: editor.textStorage?.length ?? 0), targetStart: 0)
         }
-        let display = diff.display
-        let review = display?.review
-        let baseline = diff.editableBaseline
-        let document: DiffSideDocument?
-        let identity: UUID?
-        if pane === unifiedPane {
-            document = review?.unified
-            identity = display?.id
-        } else if pane === leftPane {
-            document = diff.isEditing ? baseline?.document : review?.splitLeft
-            identity = diff.isEditing ? baseline?.id : display?.id
-        } else {
-            document = review?.splitRight
-            identity = display?.id
+        guard let document = currentReviewDocument(for: pane),
+              let row = DiffSideDocument.rowIndex(in: document.lineStartOffsets, at: offset),
+              let slice = DiffSyntaxSlice.row(document, at: row),
+              NSLocationInRange(offset, slice.target),
+              let input = diff.syntaxInput(slice.side), MarkdownDocument.supports(input.path) else { return nil }
+        return .init(input: input, before: slice.side == .old,
+                     offset: slice.source.location + offset - slice.target.location,
+                     sourceRange: slice.source, targetStart: slice.target.location)
+    }
+
+    /// Navigation and syntax must use exactly the projection installed in the
+    /// visible pane. Editable Split is available only for a canonical baseline.
+    private func currentReviewDocument(for pane: DiffCodePaneView) -> DiffSideDocument? {
+        guard let diff, !pane.isHidden else { return nil }
+        if pane === leftPane, diff.isEditing {
+            guard let baseline = diff.editableBaseline, pane.renderedDisplayID == baseline.id else { return nil }
+            return baseline.document
         }
-        guard let document, let identity, pane.renderedDisplayID == identity,
-              let row = DiffSyntaxSlice.rowIndex(in: document.lineStartOffsets, at: offset) else { return nil }
-        let start = document.lineStartOffsets[row]
-        let length = document.rows[row].sourceRange.length
-        guard offset >= start, offset - start < length, length > 0,
-              let slice = DiffSyntaxSlice.review(document, visible: IndexSet(integersIn: start..<(start + length))).first
-        else { return nil }
-        let side: DiffSyntaxSide = slice.side == .old && pane === leftPane && diff.isEditing ? .editOld : slice.side
-        guard let input = diff.syntaxInput(side), MarkdownDocument.supports(input.path) else { return nil }
-        return .init(input: input, before: side != .new, offset: slice.source.location + offset - start,
-                     sourceRange: slice.source, targetStart: start)
+        guard let display = diff.display, pane.renderedDisplayID == display.id,
+              let review = display.review else { return nil }
+        if pane === unifiedPane { return review.unified }
+        if pane === leftPane { return review.splitLeft }
+        return pane === rightPane ? review.splitRight : nil
     }
 
     private func navigationIndex(for input: DiffSyntaxInput) async -> MarkdownNavigationIndex? {
@@ -208,8 +205,9 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
     func awaitAcceptedEdits() async -> Bool { await editPane?.textView.awaitAcceptedEdits() ?? true }
 
     func setWorktreeEditable(_ editable: Bool) {
-        guard let view = editPane?.textView, view.isEditable != editable else { return }
-        view.isEditable = editable
+        guard let pane = editPane, pane.mode == .edit,
+              pane.textView.isEditable != editable else { return }
+        pane.textView.isEditable = editable
     }
 
     var editedText: String? {
@@ -230,12 +228,11 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
 
     /// True tab/project closure, never a temporary SwiftUI dismantle.
     func retireNativeDocument() {
-        suspendVisibleSyntax()
+        cancelVisibleWork()
         visibleSyntax.onChange = nil
         onFocused = nil
         onHunk = nil
         onMarkdownLink = nil
-        invalidateNavigationIndexes()
         clearHunkActions()
         canFocus = { false }
         pendingFocus = false
@@ -304,11 +301,15 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         scheduleVisibleSyntax()
     }
 
-    func suspendVisibleSyntax() {
+    private func cancelVisibleWork() {
         invalidateNavigationIndexes()
         syntaxViewportTask?.cancel()
         syntaxViewportTask = nil
         visibleSyntax.update([:])
+    }
+
+    func suspendVisibleSyntax() {
+        cancelVisibleWork()
         for pane in [unifiedPane, leftPane, rightPane].compactMap({ $0 }) {
             pane.setReviewSyntax([])
         }
@@ -329,19 +330,11 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             suspendVisibleSyntax()
             return
         }
-        let display = diff.display
-        let documents = display?.review
-        let baseline = diff.editableBaseline
-        let left = diff.isEditing ? baseline?.document : documents?.splitLeft
-        let actual: [(DiffCodePaneView?, UUID?, DiffSideDocument?)] = [
-            (unifiedPane, display?.id, documents?.unified),
-            (leftPane, diff.isEditing ? baseline?.id : display?.id, left),
-            (rightPane, display?.id, documents?.splitRight),
-        ]
-        let review = actual.compactMap { pane, id, document -> (DiffCodePaneView, [DiffSyntaxSlice])? in
-            guard let pane else { return nil }
-            guard !pane.isHidden, let id, pane.renderedDisplayID == id, let document else { return (pane, []) }
-            return (pane, DiffSyntaxSlice.review(document, visible: pane.textView.syntaxVisibleRanges()))
+        let review = [unifiedPane, leftPane, rightPane].compactMap { $0 }.map { pane in
+            let slices = currentReviewDocument(for: pane).map {
+                DiffSyntaxSlice.review($0, visible: pane.textView.syntaxVisibleRanges())
+            } ?? []
+            return (pane, slices)
         }
         let input = Dictionary(uniqueKeysWithValues: [DiffSyntaxSide.old, .new, .editOld].compactMap { side in
             diff.syntaxInput(side).map { (side, $0) }
@@ -534,16 +527,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         if plain {
             // A historical revision is an actual read-only document, not a diff
             // whose every line should be colored as an insertion.
-            let pane = editPane ?? makeEditPane()
+            let pane = editPane ?? makeSourcePane(mode: .revision)
             pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                                 longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines,
-                                 immutableSource: true)
+                                 longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
             loadSourceText(diff.newContent, revision: diff.editBufferRevision,
                            path: diff.path, into: pane)
-            pane.textView.isEditable = false
-            pane.decorations = .empty
         } else if editing {
-            let pane = editPane ?? makeEditPane()
+            let pane = editPane ?? makeSourcePane(mode: .edit)
             pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
                                  longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
             pane.textView.insertionPointColor = palette.insertionPoint
@@ -722,14 +712,14 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
                 find.attach(to: pane.textView)
                 if !pane.textView.isEditable { find.showsReplace = false }
             }
-            if pane === self.editPane { self.diff?.setEditorActive(true) }
+            if pane.mode == .edit { self.diff?.setEditorActive(true) }
             self.onFocused?()
             pane.updateHunkControls(caretIsFocused: true)
         }
         pane.textView.onResignFirstResponder = { [weak self, weak pane] in
             guard let self, let pane else { return }
             pane.updateHunkControls(caretIsFocused: false)
-            if pane === self.editPane {
+            if pane.mode == .edit {
                 self.diff?.autoSaveOnFocusLoss()
                 self.diff?.setEditorActive(false)
             }
@@ -744,15 +734,17 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         return pane
     }
 
-    private func makeEditPane() -> DiffCodePaneView {
-        let pane = makePane(mode: .edit, gutter: .single)
+    private func makeSourcePane(mode: DiffCodePaneView.Mode) -> DiffCodePaneView {
+        let pane = makePane(mode: mode, gutter: .single)
         pane.textView.setAccessibilityIdentifier("bailey.diff.worktree")
-        pane.textView.onCharacterEdit = { [weak self] range, replacement, precise in
-            self?.editTextDidChange(previousRange: range, replacement: replacement, precise: precise)
+        if mode == .edit {
+            pane.textView.onCharacterEdit = { [weak self] range, replacement, precise in
+                self?.editTextDidChange(previousRange: range, replacement: replacement, precise: precise)
+            }
+            pane.textView.onPendingEditingChanged = { [weak self] active in self?.diff?.setHasQueuedNativeEdit(active) }
+            pane.textView.delegate = self
         }
-        pane.textView.onPendingEditingChanged = { [weak self] active in self?.diff?.setHasQueuedNativeEdit(active) }
         editPane = pane
-        pane.textView.delegate = self
         return pane
     }
 
@@ -796,9 +788,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         palette: EditorPalette, longLineDisplayWidth: LongLineDisplayWidth, wrapLines: Bool = false
     ) {
         if pane.renderedDisplayID != id { invalidateSourceNavigation(in: pane.textView) }
-        pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                             longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
-        pane.presentReview(document, id: id, font: font, color: palette.text)
+        pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: palette.text,
+                           longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
     }
 
     private func restoreAnchor(to pane: DiffCodePaneView, rows: [DiffRow]) {

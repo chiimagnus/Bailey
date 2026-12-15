@@ -137,11 +137,10 @@ private struct WorkspaceSaveConflictReview: NSViewRepresentable {
         let font = TerminalFont.editor()
         let style = DiffTypography.paragraphStyle(for: font)
         let color = Theme.terminal(dark: colorScheme == .dark).foregroundNSColor
-        pane.applyTypography(font: font, paragraphStyle: style, textColor: color,
-                             longLineDisplayWidth: settings.longLineDisplayWidth,
-                             wrapLines: settings.editorWrapMode.wraps(path: comparison.context.path))
         let initial = pane.renderedDisplayID == nil
-        pane.presentReview(comparison.review, id: comparison.context.failure.id, font: font, color: color)
+        pane.presentReview(comparison.review, id: comparison.context.failure.id, font: font,
+                           paragraphStyle: style, color: color, longLineDisplayWidth: settings.longLineDisplayWidth,
+                           wrapLines: settings.editorWrapMode.wraps(path: comparison.context.path))
         if initial, let row = comparison.review.rows.firstIndex(where: { $0.kind == .added || $0.kind == .removed }) {
             pane.scrollToRow(max(0, row - 3))
         }
