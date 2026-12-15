@@ -177,6 +177,15 @@ test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YE
 test:
 	@$(DEV_OPERATION_LOCK); \
 	export TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))"; \
+	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
+	if [ -z "$${TEST_RUNNER_PATH+x}" ] && [ -z "$${TEST_RUNNER_ZDOTDIR+x}" ]; then \
+		export TEST_RUNNER_PATH="$$TEST_RUNNER_DEVELOPER_DIR/usr/bin:$$PATH"; \
+		profile="$$(mktemp -d '$(abspath .build)/test-shell.XXXXXXXX')"; \
+		trap 'rm -f "$$profile/.zprofile"; rmdir "$$profile"' EXIT; \
+		printf '%s\n' 'export PATH="$$DEVELOPER_DIR/usr/bin:$$PATH"' > "$$profile/.zprofile"; \
+		export TEST_RUNNER_ZDOTDIR="$$profile"; \
+		export TEST_RUNNER_BAILEY_TEST_SHELL_PROFILE=1; \
+	fi; \
 	$(TEST_RUN_SETUP); \
 	if [ '$(TEST_WORKERS)' -eq 1 ]; then \
 		run_xctest '$(strip $(ONLY_TESTING))' '' '$(TEST_ACTION)' 1; \

@@ -69,7 +69,11 @@ GUI 添加远端项目使用窗口内 `SSHFolderPickerView` 的主机、路径�
 主动验证重启／退出的用例继续实际重启，不能靠进程复用冒充。
 外观、标签页字号等 TOML 夹具可经真实 App 验证，不修改现有 Dev 配置。
 Git 夹具在自身仓库配置身份和不签名策略。宿主 Scheme 与 UI Runner 的夹具进程均隔离个人及系统 Git 配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM=1`）；需要验证 hooks、filter 或全局配置的用例显式创建独立配置，不改变正式应用的 Git 环境。
-`make test:ui` 自动向 Runner 传递当前 Xcode 工具链目录，Git 夹具无需独立安装 Command Line Tools 或手动设置路径。
+`make test` 与 `make test:ui` 向 Runner 传递当前 Xcode 工具链目录，Git 夹具无需独立安装 Command Line Tools。
+宿主默认把该工具链的 `usr/bin` 放在 PATH 前端；zsh 登录使用本次测试的独立临时 `.zprofile`，
+避免个人启动脚本重排 PATH 及每条 Git 命令经过 `/usr/bin/git` 转发。
+仍使用真实 Git 与产品的登录环境解析、子进程管道及取消路径；显式 `TEST_RUNNER_PATH` 或 `TEST_RUNNER_ZDOTDIR` 保留调用者的配置。
+非 zsh 登录环境由其真实 shell 解析；Xcode IDE 直接运行 Scheme 不使用 Makefile 的临时 profile。
 
 临时主目录不等于 UserDefaults／钥匙串全部隔离。语言持久化等设置仍须独立登录账户或明确的按键恢复；
 进程内组件测试继续显式使用临时配置与 UserDefaults suite，
