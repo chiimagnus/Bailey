@@ -79,7 +79,7 @@ make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指
 ```
 
 本地迭代人工指定 `make test:类名1,类名2,...`（逗号分隔，不加空格）选择任意数量的宿主 XCTest 类；
-涉及共享组件时补测相关类。Makefile 只启动一次 Xcode，随后校验本次 `.xcresult` 中实际执行的测试方法。
+涉及共享组件时补测相关类。单组只启动一次 Xcode，混合串并行分组各启动一次，随后校验本次 `.xcresult` 中实际执行的测试方法。
 指定 `ONLY_TESTING` 时逐一核对选择器；无匹配方法、零项或全部跳过均报错，混合有效和无效选择器同样不能通过。
 结果保留在 DerivedData 的 `Logs/Test/` 下。`make test:ui` 单独执行整个 UI Test Target，
 不混入本机日常宿主测试。
@@ -93,6 +93,15 @@ UI 入口同样支持。普通 `make test` 仍先由 Xcode 增量构建，不用
 `TEST_RUN_FILE=.build/DerivedData-Dev/Build/Products/实际文件名.xctestrun`，
 直接运行 Xcode 生成的测试描述，避免重复解析工程与依赖。必须同时使用 `REUSE_TEST_BUILD=1`，
 保持构建参数不变；宿主和 UI 入口拒绝不匹配目标或配置的描述文件。
+
+宿主 `make test` 默认允许四个 Xcode 原生工作进程：仅 Makefile 中已验证隔离的宿主类并行，
+其它类串行；全量测试分别执行互斥的两组，选择性测试按相同边界分组。每组均检查真实结果，
+禁止执行排除的测试，混合无效选择器仍失败。只构建一次，第二组复用该构建。
+选择性测试不足两个已验证并行类时全部串行，避免无收益的进程启动。
+可使用 `TEST_WORKERS=8` 提高独立宿主类的吞吐量；单项性能测量与真实系统交互保持 `TEST_WORKERS=1`。
+显式启用覆盖率时默认串行，保留完整的覆盖率基线。
+并行分组的结果和覆盖率分别保存在两个 `.xcresult` 中，不把单组覆盖率视为全量。
+`make test:ui` 只允许单个工作进程。
 
 ## CI 测试
 

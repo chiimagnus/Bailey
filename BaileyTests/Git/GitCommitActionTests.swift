@@ -3,9 +3,9 @@ import XCTest
 @testable import Bailey
 
 @MainActor
-final class GitCommitActionTests: XCTestCase {
-    private var directory: URL!
-    private var model: GitStatusModel!
+class GitCommitActionFixture: XCTestCase {
+    fileprivate var directory: URL!
+    fileprivate var model: GitStatusModel!
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -22,7 +22,7 @@ final class GitCommitActionTests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
-    private func git(_ arguments: [String]) throws -> String {
+    fileprivate func git(_ arguments: [String]) throws -> String {
         let result = GitCommandExecution.run(arguments, in: directory.path, timeout: 15)
         guard result.status == 0 else {
             XCTFail(result.stderr)
@@ -31,14 +31,14 @@ final class GitCommitActionTests: XCTestCase {
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func commit(_ subject: String, text: String) throws -> String {
+    fileprivate func commit(_ subject: String, text: String) throws -> String {
         try text.write(to: directory.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
         _ = try git(["add", "."])
         _ = try git(["commit", "-qm", subject])
         return try git(["rev-parse", "HEAD"])
     }
 
-    private func settle() async throws {
+    fileprivate func settle() async throws {
         let deadline = Date().addingTimeInterval(12)
         while !model.hasResolvedStatus || model.isBusy || model.isRefreshing {
             guard Date() < deadline else { throw WorkspaceError.timedOut }
@@ -46,13 +46,13 @@ final class GitCommitActionTests: XCTestCase {
         }
     }
 
-    private func target(_ hash: String) async throws -> GitStatusModel.RecentCommit {
+    fileprivate func target(_ hash: String) async throws -> GitStatusModel.RecentCommit {
         model.sync(root: directory.path)
         try await settle()
         return try XCTUnwrap(model.recentCommits.first { $0.hash == hash })
     }
 
-    private func linkedGit(_ arguments: [String], in linked: URL) throws -> String {
+    fileprivate func linkedGit(_ arguments: [String], in linked: URL) throws -> String {
         let result = GitCommandExecution.run(arguments, in: linked.path, timeout: 15)
         guard result.status == 0 else {
             XCTFail(result.stderr)
@@ -61,7 +61,7 @@ final class GitCommitActionTests: XCTestCase {
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func linkedCommit(_ subject: String, in linked: URL) throws -> String {
+    fileprivate func linkedCommit(_ subject: String, in linked: URL) throws -> String {
         let file = subject + ".txt"
         try (subject + "\n").write(
             to: linked.appendingPathComponent(file), atomically: true, encoding: .utf8
@@ -71,6 +71,10 @@ final class GitCommitActionTests: XCTestCase {
         return try linkedGit(["rev-parse", "HEAD"], in: linked)
     }
 
+}
+
+@MainActor
+final class GitWorktreeCommitActionTests: GitCommitActionFixture {
     func testSharedHistorySquashChangesOnlyTheExplicitlyChosenWorktree() async throws {
         let first = try commit("shared first", text: "first\n")
         let second = try commit("shared second", text: "second\n")
@@ -366,6 +370,10 @@ final class GitCommitActionTests: XCTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), mainHead)
     }
 
+}
+
+@MainActor
+final class GitBatchCommitActionTests: GitCommitActionFixture {
     func testBatchCherryPickUsesAncestryOrderAndKeepsCompleteChanges() async throws {
         let original = try git(["rev-parse", "HEAD"])
         _ = try git(["switch", "-qc", "topic"])
@@ -527,6 +535,10 @@ final class GitCommitActionTests: XCTestCase {
         XCTAssertEqual(try git(["status", "--porcelain=v1"]), "")
     }
 
+}
+
+@MainActor
+final class GitSquashCommitActionTests: GitCommitActionFixture {
     func testSquashHeadCommitsKeepsExactTreeAndOldestAuthor() async throws {
         let root = try git(["rev-parse", "HEAD"])
         _ = try git(["config", "user.name", "New Committer"])
@@ -711,6 +723,10 @@ final class GitCommitActionTests: XCTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), merge)
     }
 
+}
+
+@MainActor
+final class GitCommitActionTests: GitCommitActionFixture {
     func testCheckoutAndRevertUseSelectedCommitIncludingRoot() async throws {
         let root = try git(["rev-parse", "HEAD"])
         let second = try commit("second", text: "second\n")
@@ -998,6 +1014,10 @@ final class GitCommitActionTests: XCTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), external)
     }
 
+}
+
+@MainActor
+final class GitCommitProjectResolutionTests: XCTestCase {
     func testProjectResolutionCannotAuthorizeOldRepositorySnapshot() async throws {
         func awaitState(_ condition: () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(10)

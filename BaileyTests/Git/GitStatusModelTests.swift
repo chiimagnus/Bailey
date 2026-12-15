@@ -107,10 +107,7 @@ final class GitStatusModelTests: XCTestCase {
         func write(_ name: String, _ text: String) throws {
             try Data(text.utf8).write(to: root.appendingPathComponent(name))
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Stats fixture"])
-        try git(["config", "user.email", "stats@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Stats fixture", email: "stats@invalid")
         try write("dual.swift", "base\nold\nkeep\n")
         try write("deleted.txt", "first\nsecond\n")
         try write("rename-old.txt", "unchanged\n")
@@ -162,11 +159,8 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: root.path, timeout: 15)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        git(["init", "-q", "-b", "main"])
-        git(["config", "user.name", "Tooltip fixture"])
-        git(["config", "user.email", "tooltip@invalid"])
-        git(["config", "commit.gpgsign", "false"])
-        git(["config", "core.hooksPath", "/dev/null"])
+        try initializeGitFixture(in: root, name: "Tooltip fixture",
+                                 email: "tooltip@invalid", hooksPath: "/dev/null")
         let file = root.appendingPathComponent("中文.txt")
         try Data("before\n".utf8).write(to: file)
         git(["add", "-A"])
@@ -225,10 +219,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = git(["init", "-q", "-b", "main"])
-        _ = git(["config", "user.name", "Bailey Test"])
-        _ = git(["config", "user.email", "bailey@example.invalid"])
-        _ = git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: repo, name: "Bailey Test", email: "bailey@example.invalid")
         try Data("base\n".utf8).write(to: repo.appendingPathComponent("test.txt"))
         _ = git(["add", "test.txt"])
         _ = git(["commit", "-qm", "base"])
@@ -288,10 +279,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = git(["init", "-q", "-b", "main"])
-        _ = git(["config", "user.name", "Bailey Test"])
-        _ = git(["config", "user.email", "bailey@example.invalid"])
-        _ = git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: repo, name: "Bailey Test", email: "bailey@example.invalid")
         _ = git(["commit", "-qm", "pushed tip", "--allow-empty"])
         let pushed = git(["rev-parse", "HEAD"])
         let endpoint = "https://github.com/fork/fixture.git"
@@ -908,10 +896,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout
         }
-        _ = git(["init", "-q", "-b", "main"])
-        _ = git(["config", "user.name", "SCM Selection"])
-        _ = git(["config", "user.email", "scm@invalid"])
-        _ = git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "SCM Selection", email: "scm@invalid")
         let file = directory.appendingPathComponent("tracked.txt")
         try Data("before\n".utf8).write(to: file)
         _ = git(["add", "tracked.txt"])
@@ -1050,10 +1035,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = git(["init", "-q", "-b", "main"])
-        _ = git(["config", "user.name", "Navigation"])
-        _ = git(["config", "user.email", "graph@invalid"])
-        _ = git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Navigation", email: "graph@invalid")
         try Data("base".utf8).write(to: directory.appendingPathComponent("base.txt"))
         _ = git(["add", "."])
         _ = git(["commit", "-qm", "base"])
@@ -1230,10 +1212,7 @@ final class GitStatusModelTests: XCTestCase {
             let run = GitCommandExecution.run(args, in: primary.path)
             XCTAssertEqual(run.status, 0, "\(args): \(run.stderr)")
         }
-        git(["init", "-q", "-b", "main"])
-        git(["config", "user.name", "Worktree Watch Test"])
-        git(["config", "user.email", "watch@invalid"])
-        git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: primary, name: "Worktree Watch Test", email: "watch@invalid")
         git(["commit", "--allow-empty", "-qm", "initial"])
         git(["worktree", "add", "-qb", "feature", linked.path])
 
@@ -1479,10 +1458,7 @@ final class GitStatusModelTests: XCTestCase {
         func write(_ text: String) throws {
             try Data(text.utf8).write(to: directory.appendingPathComponent("tracked.txt"))
         }
-        _ = try git(["init", "-q"])
-        _ = try git(["config", "user.name", "Bailey Test"])
-        _ = try git(["config", "user.email", "test@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Bailey Test", email: "test@invalid", initArguments: [])
         try write("original\n")
         _ = try git(["add", "."])
         _ = try git(["commit", "-m", "initial"])
@@ -1559,10 +1535,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .newlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Discard Safety"])
-        _ = try git(["config", "user.email", "tests@example.invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Discard Safety", email: "tests@example.invalid")
         let affected = directory.appendingPathComponent("affected.txt")
         let unrelated = directory.appendingPathComponent("unrelated.txt")
         try "baseline\n".write(to: affected, atomically: true, encoding: .utf8)
@@ -1657,10 +1630,7 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: directory.path, timeout: 10)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Scoped Diff Test"])
-        try git(["config", "user.email", "tests@example.invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Scoped Diff Test", email: "tests@example.invalid")
         let a = directory.appendingPathComponent("a.txt")
         let b = directory.appendingPathComponent("b.txt")
         try "a-base\n".write(to: a, atomically: true, encoding: .utf8)
@@ -1708,10 +1678,8 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: directory.path, timeout: 10)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        try git(["init", "-q"])
-        try git(["config", "user.name", "Discard Review Test"])
-        try git(["config", "user.email", "test@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Discard Review Test",
+                                 email: "test@invalid", initArguments: [])
         let tracked = directory.appendingPathComponent("tracked.txt")
         try Data("original\n".utf8).write(to: tracked)
         try git(["add", "."])
@@ -2016,10 +1984,8 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: directory.path, timeout: 10)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        try git(["init", "-q"])
-        try git(["config", "user.name", "Remote Review Test"])
-        try git(["config", "user.email", "test@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Remote Review Test",
+                                 email: "test@invalid", initArguments: [])
         let tracked = directory.appendingPathComponent("tracked.txt")
         try Data("baseline".utf8).write(to: tracked)
         try git(["add", "."])
@@ -2399,10 +2365,7 @@ final class GitStatusModelTests: XCTestCase {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(content.utf8).write(to: file)
         }
-        git(["init", "-q", "-b", "main"])
-        git(["config", "user.name", "Decoration Test"])
-        git(["config", "user.email", "decor@invalid"])
-        git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Decoration Test", email: "decor@invalid")
         try write(".gitignore", "ignored/\nfoo/ignored.log\n")
         for path in ["foo/file.swift", "foobar/file.swift", "tracked/nested/first.swift",
                      "tracked/nested/second.swift", "tracked/dupe.swift", "tracked/delete.swift"] {
@@ -2508,10 +2471,7 @@ final class GitStatusModelTests: XCTestCase {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
-        git(["init", "-q", "-b", "main"])
-        git(["config", "user.name", "Conflict Test"])
-        git(["config", "user.email", "conflict@invalid"])
-        git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Conflict Test", email: "conflict@invalid")
         try write("nested/conflicted.txt", "original\n")
         try write("nested/modified.txt", "unchanged\n")
         git(["add", "-A"])
@@ -3180,10 +3140,8 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: directory.path)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        try git(["init", "-q"])
-        try git(["config", "user.name", "Git Recovery Test"])
-        try git(["config", "user.email", "test@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Git Recovery Test",
+                                 email: "test@invalid", initArguments: [])
         try "baseline\n".write(to: directory.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
         try "ignored.tmp\n".write(to: directory.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
         try "ignored contents".write(to: directory.appendingPathComponent("ignored.tmp"), atomically: true, encoding: .utf8)
@@ -4062,10 +4020,7 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: directory.path)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        try git(["init", "-q"])
-        try git(["config", "user.name", "Git Channel Test"])
-        try git(["config", "user.email", "test@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Git Channel Test", email: "test@invalid", initArguments: [])
         try "hello".write(to: directory.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
         try git(["add", "."])
         try git(["commit", "-qm", "baseline"])
@@ -4179,10 +4134,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Graph Test"])
-        _ = try git(["config", "user.email", "graph@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Graph Test", email: "graph@invalid")
         try "root".write(to: directory.appendingPathComponent("root.txt"), atomically: true, encoding: .utf8)
         _ = try git(["add", "."])
         _ = try git(["commit", "-qm", "root"])
@@ -4278,10 +4230,7 @@ final class GitStatusModelTests: XCTestCase {
             let result = GitCommandExecution.run(args, in: root.path, timeout: 10)
             XCTAssertEqual(result.status, 0, result.stderr)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Test"])
-        try git(["config", "user.email", "test@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Test", email: "test@invalid")
         try git(["commit", "--allow-empty", "-qm", "baseline"])
         try git(["worktree", "add", "-q", "-b", "feature", other.path, "HEAD"])
         try Data("other checkout untracked".utf8).write(
@@ -4338,10 +4287,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Working Tree Test"])
-        _ = try git(["config", "user.email", "worktrees@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Working Tree Test", email: "worktrees@invalid")
         try Data("base\n".utf8).write(to: main.appendingPathComponent("tracked.txt"))
         _ = try git(["add", "."])
         _ = try git(["commit", "-qm", "base"])
@@ -4438,10 +4384,8 @@ final class GitStatusModelTests: XCTestCase {
                     XCTAssertEqual(result.status, 0, result.stderr)
                     return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                _ = try git(["init", "-q", "--object-format=\(format)", "-b", "main"])
-                _ = try git(["config", "user.name", "Worktree History"])
-                _ = try git(["config", "user.email", "history@invalid"])
-                _ = try git(["config", "commit.gpgsign", "false"])
+                try initializeGitFixture(in: main, name: "Worktree History",
+                                         email: "history@invalid", initArguments: ["--object-format=\(format)", "-b", "main"])
                 _ = try git(["commit", "--allow-empty", "-qm", "base"])
                 let base = try git(["rev-parse", "HEAD"])
                 _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
@@ -4602,10 +4546,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = git(["init", "-q", "-b", "main"])
-        _ = git(["config", "user.name", "Linked HEAD Event"])
-        _ = git(["config", "user.email", "head-event@invalid"])
-        _ = git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Linked HEAD Event", email: "head-event@invalid")
         _ = git(["commit", "--allow-empty", "-qm", "base"])
         _ = git(["worktree", "add", "-q", "--detach", linked.path, "HEAD"])
         let original = git(["rev-parse", "HEAD"], at: linked)
@@ -4640,10 +4581,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Worktree Pages"])
-        _ = try git(["config", "user.email", "pages@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Worktree Pages", email: "pages@invalid")
         _ = try git(["commit", "--allow-empty", "-qm", "base"])
         let base = try git(["rev-parse", "HEAD"])
         _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
@@ -4702,10 +4640,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Unborn Worktree"])
-        _ = try git(["config", "user.email", "unborn@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Unborn Worktree", email: "unborn@invalid")
         _ = try git(["commit", "--allow-empty", "-qm", "base"])
         let base = try git(["rev-parse", "HEAD"])
         _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
@@ -4750,10 +4685,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Worktree Test"])
-        _ = try git(["config", "user.email", "worktree@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Worktree Test", email: "worktree@invalid")
         _ = try git(["commit", "--allow-empty", "-qm", "base"])
         _ = try git(["branch", "topic/review"])
         let oid = try git(["rev-parse", "refs/heads/topic/review"])
@@ -4921,10 +4853,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(run.status, 0, run.stderr)
             return run.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        git(["init", "-q", "-b", "main"])
-        git(["config", "user.name", "Worktree Test"])
-        git(["config", "user.email", "worktree@invalid"])
-        git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Worktree Test", email: "worktree@invalid")
         git(["commit", "--allow-empty", "-qm", "base"])
         git(["worktree", "add", "-q", "-b", "topic", linked.path])
         let model = GitStatusModel()
@@ -4952,10 +4881,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Diff Worktree Test"])
-        _ = try git(["config", "user.email", "worktree-diff@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Diff Worktree Test", email: "worktree-diff@invalid")
         try Data("baseline\n".utf8).write(to: main.appendingPathComponent("tracked.txt"))
         _ = try git(["add", "."])
         _ = try git(["commit", "-qm", "baseline"])
@@ -5043,10 +4969,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(run.status, 0, run.stderr)
             return run.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Git Graph"])
-        try git(["config", "user.email", "git-graph@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Git Graph", email: "git-graph@invalid")
         let baseline = "alpha\nbeta\ngamma\ndelta\nepsilon\n"
         try Data(baseline.utf8).write(to: main.appendingPathComponent("before.txt"))
         try git(["add", "before.txt"])
@@ -5130,10 +5053,8 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "--object-format=sha256", "-b", "main"])
-        _ = try git(["config", "user.name", "Graph SHA256 Test"])
-        _ = try git(["config", "user.email", "sha256@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "Graph SHA256 Test",
+                                 email: "sha256@invalid", initArguments: ["--object-format=sha256", "-b", "main"])
         _ = try git(["commit", "--allow-empty", "-qm", "root"])
         _ = try git(["switch", "-qc", "修复/topic,β"])
         _ = try git(["commit", "--allow-empty", "-qm", "side"])
@@ -5393,10 +5314,7 @@ final class GitStatusModelTests: XCTestCase {
             XCTAssertEqual(result.status, 0, result.stderr)
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "History Test"])
-        _ = try git(["config", "user.email", "history@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: directory, name: "History Test", email: "history@invalid")
         _ = try git(["commit", "--allow-empty", "-qm", "first"])
         let selected = try git(["rev-parse", "HEAD"])
         _ = try git(["commit", "--allow-empty", "-qm", "second"])

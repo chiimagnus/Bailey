@@ -16,19 +16,28 @@ def cases(nodes):
 
 
 def main():
-    bundle, selectors = sys.argv[1:]
+    bundle, selectors = sys.argv[1:3]
+    excluded = sys.argv[3].split() if len(sys.argv) > 3 else []
+    selectors = selectors.split()
     result = json.loads(subprocess.check_output([
         "xcrun", "xcresulttool", "get", "test-results", "tests",
         "--path", bundle, "--compact",
     ], text=True))
     actual = dict(cases(result["testNodes"]))
-    missing = [selector for selector in selectors.split()
-               if not any(method == selector or method.startswith(selector + "/")
-                          for method in actual)]
+    def matches(method, selector):
+        return method == selector or method.startswith(selector + "/")
+
+    missing = [selector for selector in selectors
+               if not any(matches(method, selector) for method in actual)]
     if missing:
         sys.exit("Unmatched XCTest selector: " + ", ".join(missing))
     if not actual:
         sys.exit("No XCTest methods executed")
+    unexpected = [method for method in actual
+                  if any(matches(method, selector) for selector in excluded)
+                  or (selectors and not any(matches(method, selector) for selector in selectors))]
+    if unexpected:
+        sys.exit("Unexpected XCTest methods executed: " + ", ".join(unexpected))
     skipped = sum(node["result"] == "Skipped" for node in actual.values())
     passed = sum(node["result"] == "Passed" for node in actual.values())
     print(f"XCTest methods: {len(actual)}; passed: {passed}; skipped: {skipped}")
