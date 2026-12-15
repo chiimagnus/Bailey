@@ -230,6 +230,7 @@ Merge 标题通常保持较弱对比度，悬停时恢复正常对比度；展�
 父边与轨道连续性从实际发布的行一次扫描建立区间索引，逐条核对全部边；独立小型组合矩阵对照原逐行扫描规则。
 原生 Canvas 像素核对深浅色、展开子行下的分页延续；
 真实 Git 分页及浅克隆边界由 `GitHistoryPagingTests`、`GitWorktreeHistoryTests` 与 `GitStatusModelTests` 核对；
+只读工作树历史矩阵在每个对象格式的同一真实仓库中逐阶段核对本机与受控远端的独立模型，外部变更只由夹具发布一次。
 `GitGraphPaletteTests`、`GitGraphReferenceGroupTests`、`GitGraphWorktreePresentationTests`
 分别验证颜色、引用分组和 Worktree 路径与状态。
 `GitPanelVisibilityTests` 核对真实 Dock、离屏刷新、连续 Commit／Amend、48 组布局极值、
