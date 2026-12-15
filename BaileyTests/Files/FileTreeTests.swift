@@ -111,6 +111,27 @@ class FileTreeFixture: XCTestCase {
         XCTFail(description)
     }
 
+    // These capacity fixtures need real, distinct empty files, not repeated
+    // Foundation URL resolution and attribute handling for each creation.
+    fileprivate func createEmptyFiles(in directory: URL, count: Int,
+                                      named name: (Int) -> String) throws {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSFilePathErrorKey: directory.path])
+        }
+        defer { close(fd) }
+        for index in 0..<count {
+            let filename = name(index)
+            let child = openat(fd, filename, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode_t(0o666))
+            guard child >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                              userInfo: [NSFilePathErrorKey: directory.appendingPathComponent(filename).path])
+            }
+            close(child)
+        }
+    }
+
     fileprivate var fixture: URL!
     fileprivate let backend = LocalWorkspaceBackend.shared
 
@@ -563,7 +584,6 @@ final class FileTreeTests: FileTreeFixture {
             throw XCTSkip("Set BAILEY_FILES_EVENT_BENCHMARK=1 to measure event bursts")
         }
         let manager = FileManager.default
-        let empty = Data()
         func summary(_ measurements: [Double]) -> String {
             let sorted = measurements.sorted()
             return String(format: "%.3f/%.3f/%.3f", (sorted[14] + sorted[15]) / 2, sorted[28], sorted[29])
@@ -571,9 +591,7 @@ final class FileTreeTests: FileTreeFixture {
         for capacity in [1_000, 10_000, 100_000] {
             let root = fixture.appendingPathComponent("event-content-\(capacity)")
             try manager.createDirectory(at: root, withIntermediateDirectories: true)
-            for index in 0..<capacity {
-                try empty.write(to: root.appendingPathComponent("entry-\(index).swift"))
-            }
+            try createEmptyFiles(in: root, count: capacity) { "entry-\($0).swift" }
             let backend = CountingFileBackend()
             let tree = FileTreeModel()
             let loaded = await tree.sync(root: root.path, backend: backend)
@@ -604,9 +622,7 @@ final class FileTreeTests: FileTreeFixture {
         let folders = ["left", "right"].map { root.appendingPathComponent($0) }
         for folder in folders {
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            for index in 0..<3_000 {
-                try empty.write(to: folder.appendingPathComponent("entry-\(index).swift"))
-            }
+            try createEmptyFiles(in: folder, count: 3_000) { "entry-\($0).swift" }
         }
         let backend = CountingFileBackend()
         let tree = FileTreeModel()
@@ -1223,14 +1239,7 @@ final class FileTreeTests: FileTreeFixture {
             let root = scaleRoot.appendingPathComponent(String(capacity))
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let createdAt = Date()
-            for index in 0..<capacity {
-                let name = String(format: "entry-%06d.swift", index)
-                let path = root.appendingPathComponent(name).path
-                guard FileManager.default.createFile(atPath: path, contents: Data()) else {
-                    XCTFail("Could not create the actual test file at \(path)")
-                    return
-                }
-            }
+            try createEmptyFiles(in: root, count: capacity) { String(format: "entry-%06d.swift", $0) }
             let createSeconds = Date().timeIntervalSince(createdAt)
             let application = WorkspaceApplication()
             let manager = application.makeWindow()
@@ -1969,10 +1978,7 @@ final class FileTreeTests: FileTreeFixture {
         for count in [1_000, 30_000] {
             let root = fixture.appendingPathComponent("command-targets-\(count)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            for index in 0..<count {
-                let name = String(format: "file-%06d.txt", index)
-                try Data().write(to: root.appendingPathComponent(name))
-            }
+            try createEmptyFiles(in: root, count: count) { String(format: "file-%06d.txt", $0) }
             let tree = FileTreeModel()
             await tree.sync(root: root.path, backend: LocalWorkspaceBackend.shared)
             XCTAssertEqual(tree.items.count, count)
@@ -2012,9 +2018,7 @@ final class FileTreeTests: FileTreeFixture {
         let folders = ["first", "second"].map { root.appendingPathComponent($0) }
         for folder in folders {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for index in 0..<3_000 {
-                try Data().write(to: folder.appendingPathComponent("file-\(index).swift"))
-            }
+            try createEmptyFiles(in: folder, count: 3_000) { "file-\($0).swift" }
         }
         let counting = CountingFileBackend()
         let tree = FileTreeModel()
@@ -2049,9 +2053,7 @@ final class FileTreeTests: FileTreeFixture {
         let folders = (0..<12).map { root.appendingPathComponent("folder-\($0)") }
         for folder in folders {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for index in 0..<1_000 {
-                try Data().write(to: folder.appendingPathComponent("file-\(index).swift"))
-            }
+            try createEmptyFiles(in: folder, count: 1_000) { "file-\($0).swift" }
         }
         let counting = CountingFileBackend()
         let tree = FileTreeModel()
@@ -5026,6 +5028,27 @@ final class FileTreeFinderImportTests: FileTreeFixture {
 
 @MainActor
 final class FileTreeCacheTests: FileTreeFixture {
+    func testCapacityFixtureCreatesDistinctRealFilesWithoutOverwriting() throws {
+        let names = ["plain.swift", "空 格.swift", "line\nbreak.swift", "👩‍🚀.swift"]
+        try createEmptyFiles(in: fixture, count: names.count) { names[$0] }
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.path)), Set(names))
+        var inodes = Set<ino_t>()
+        for name in names {
+            let path = fixture.appendingPathComponent(name).path
+            var info = Darwin.stat()
+            XCTAssertEqual(lstat(path, &info), 0)
+            XCTAssertEqual(info.st_mode & S_IFMT, S_IFREG)
+            XCTAssertEqual(info.st_size, 0)
+            XCTAssertEqual(info.st_nlink, 1)
+            XCTAssertTrue(inodes.insert(info.st_ino).inserted)
+        }
+        let existing = fixture.appendingPathComponent(names[0])
+        let bytes = Data("original".utf8)
+        try bytes.write(to: existing)
+        XCTAssertThrowsError(try createEmptyFiles(in: fixture, count: 1) { _ in names[0] })
+        XCTAssertEqual(try Data(contentsOf: existing), bytes)
+    }
+
     func testTreeExpansionDraftAndRename() async throws {
         let root = fixture.appendingPathComponent("root")
         let nested = root.appendingPathComponent("dir/inner")
