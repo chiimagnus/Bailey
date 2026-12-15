@@ -29,7 +29,10 @@ PARALLEL_HOST_CLASSES := GitBrowsingRecoveryTests GitCommitActionTests GitCommit
 	GitWorktreeCommitActionTests GitBatchCommitActionTests GitSquashCommitActionTests \
 	GitGraphReferenceGroupTests GitGraphSelectionTests GitHostedRemoteURLTests GitRemoteBranchActionTests \
 	GitRepositoryFixtureTests GitSmartCommitTests GitStashActionTests GitTagActionTests \
-	GitUncommittedActionTests GitWorkspaceActionTests ShortcutSearchTests SourceLineProjectionTests TunnelStoreTests
+	GitUncommittedActionTests GitWorkspaceActionTests ShortcutSearchTests SourceLineProjectionTests TunnelStoreTests \
+	GitConcurrentProjectTests GitDiffHunkTests GitNativeDialogTests GitScrollFocusTests GitGraphWorktreePresentationTests \
+	HighlightQueryCacheTests MarkdownNavigationTests NativeCodeClipViewTests NativeGlyphPainterTests \
+	SSHHostConfigurationTests RasterRegionDecoderTests TextEditDeltaTests
 PARALLEL_HOST_SELECTORS := $(addprefix BaileyTests/,$(PARALLEL_HOST_CLASSES))
 PARALLEL_HOST_PATTERNS := $(foreach T,$(PARALLEL_HOST_SELECTORS),$(T) $(T)/%)
 PARALLEL_SELECTION = $(filter $(PARALLEL_HOST_PATTERNS),$(ONLY_TESTING))
