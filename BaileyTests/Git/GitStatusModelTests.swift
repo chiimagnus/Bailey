@@ -4966,26 +4966,23 @@ final class GitGraphHistoryOrderTests: GitStatusFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Bailey-GraphSwitch-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let dates = [
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
+        ]
         @discardableResult
         func git(_ args: [String]) throws -> String {
-            let result = GitCommandExecution.runData(args, in: root.path, environment: [
-                "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
-                "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
-            ])
+            let result = GitCommandExecution.runData(args, in: root.path, environment: dates)
             XCTAssertEqual(result.status, 0, result.stderr)
             return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Graph Switch"])
-        try git(["config", "user.email", "graph@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Graph Switch", email: "graph@invalid")
         try git(["commit", "--allow-empty", "-qm", "root"])
         let base = try git(["rev-parse", "HEAD"])
         for name in ["main", "feature", "zebra"] {
-            if name != "main" { try git(["switch", "-qc", name, base]) }
-            for index in 0..<12 {
-                try git(["commit", "--allow-empty", "-qm", "\(name)-\(index)"])
-            }
+            try importGitFixtureHistory(in: root, commits: (0..<12).map {
+                GitFixtureCommit(message: "\(name)-\($0)")
+            }, parent: base, reference: "refs/heads/\(name)", environment: dates)
         }
         try git(["tag", "-a", "v1", "-m", "tag", base])
         try git(["update-ref", "refs/remotes/origin/main", "main"])
@@ -5023,6 +5020,7 @@ final class GitGraphHistoryOrderTests: GitStatusFixture {
         try await wait { !model.isRefreshing && !model.isLoadingMoreCommits }
         let full = model.graphCommits
         XCTAssertEqual(full.count, 37)
+        XCTAssertEqual(Set(full.map(\.date)).count, 1)
         XCTAssertEqual(Array(full.prefix(30)).map(\.hash), initial.map(\.hash))
         let expanded = cache.layout(for: full)
         XCTAssertEqual(Array(expanded.rows.prefix(30)).map(\.node), first.rows.map(\.node))
@@ -5056,26 +5054,24 @@ final class GitGraphHistoryOrderTests: GitStatusFixture {
         let right = fixture.appendingPathComponent("detached-right")
         try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
+        let dates = [
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
+        ]
         @discardableResult
         func git(_ args: [String], at root: URL = main) throws -> String {
-            let result = GitCommandExecution.runData(args, in: root.path, environment: [
-                "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
-                "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
-            ])
+            let result = GitCommandExecution.runData(args, in: root.path, environment: dates)
             XCTAssertEqual(result.status, 0, result.stderr)
             return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Graph Worktrees"])
-        try git(["config", "user.email", "graph@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Graph Worktrees", email: "graph@invalid")
         try git(["commit", "--allow-empty", "-qm", "base"])
         let base = try git(["rev-parse", "HEAD"])
         for root in [left, right] {
             try git(["worktree", "add", "-q", "--detach", root.path, base])
-            for index in 0..<4 {
-                try git(["commit", "--allow-empty", "-qm", "\(root.lastPathComponent)-\(index)"], at: root)
-            }
+            try importGitFixtureHistory(in: root, commits: (0..<4).map {
+                GitFixtureCommit(message: "\(root.lastPathComponent)-\($0)")
+            }, parent: base, reference: "HEAD", environment: dates)
             XCTAssertTrue(try git(["for-each-ref", "--contains", "HEAD"], at: root).isEmpty)
         }
         let refs = try git(["show-ref"])
