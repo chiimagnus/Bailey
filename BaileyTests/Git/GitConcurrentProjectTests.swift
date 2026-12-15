@@ -601,11 +601,9 @@ final class GitConcurrentProjectTests: XCTestCase {
         func repository(_ name: String) throws -> URL {
             let root = folder.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            for args in [["init", "-q", "-b", "main"], ["config", "user.name", "Concurrent fixture"],
-                         ["config", "user.email", "fixture@example.invalid"], ["config", "commit.gpgsign", "false"],
-                         ["config", "core.hooksPath", "/dev/null"], ["commit", "--allow-empty", "-qm", name]] {
-                _ = try git(args, in: root)
-            }
+            try initializeGitFixture(in: root, name: "Concurrent fixture", email: "fixture@example.invalid",
+                                     hooksPath: "/dev/null")
+            _ = try git(["commit", "--allow-empty", "-qm", name], in: root)
             return root
         }
         func hold(_ command: HeldRemote.Command, in root: URL) throws -> HeldRemote {
