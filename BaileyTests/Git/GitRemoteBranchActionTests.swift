@@ -13,11 +13,8 @@ final class GitRemoteBranchActionTests: XCTestCase {
             .appendingPathComponent("bailey-remote-menu-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         model = GitStatusModel()
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Remote Menu Test"])
-        _ = try git(["config", "user.email", "remote@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
-        _ = try git(["config", "core.hooksPath", "/dev/null"])
+        try initializeGitFixture(in: directory, name: "Remote Menu Test", email: "remote@invalid",
+                                 hooksPath: "/dev/null")
         _ = try git(["commit", "--allow-empty", "-qm", "base"])
     }
 
@@ -60,23 +57,6 @@ final class GitRemoteBranchActionTests: XCTestCase {
     private func refresh() async throws {
         model.sync(root: directory.path)
         try await settle()
-    }
-
-    func testRemoteURLParserUsesFetchAddressesAndSupportsCRLF() {
-        let output = """
-        origin\thttps://github.com/team/repo.git (fetch)
-        origin\tgit@github.com:team/repo.git (push)
-        mirror\tgit@gitee.com:team/repo.git (fetch)
-        mirror\tgit@gitee.com:team/repo.git (push)
-        """
-        let expected = [
-            "origin": "https://github.com/team/repo.git",
-            "mirror": "git@gitee.com:team/repo.git"
-        ]
-        XCTAssertEqual(GitStatusModel.parseRemoteURLs(output), expected)
-        XCTAssertEqual(GitStatusModel.parseRemoteURLs(
-            output.replacingOccurrences(of: "\n", with: "\r\n")
-        ), expected)
     }
 
     func testCheckoutRemoteCreatesTrackingBranchAtSelectedRemoteOID() async throws {

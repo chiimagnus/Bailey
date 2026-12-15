@@ -157,7 +157,9 @@ Git index／HEAD／Ref 和目标身份。逐项记录被删用例的原断言、
 需要前台原生输入的用例由运行环境保证焦点，不以窗口是否为 Key Window 决定跳过或放宽断言。
 只验证 mock 被调用、字段改变或事件送出，不足以守住最终结果。
 临时 Git 仓库若依赖固定分支名，应在 `git init -b` 时明确指定，
-不能依赖执行环境的 `init.defaultBranch`。
+不能依赖执行环境的 `init.defaultBranch`。存在重复配置的本机 Git 集成夹具优先使用 `initializeGitFixture`
+一次初始化独立仓库并一次写入固定的本地配置，保留实际 Git 对象格式及各测试的 Hook 策略；
+纯规则测试不创建仓库。
 
 具体测试入口按[功能索引](README.md#功能文档)查找各页「验证」；
 原生交互的环境与夹具见[测试环境](testing-environment.md)。

@@ -66,6 +66,23 @@ private actor SuspendedGitStatusBackend: WorkspaceBackend {
 final class GitStatusModelTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testRemoteURLParserUsesFetchAddressesAndSupportsCRLF() {
+        let output = """
+        origin\thttps://github.com/team/repo.git (fetch)
+        origin\tgit@github.com:team/repo.git (push)
+        mirror\tgit@gitee.com:team/repo.git (fetch)
+        mirror\tgit@gitee.com:team/repo.git (push)
+        """
+        let expected = [
+            "origin": "https://github.com/team/repo.git",
+            "mirror": "git@gitee.com:team/repo.git"
+        ]
+        XCTAssertEqual(GitStatusModel.parseRemoteURLs(output), expected)
+        XCTAssertEqual(GitStatusModel.parseRemoteURLs(
+            output.replacingOccurrences(of: "\n", with: "\r\n")
+        ), expected)
+    }
+
     func testHistoricalChangeDetailsPreserveCountsAndBinaryRenamePaths() throws {
         let bytes = Data("12\t3\tordinary.txt\u{0}0\t0\t\u{0}old\u{0}new\u{0}-\t-\t\u{0}old.bin\u{0}new.bin\u{0}2\t1\tUnicode 文\t件\n名.txt\u{0}".utf8)
         let details = try XCTUnwrap(GitStatusModel.parseHistoricalChangeDetails(bytes))

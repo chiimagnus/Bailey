@@ -11,11 +11,8 @@ final class GitCommitActionTests: XCTestCase {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         model = GitStatusModel()
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Commit Actions Test"])
-        _ = try git(["config", "user.email", "actions@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
-        _ = try git(["config", "core.hooksPath", "/dev/null"])
+        try initializeGitFixture(in: directory, name: "Commit Actions Test", email: "actions@invalid",
+                                 hooksPath: "/dev/null")
         _ = try commit("root", text: "root\n")
     }
 
@@ -72,38 +69,6 @@ final class GitCommitActionTests: XCTestCase {
         _ = try linkedGit(["add", "--", file], in: linked)
         _ = try linkedGit(["commit", "-qm", subject], in: linked)
         return try linkedGit(["rev-parse", "HEAD"], in: linked)
-    }
-
-    func testHistoryRewriteExposesEveryEligibleWorktreeWithoutGuessingAnOwner() {
-        let parents = [
-            "root": [String](), "first": ["root"], "second": ["first"],
-            "third": ["second"], "side": ["root"]
-        ]
-        let detached = GitStatusModel.WorktreeLocation(path: "/linked", headOID: "third", branch: nil)
-        let alternate = GitStatusModel.WorktreeLocation(path: "/other", headOID: "third", branch: "other")
-        func candidates(_ selected: [String], kind: GitStatusModel.HistoryRewriteKind,
-                        head: String = "root", others: [GitStatusModel.WorktreeLocation] = [detached])
-            -> [GitStatusModel.WorktreeTarget] {
-            GitStatusModel.historyRewriteTargets(
-                selected: selected, kind: kind, head: head,
-                root: "/main", worktrees: others, parents: parents
-            )
-        }
-        XCTAssertEqual(candidates(["second", "first"], kind: .drop), [.worktree(detached)])
-        XCTAssertEqual(candidates(["second", "first"], kind: .squash), [.worktree(detached)])
-        XCTAssertEqual(candidates(["first"], kind: .drop), [.worktree(detached)])
-        XCTAssertEqual(
-            candidates(["second", "first"], kind: .drop, head: "third"),
-            [.current, .worktree(detached)]
-        )
-        XCTAssertEqual(
-            candidates(["second", "first"], kind: .drop, others: [detached, alternate]),
-            [.worktree(detached), .worktree(alternate)]
-        )
-        XCTAssertTrue(candidates(["second", "side"], kind: .squash).isEmpty)
-        var locked = detached
-        locked.isLocked = true
-        XCTAssertTrue(candidates(["second", "first"], kind: .drop, others: [locked]).isEmpty)
     }
 
     func testSharedHistorySquashChangesOnlyTheExplicitlyChosenWorktree() async throws {
@@ -401,24 +366,6 @@ final class GitCommitActionTests: XCTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), mainHead)
     }
 
-    func testBatchCommitOrderPreservesAncestryAndReversesRevertOrder() {
-        func commit(_ hash: String, parents: [String]) -> GitStatusModel.RecentCommit {
-            .init(hash: hash, shortHash: hash, subject: hash,
-                  author: "Tester", date: .now, parentHashes: parents,
-                  references: [])
-        }
-        let commits = [
-            commit("side2", parents: ["side1"]), commit("main2", parents: ["main1"]),
-            commit("main1", parents: ["root"]), commit("side1", parents: ["root"]),
-        ]
-        XCTAssertEqual(GitStatusModel.orderedBatchCommits(
-            ["main2", "side2", "side1", "main1"], from: commits, reverse: false
-        ), ["side1", "main1", "main2", "side2"])
-        XCTAssertEqual(GitStatusModel.orderedBatchCommits(
-            ["main2", "side2", "side1", "main1"], from: commits, reverse: true
-        ), ["side2", "main2", "main1", "side1"])
-    }
-
     func testBatchCherryPickUsesAncestryOrderAndKeepsCompleteChanges() async throws {
         let original = try git(["rev-parse", "HEAD"])
         _ = try git(["switch", "-qc", "topic"])
@@ -578,61 +525,6 @@ final class GitCommitActionTests: XCTestCase {
         XCTAssertEqual(try git(["show", "HEAD:kept.txt"]), "kept")
         XCTAssertEqual(try git(["show", "HEAD:tracked.txt"]), "root")
         XCTAssertEqual(try git(["status", "--porcelain=v1"]), "")
-    }
-
-    func testBatchDropRejectsForksAndNoncontiguousHistory() {
-        let linear = ["root": [String](), "a": ["root"], "b": ["a"], "c": ["b"], "head": ["c"]]
-        XCTAssertNotNil(GitStatusModel.batchDropPlan(
-            selected: ["a", "b"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.batchDropPlan(
-            selected: ["root", "a"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.batchDropPlan(
-            selected: ["a", "c"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.batchDropPlan(
-            selected: ["a", "b"], head: "head",
-            parents: linear.merging(["fork": ["a"]]) { _, new in new }
-        ))
-    }
-
-    func testSquashPlanOnlyAcceptsAContinuousLinearPartOfHead() {
-        let linear = [
-            "root": [String](), "a": ["root"], "b": ["a"], "c": ["b"], "head": ["c"],
-        ]
-        let expected = GitStatusModel.SquashPlan(
-            newest: "c", oldest: "b", parent: "a", newerCount: 1
-        )
-        XCTAssertEqual(GitStatusModel.squashPlan(
-            selected: ["b", "c"], head: "head", parents: linear
-        ), expected)
-        XCTAssertEqual(GitStatusModel.squashPlan(
-            selected: ["c", "b"], head: "head", parents: linear
-        ), expected)
-        XCTAssertEqual(GitStatusModel.squashPlan(
-            selected: ["root", "a"], head: "head", parents: linear
-        )?.parent, nil)
-        XCTAssertNil(GitStatusModel.squashPlan(
-            selected: ["a", "c"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.squashPlan(
-            selected: ["a", "missing"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.squashPlan(
-            selected: ["a"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.squashPlan(
-            selected: ["b", "b"], head: "head", parents: linear
-        ))
-        XCTAssertNil(GitStatusModel.squashPlan(
-            selected: ["a", "b"], head: "head",
-            parents: linear.merging(["head": ["c", "other"]]) { _, new in new }
-        ))
-        XCTAssertNil(GitStatusModel.squashPlan(
-            selected: ["a", "b"], head: "head",
-            parents: linear.merging(["b": ["a", "other"]]) { _, new in new }
-        ))
     }
 
     func testSquashHeadCommitsKeepsExactTreeAndOldestAuthor() async throws {
@@ -842,25 +734,6 @@ final class GitCommitActionTests: XCTestCase {
         try await settle()
         XCTAssertNil(model.lastError)
         XCTAssertEqual(try git(["ls-tree", "--name-only", "HEAD"]), "")
-    }
-
-    func testDropEligibilityUsesChildrenAndHeadNotReferenceCount() {
-        let linear = ["root": [String](), "second": ["root"], "third": ["second"], "head": ["third"]]
-        XCTAssertTrue(GitStatusModel.dropCommitPossible("second", head: "head", parents: linear))
-        XCTAssertTrue(GitStatusModel.dropCommitPossible("head", head: "head", parents: linear))
-        XCTAssertFalse(GitStatusModel.dropCommitPossible("root", head: "head", parents: linear))
-        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "unknown", parents: linear))
-        var forked = linear
-        forked["side"] = ["second"]
-        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "head", parents: forked))
-        var merged = linear
-        merged["head"] = ["third", "second"]
-        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "head", parents: merged))
-        var beyondHead = linear
-        beyondHead["later"] = ["head"]
-        XCTAssertTrue(GitStatusModel.dropCommitPossible("second", head: "head", parents: beyondHead))
-        beyondHead["later"] = ["head", "third"]
-        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "head", parents: beyondHead))
     }
 
     func testDropRewritesHeadAndRespectsConfiguredUpdateRefsWithTags() async throws {
@@ -1180,5 +1053,132 @@ final class GitCommitActionTests: XCTestCase {
         manager.syncGitStatus(model)
         try await awaitState { model.matchesPanelTarget(firstIdentity) && !model.isRefreshing }
         XCTAssertFalse(model.isCurrent(oldTarget), "Switching away and back must not revive an old confirmation")
+    }
+}
+
+@MainActor
+final class GitCommitPolicyTests: XCTestCase {
+    func testHistoryRewriteExposesEveryEligibleWorktreeWithoutGuessingAnOwner() {
+        let parents = [
+            "root": [String](), "first": ["root"], "second": ["first"],
+            "third": ["second"], "side": ["root"]
+        ]
+        let detached = GitStatusModel.WorktreeLocation(path: "/linked", headOID: "third", branch: nil)
+        let alternate = GitStatusModel.WorktreeLocation(path: "/other", headOID: "third", branch: "other")
+        func candidates(_ selected: [String], kind: GitStatusModel.HistoryRewriteKind,
+                        head: String = "root", others: [GitStatusModel.WorktreeLocation] = [detached])
+            -> [GitStatusModel.WorktreeTarget] {
+            GitStatusModel.historyRewriteTargets(
+                selected: selected, kind: kind, head: head,
+                root: "/main", worktrees: others, parents: parents
+            )
+        }
+        XCTAssertEqual(candidates(["second", "first"], kind: .drop), [.worktree(detached)])
+        XCTAssertEqual(candidates(["second", "first"], kind: .squash), [.worktree(detached)])
+        XCTAssertEqual(candidates(["first"], kind: .drop), [.worktree(detached)])
+        XCTAssertEqual(
+            candidates(["second", "first"], kind: .drop, head: "third"),
+            [.current, .worktree(detached)]
+        )
+        XCTAssertEqual(
+            candidates(["second", "first"], kind: .drop, others: [detached, alternate]),
+            [.worktree(detached), .worktree(alternate)]
+        )
+        XCTAssertTrue(candidates(["second", "side"], kind: .squash).isEmpty)
+        var locked = detached
+        locked.isLocked = true
+        XCTAssertTrue(candidates(["second", "first"], kind: .drop, others: [locked]).isEmpty)
+    }
+
+    func testBatchCommitOrderPreservesAncestryAndReversesRevertOrder() {
+        func commit(_ hash: String, parents: [String]) -> GitStatusModel.RecentCommit {
+            .init(hash: hash, shortHash: hash, subject: hash,
+                  author: "Tester", date: .now, parentHashes: parents,
+                  references: [])
+        }
+        let commits = [
+            commit("side2", parents: ["side1"]), commit("main2", parents: ["main1"]),
+            commit("main1", parents: ["root"]), commit("side1", parents: ["root"]),
+        ]
+        XCTAssertEqual(GitStatusModel.orderedBatchCommits(
+            ["main2", "side2", "side1", "main1"], from: commits, reverse: false
+        ), ["side1", "main1", "main2", "side2"])
+        XCTAssertEqual(GitStatusModel.orderedBatchCommits(
+            ["main2", "side2", "side1", "main1"], from: commits, reverse: true
+        ), ["side2", "main2", "main1", "side1"])
+    }
+
+    func testBatchDropRejectsForksAndNoncontiguousHistory() {
+        let linear = ["root": [String](), "a": ["root"], "b": ["a"], "c": ["b"], "head": ["c"]]
+        XCTAssertNotNil(GitStatusModel.batchDropPlan(
+            selected: ["a", "b"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.batchDropPlan(
+            selected: ["root", "a"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.batchDropPlan(
+            selected: ["a", "c"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.batchDropPlan(
+            selected: ["a", "b"], head: "head",
+            parents: linear.merging(["fork": ["a"]]) { _, new in new }
+        ))
+    }
+
+    func testSquashPlanOnlyAcceptsAContinuousLinearPartOfHead() {
+        let linear = [
+            "root": [String](), "a": ["root"], "b": ["a"], "c": ["b"], "head": ["c"],
+        ]
+        let expected = GitStatusModel.SquashPlan(
+            newest: "c", oldest: "b", parent: "a", newerCount: 1
+        )
+        XCTAssertEqual(GitStatusModel.squashPlan(
+            selected: ["b", "c"], head: "head", parents: linear
+        ), expected)
+        XCTAssertEqual(GitStatusModel.squashPlan(
+            selected: ["c", "b"], head: "head", parents: linear
+        ), expected)
+        XCTAssertEqual(GitStatusModel.squashPlan(
+            selected: ["root", "a"], head: "head", parents: linear
+        )?.parent, nil)
+        XCTAssertNil(GitStatusModel.squashPlan(
+            selected: ["a", "c"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.squashPlan(
+            selected: ["a", "missing"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.squashPlan(
+            selected: ["a"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.squashPlan(
+            selected: ["b", "b"], head: "head", parents: linear
+        ))
+        XCTAssertNil(GitStatusModel.squashPlan(
+            selected: ["a", "b"], head: "head",
+            parents: linear.merging(["head": ["c", "other"]]) { _, new in new }
+        ))
+        XCTAssertNil(GitStatusModel.squashPlan(
+            selected: ["a", "b"], head: "head",
+            parents: linear.merging(["b": ["a", "other"]]) { _, new in new }
+        ))
+    }
+
+    func testDropEligibilityUsesChildrenAndHeadNotReferenceCount() {
+        let linear = ["root": [String](), "second": ["root"], "third": ["second"], "head": ["third"]]
+        XCTAssertTrue(GitStatusModel.dropCommitPossible("second", head: "head", parents: linear))
+        XCTAssertTrue(GitStatusModel.dropCommitPossible("head", head: "head", parents: linear))
+        XCTAssertFalse(GitStatusModel.dropCommitPossible("root", head: "head", parents: linear))
+        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "unknown", parents: linear))
+        var forked = linear
+        forked["side"] = ["second"]
+        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "head", parents: forked))
+        var merged = linear
+        merged["head"] = ["third", "second"]
+        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "head", parents: merged))
+        var beyondHead = linear
+        beyondHead["later"] = ["head"]
+        XCTAssertTrue(GitStatusModel.dropCommitPossible("second", head: "head", parents: beyondHead))
+        beyondHead["later"] = ["head", "third"]
+        XCTAssertFalse(GitStatusModel.dropCommitPossible("second", head: "head", parents: beyondHead))
     }
 }

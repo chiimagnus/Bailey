@@ -11,10 +11,7 @@ final class GitStashActionTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("bailey-stash-actions-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         model = GitStatusModel()
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Stash Test"])
-        try git(["config", "user.email", "stash@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Stash Test", email: "stash@invalid")
         try write("a.txt", "base a\n"); try write("b.txt", "base b\n")
         try git(["add", "."]); try git(["commit", "-qm", "base"])
     }

@@ -11,16 +11,9 @@ final class NativeGitHistoryFileTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-history-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for args in [
-            ["init", "-q", "-b", "main"] + (objectFormat.map { ["--object-format=" + $0] } ?? []),
-            ["config", "user.name", "History"],
-            ["config", "user.email", "history@example.invalid"],
-            ["config", "commit.gpgsign", "false"],
-            ["config", "core.hooksPath", "/dev/null"],
-        ] {
-            let result = GitCommandExecution.run(args, in: directory.path)
-            XCTAssertEqual(result.status, 0, result.stderr)
-        }
+        try initializeGitFixture(in: directory, name: "History", email: "history@example.invalid",
+                                 hooksPath: "/dev/null",
+                                 initArguments: ["-b", "main"] + (objectFormat.map { ["--object-format=" + $0] } ?? []))
         return directory
     }
 

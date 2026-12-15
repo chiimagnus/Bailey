@@ -72,11 +72,8 @@ final class GitBranchActionTests: XCTestCase {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("bailey-branch-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         model = GitStatusModel()
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Branch Test"])
-        _ = try git(["config", "user.email", "branch@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
-        _ = try git(["config", "core.hooksPath", "/dev/null"])
+        try initializeGitFixture(in: directory, name: "Branch Test", email: "branch@invalid",
+                                 hooksPath: "/dev/null")
         _ = try git(["commit", "--allow-empty", "-qm", "root"])
     }
 

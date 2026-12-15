@@ -11,10 +11,7 @@ final class GitWorkspaceActionTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("bailey-workspace-actions-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         model = GitStatusModel()
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Workspace Test"])
-        try git(["config", "user.email", "workspace@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Workspace Test", email: "workspace@invalid")
     }
 
     override func tearDown() async throws {

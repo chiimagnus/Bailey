@@ -226,7 +226,8 @@ Tag 右键根据 Git 的实际对象类型显示「查看详情」（仅带注�
 
 ## 验证
 
-`GitCommitActionTests` 使用真实仓库核对批量 Cherry-pick、Revert、Drop、Squash 的依赖顺序、
+`GitCommitPolicyTests` 直接核对历史拓扑、依赖顺序与操作资格，无需初始化仓库。
+`GitCommitActionTests` 使用真实仓库核对批量 Cherry-pick、Revert、Drop、Squash 的实际顺序、
 HEAD、作者、文件树、提交数、索引选项、非法拓扑与过期目标拒绝，以及部分冲突后的原生 Abort 恢复。
 `GitBranchActionTests`、`GitTagActionTests`、`GitWorkspaceActionTests` 验证相应操作的真实结果；
 `GitRemoteBranchActionTests` 核对确认期间 Fetch 目标变化、Force 重试与正常快进；
