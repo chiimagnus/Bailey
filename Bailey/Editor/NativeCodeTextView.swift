@@ -233,8 +233,9 @@ class NativeCodeTextView: NSTextView {
 
     /// NSTextView.textColor can describe the first known token rather than
     /// the applied default. Focus/reselection is not a palette transition.
-    func setSourceBaseForeground(_ base: NSColor) {
-        guard sourceBaseForeground != base, let source = textContentStorage as? SourceContentStorage else { return }
+    @discardableResult
+    func setSourceBaseForeground(_ base: NSColor) -> Bool {
+        guard sourceBaseForeground != base, let source = textContentStorage as? SourceContentStorage else { return false }
         let first = sourceBaseForeground == nil
         sourceBaseForeground = base
         if first {
@@ -246,6 +247,7 @@ class NativeCodeTextView: NSTextView {
         }
         textColor = base
         syntaxCoordinator?.invalidatePublishedForeground()
+        return true
     }
 
     private func retireSourceForeground(temporary: IndexSet, backing: IndexSet, changed: IndexSet) {
@@ -257,26 +259,35 @@ class NativeCodeTextView: NSTextView {
         if !invalidated.isEmpty { syntaxCoordinator?.invalidatePublishedForeground(in: invalidated) }
     }
 
-    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
+    func syntaxTemporaryCoverage(in coverage: IndexSet, source: SourceContentStorage) -> IndexSet {
+        coverage.intersection(source.projectedSourceOffsets)
+    }
+
+    /// Returns whether backing attributes changed and invalidated native layout.
+    @discardableResult
+    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
         guard let base = sourceBaseForeground, let source = textContentStorage as? SourceContentStorage,
               let storage = textStorage else {
             SyntaxForegroundRun.apply(desired, in: coverage, to: nativeLayoutManager)
-            return
+            return false
         }
-        let projected = coverage.intersection(source.projectedSourceOffsets)
+        let projected = syntaxTemporaryCoverage(in: coverage, source: source)
         let ordinary = coverage.subtracting(projected)
+        var backingChanged = false
         if !ordinary.isEmpty {
             source.updateSyntaxForeground {
                 storage.beginEditing()
                 defer { storage.endEditing() }
-                SyntaxForegroundRun.apply(projected.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: ordinary),
-                                          in: ordinary, to: storage, base: base)
+                backingChanged = SyntaxForegroundRun.apply(
+                    projected.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: ordinary),
+                    in: ordinary, to: storage, base: base)
             }
         }
         if !projected.isEmpty {
             SyntaxForegroundRun.apply(ordinary.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: projected),
                                       in: projected, to: nativeLayoutManager)
         }
+        return backingChanged
     }
 
     func updateSyntaxHighlighting(for path: String, preparation: SyntaxSourcePreparation? = nil) {
@@ -1613,10 +1624,11 @@ class NativeCodeTextView: NSTextView {
 class NativeCodeClipView: NSClipView {
     private var resizeAnchor: (origin: NSPoint, preserveY: Bool)?
 
-    func preservingReadingPosition(preserveY: Bool, _ finish: () -> Void) {
+    @discardableResult
+    func preservingReadingPosition<Result>(preserveY: Bool, _ finish: () -> Result) -> Result {
         resizeAnchor = (bounds.origin, preserveY)
         defer { resizeAnchor = nil }
-        finish()
+        return finish()
     }
 
     override func setBoundsOrigin(_ newOrigin: NSPoint) {

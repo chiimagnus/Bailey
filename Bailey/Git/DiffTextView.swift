@@ -353,7 +353,7 @@ struct DiffDecorations {
 
     /// Row index containing a document UTF-16 offset (review mode only).
     func rowIndex(forUTF16Offset offset: Int) -> Int? {
-        DiffSyntaxSlice.rowIndex(in: lineStartOffsets, at: offset)
+        DiffSideDocument.rowIndex(in: lineStartOffsets, at: offset)
     }
 }
 
@@ -595,9 +595,48 @@ final class DiffTextView: MarkdownNavigatingTextView, NSTextLayoutManagerDelegat
         finishAcceptedEdits(applied: false)
     }
 
-    override func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
-        super.updateSyntaxForeground(desired, in: coverage)
+    override func syntaxTemporaryCoverage(in coverage: IndexSet, source: SourceContentStorage) -> IndexSet {
+        var temporary = super.syntaxTemporaryCoverage(in: coverage, source: source)
+        guard let storage = textStorage, storage.length > SourceContentStorage.paragraphLimit else { return temporary }
+        // Keep exceptional paragraphs independent of the current width policy:
+        // backing ink changes could reshape an entire large paragraph.
+        var paragraph = NSRange(location: 0, length: 0)
+        for offsets in coverage.rangeView {
+            var offset = offsets.lowerBound
+            while offset < offsets.upperBound {
+                if !NSLocationInRange(offset, paragraph) {
+                    paragraph = (!hasNativeNonLFSeparators ? nativeLineRange(containingUTF16: offset) : nil)
+                        ?? storage.mutableString.paragraphRange(for: NSRange(location: offset, length: 0))
+                }
+                let end = min(offsets.upperBound, NSMaxRange(paragraph))
+                if paragraph.length > SourceContentStorage.paragraphLimit {
+                    temporary.insert(integersIn: offset..<end)
+                }
+                offset = end
+            }
+        }
+        return temporary
+    }
+
+    @discardableResult
+    override func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
+        if let clip = enclosingScrollView?.contentView as? NativeCodeClipView {
+            return clip.preservingReadingPosition(preserveY: true) {
+                publishSyntaxForeground(desired, in: coverage)
+            }
+        }
+        return publishSyntaxForeground(desired, in: coverage)
+    }
+
+    private func publishSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
+        let changed = super.updateSyntaxForeground(desired, in: coverage)
         glyphWork.updateSyntaxForeground(desired, in: coverage)
+        // Both immutable source and review use backing foreground for ordinary
+        // paragraphs. Reestablish the viewport after its actual ink changes.
+        if changed, window != nil, !isHiddenOrHasHiddenAncestor {
+            nativeLayoutManager.textViewportLayoutController.layoutViewport()
+        }
+        return changed
     }
     // A find or IME request can arrive before the native glyphs for its real
     // source range. Replay only the most recent active selection after layout.
@@ -1838,18 +1877,19 @@ private final class DiffFoldOverlayView: NSView {
 }
 
 /// One diff column: gutter + decoration underlay + transparent scroll/text
-/// stack. Configured once as review (immutable attributed document) or edit
-/// (live buffer with the editor's syntax plugin); the mode never changes for
-/// a given instance: review and editable content retain distinct state.
+/// stack. A pane retains one role for its lifetime: review projection,
+/// editable worktree, or immutable historical source.
 final class DiffCodePaneView: NSView {
     enum Mode {
         case review
         case edit
+        case revision
     }
 
     let mode: Mode
     let scrollView = NativeEditorScrollView()
     let textView = DiffTextView()
+    private let clipView = DiffClipView()
     private let underlay = DiffDecorationUnderlayView()
     private let gutter = DiffGutterView()
     private let foldOverlay = DiffFoldOverlayView()
@@ -1859,7 +1899,7 @@ final class DiffCodePaneView: NSView {
     private var lastViewportBounds: NSRect?
 
     var onScroll: ((NSPoint) -> Void)? {
-        didSet { (scrollView.contentView as? DiffClipView)?.followsSplitRows = onScroll != nil }
+        didSet { clipView.followsSplitRows = onScroll != nil }
     }
     var onSyntaxViewportChange: (() -> Void)?
     /// Fired with the fold's metadata when the user activates a collapsed-run
@@ -1871,30 +1911,23 @@ final class DiffCodePaneView: NSView {
     private var pendingExpansionSwap = false
     /// Identity of the display whose document this pane currently shows, so
     /// re-renders skip the expensive document swap when nothing changed.
-    var renderedDisplayID: UUID?
+    private(set) var renderedDisplayID: UUID?
     private var paintedSyntax = IndexSet()
-    private var reviewPalette: (font: NSFont, color: NSColor)?
 
-    func presentReview(_ document: DiffSideDocument, id: UUID, font: NSFont, color: NSColor) {
-        // The installed paragraph style already reflects the pane's width
-        // policy. Replacing it with the base style re-enables wrapping inside
-        // a fixed-height Diff row when the theme or document changes.
-        let style = textView.defaultParagraphStyle ?? DiffTypography.paragraphStyle(for: font)
+    func presentReview(_ document: DiffSideDocument, id: UUID, font: NSFont,
+                       paragraphStyle: NSParagraphStyle, color: NSColor,
+                       longLineDisplayWidth: LongLineDisplayWidth = .standard, wrapLines: Bool = false) {
+        applyTypography(font: font, paragraphStyle: paragraphStyle, textColor: color,
+                        longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
+        guard renderedDisplayID != id else { return }
+        setReviewSyntax([])
+        renderedDisplayID = id
         let base: [NSAttributedString.Key: Any] = [
-            .font: font, .paragraphStyle: style, .foregroundColor: color,
+            .font: font, .paragraphStyle: textView.defaultParagraphStyle ?? paragraphStyle,
+            .foregroundColor: color,
         ]
-        if renderedDisplayID != id {
-            setReviewSyntax([])
-            renderedDisplayID = id
-            reviewPalette = (font, color)
-            setReviewDocument(NSAttributedString(string: document.text, attributes: base),
-                              decorations: .review(document))
-        } else if reviewPalette?.font != font || reviewPalette?.color != color {
-            reviewPalette = (font, color)
-            if let storage = textView.textStorage, storage.length > 0 {
-                storage.addAttributes(base, range: NSRange(location: 0, length: storage.length))
-            }
-        }
+        setReviewDocument(NSAttributedString(string: document.text, attributes: base),
+                          decorations: .review(document))
     }
 
     func setReviewSyntax(_ runs: [SyntaxForegroundRun]) {
@@ -2038,10 +2071,7 @@ final class DiffCodePaneView: NSView {
     }
 
     private var usesPlainSourceFixedLayout: Bool {
-        // Historical source has no decorations. A live replacement must
-        // still retire the prior document's height until its projection arrives.
-        mode == .edit && !textView.isEditable && decorations.rows.isEmpty
-            && textView.liveGitSourceLineCount != nil && rowHeight > 0
+        mode == .revision && textView.liveGitSourceLineCount != nil && rowHeight > 0
             && !textView.wrapsLines && !textView.hasNativeNonLFSeparators
     }
 
@@ -2303,11 +2333,10 @@ final class DiffCodePaneView: NSView {
         onScroll = nil
         onSyntaxViewportChange = nil
         paintedSyntax = []
-        reviewPalette = nil
         setGhostSyntax([:])
         onExpandCollapsedRun = nil
         // AppKit can redraw cached pane views after the TextKit detach.
-        (scrollView.contentView as? DiffClipView)?.onBoundsChange = nil
+        clipView.onBoundsChange = nil
         gutter.onExpandRun = nil
         gutter.textView = nil
         gutter.clipView = nil
@@ -2439,13 +2468,12 @@ final class DiffCodePaneView: NSView {
         self.mode = mode
         super.init(frame: .zero)
         gutter.layoutStyle = gutterLayout
-        textView.preparesLargeParagraphs = mode == .edit
+        textView.preparesLargeParagraphs = mode != .review
 
         wantsLayer = true
 
         // Transparent stack: the underlay paints the canvas, row tints and word highlights
         // behind the native text.
-        let clipView = DiffClipView()
         clipView.drawsBackground = false
         scrollView.contentView = clipView
         scrollView.drawsBackground = false
@@ -2889,7 +2917,7 @@ final class DiffCodePaneView: NSView {
             needsCompleteDocumentLayout = false
             let fixedLF = rowHeight > 0 && !textView.wrapsLines
                 && !textView.hasNativeNonLFSeparators
-                && (mode == .edit || !decorations.rows.isEmpty)
+                && (mode != .review || !decorations.rows.isEmpty)
             let fixedNative = usesNativeParagraphFixedLayout
             let sparseWrapped = usesSparseWrappedLayout
             textView.setFixedLayoutRowHeight(fixedLF || fixedNative || sparseWrapped ? rowHeight : nil)
@@ -2984,15 +3012,23 @@ final class DiffCodePaneView: NSView {
 
     var scrollOffset: NSPoint { scrollView.contentView.bounds.origin }
 
+    private var indexedRowCount: Int {
+        mode == .revision ? textView.liveGitSourceLineCount ?? 0 : decorations.rows.count
+    }
+
+    private func sourceOffset(forRow row: Int) -> Int? {
+        if mode == .review {
+            return decorations.lineStartOffsets.indices.contains(row) ? decorations.lineStartOffsets[row] : nil
+        }
+        return textView.liveGitOffset(forLine: row)
+    }
+
     private func overviewY(forRow row: Int) -> CGFloat {
         guard rowHeight > 0 else { return 0 }
-        if row >= decorations.rows.count {
+        if row >= indexedRowCount {
             return textView.overrideContentHeight ?? CGFloat(displayRow(forSourceRow: row)) * rowHeight
         }
-        let offset = mode == .review
-            ? decorations.lineStartOffsets.indices.contains(row) ? decorations.lineStartOffsets[row] : nil
-            : textView.liveGitOffset(forLine: row)
-        if let offset {
+        if let offset = sourceOffset(forRow: row) {
             return CGFloat(fixedFragmentRow(atUTF16: offset)) * rowHeight + textView.textContainerInset.height
         }
         return CGFloat(displayRow(forSourceRow: row)) * rowHeight
@@ -3044,16 +3080,14 @@ final class DiffCodePaneView: NSView {
 
     private func overviewOffset(atY y: CGFloat, includingNextRow: Bool = false) -> Int {
         if let offset = overviewWrappedOffset(atY: y, includingNextRow: includingNextRow) { return offset }
-        var lower = 0, upper = decorations.rows.count
+        var lower = 0, upper = indexedRowCount
         while lower < upper {
             let middle = (lower + upper) / 2
             if overviewY(forRow: middle) <= y { lower = middle + 1 } else { upper = middle }
         }
         let row = max(0, lower - 1) + (includingNextRow ? 1 : 0)
-        guard row < decorations.rows.count else { return textView.textStorage?.length ?? 0 }
-        return mode == .review
-            ? decorations.lineStartOffsets[row]
-            : textView.liveGitOffset(forLine: row) ?? 0
+        guard row < indexedRowCount else { return textView.textStorage?.length ?? 0 }
+        return sourceOffset(forRow: row) ?? 0
     }
 
     private func overviewMarks(height: CGFloat) -> [EditorOverviewMark] {
@@ -3074,7 +3108,7 @@ final class DiffCodePaneView: NSView {
         }
         return result + EditorOverviewGeometry.searchMarks(
             find: textView.findOwner, railHeight: height, documentHeight: max(1, textView.frame.height),
-            contentBottom: overviewY(forRow: decorations.rows.count), length: textView.textStorage?.length ?? 0,
+            contentBottom: overviewY(forRow: indexedRowCount), length: textView.textStorage?.length ?? 0,
             lineHeight: rowHeight, offsets: { firstY, lastY in
                 let first = overviewOffset(atY: firstY)
                 let last = overviewOffset(atY: lastY, includingNextRow: true)
@@ -3265,10 +3299,20 @@ final class DiffCodePaneView: NSView {
         if paragraphChanged {
             textView.defaultParagraphStyle = effectiveStyle
             textView.typingAttributes[.paragraphStyle] = effectiveStyle
+            // A review's row style is uniform. Restyle only the paragraph
+            // attribute, leaving already-published syntax ink untouched.
+            if mode == .review, let storage = textView.textStorage, storage.length > 0 {
+                storage.addAttribute(.paragraphStyle, value: effectiveStyle,
+                                     range: NSRange(location: 0, length: storage.length))
+            }
         }
-        // Review base ink and syntax foreground belong to separate layers.
-        let inkChanged = mode == .edit && textView.textColor != textColor
-        if inkChanged { textView.textColor = textColor }
+        let inkChanged: Bool
+        if mode != .edit {
+            inkChanged = textView.setSourceBaseForeground(textColor)
+        } else {
+            inkChanged = textView.textColor != textColor
+            if inkChanged { textView.textColor = textColor }
+        }
         if gutter.font != font {
             gutter.font = font
         }
@@ -3312,29 +3356,28 @@ final class DiffCodePaneView: NSView {
     /// Materialize the owning source paragraph before a cold scrollbar jump;
     /// TextKit's estimated folded positions cannot locate it by Y alone.
     private func materializeNativeViewport(at y: CGFloat) {
-        guard mode == .edit,
-              rowHeight > 0, textView.nativeLayoutManager.delegate != nil,
-              let liveCount = textView.liveGitSourceLineCount else { return }
-        let rowCount = decorations.rows.count
-        guard rowCount > 0, max(1, liveCount) == rowCount else { return }
+        guard rowHeight > 0, textView.nativeLayoutManager.delegate != nil else { return }
+        // A live comparison may temporarily describe an earlier edit.
+        if mode == .edit {
+            guard let liveCount = textView.liveGitSourceLineCount,
+                  max(1, liveCount) == decorations.rows.count else { return }
+        }
+        let rowCount = indexedRowCount
+        guard rowCount > 0 else { return }
+        // Materialize the row containing the clip's leading edge, including
+        // a wrapped paragraph taller than the viewport or its alignment gap.
         var low = 0
         var high = rowCount
         while low < high {
             let mid = (low + high) / 2
-            if documentY(forRow: mid) < y { low = mid + 1 }
+            if documentY(forRow: mid) <= y { low = mid + 1 }
             else { high = mid }
         }
-        // The published Diff projection can be older than an in-progress
-        // inline edit. Always materialize the target from the live text index.
-        materializeSourceRow(min(low, rowCount - 1))
+        materializeSourceRow(max(0, low - 1))
     }
 
     private func materializeSourceRow(_ row: Int) {
-        let offset = mode == .review
-            ? (decorations.lineStartOffsets.indices.contains(row)
-                ? decorations.lineStartOffsets[row] : nil)
-            : textView.liveGitOffset(forLine: row)
-        guard let offset, let storage = textView.textStorage else { return }
+        guard let offset = sourceOffset(forRow: row), let storage = textView.textStorage else { return }
         let range = textView.wrapsLines
             ? storage.mutableString.paragraphRange(for: NSRange(location: offset, length: 0))
             : NSRange(location: offset, length: 1)
@@ -3355,21 +3398,13 @@ final class DiffCodePaneView: NSView {
 
     private func documentY(forRow rowIndex: Int) -> CGFloat {
         if usesNativeParagraphFixedLayout || usesSparseWrappedLayout {
-            let offset = mode == .review
-                ? (decorations.lineStartOffsets.indices.contains(rowIndex)
-                    ? decorations.lineStartOffsets[rowIndex] : nil)
-                : textView.liveGitOffset(forLine: rowIndex)
-            if let offset {
+            if let offset = sourceOffset(forRow: rowIndex) {
                 return CGFloat(fixedFragmentRow(atUTF16: offset)) * rowHeight
                     + textView.textContainerInset.height
             }
         }
         if textView.wrapsLines || textView.hasNativeNonLFSeparators {
-            let offset = mode == .review
-                ? (decorations.lineStartOffsets.indices.contains(rowIndex)
-                    ? decorations.lineStartOffsets[rowIndex] : nil)
-                : textView.liveGitOffset(forLine: rowIndex)
-            if let offset {
+            if let offset = sourceOffset(forRow: rowIndex) {
                 let content = textView.nativeContentManager
                 if let target = NSTextRange(NSRange(location: offset, length: 1),
                                             in: content) {
@@ -3396,12 +3431,11 @@ final class DiffCodePaneView: NSView {
             setVerticalScrollOffset(0)
             return
         }
-        if mode == .edit, rowIndex < (textView.liveGitSourceLineCount ?? 0) {
+        if mode != .review, let rowCount = textView.liveGitSourceLineCount, rowIndex < rowCount {
             if textView.nativeLayoutManager.delegate != nil,
-               (max(1, textView.liveGitSourceLineCount ?? 0) == decorations.rows.count
-                   || usesPlainSourceFixedLayout) {
+               (mode == .revision || max(1, rowCount) == decorations.rows.count) {
                 let y = documentY(forRow: rowIndex)
-                if usesPlainSourceFixedLayout {
+                if mode == .revision {
                     materializeSourceRow(rowIndex)
                 } else {
                     materializeNativeViewport(at: y)

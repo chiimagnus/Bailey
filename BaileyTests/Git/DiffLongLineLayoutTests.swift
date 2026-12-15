@@ -79,9 +79,8 @@ final class DiffLongLineLayoutTests: XCTestCase {
                 let view = pane.textView
                 let manager = view.nativeLayoutManager
                 func install(_ document: DiffSideDocument, id: UUID, color: NSColor) {
-                    pane.applyTypography(font: font, paragraphStyle: style, textColor: color,
-                                         longLineDisplayWidth: width)
-                    pane.presentReview(document, id: id, font: font, color: color)
+                    pane.presentReview(document, id: id, font: font, paragraphStyle: style,
+                                       color: color, longLineDisplayWidth: width)
                     pane.layoutSubtreeIfNeeded()
                     manager.textViewportLayoutController.layoutViewport()
                 }

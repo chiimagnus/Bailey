@@ -2807,7 +2807,7 @@ final class NativeDiffTabTests: XCTestCase {
     func testHistoricalPlainRevisionColdLayoutAndDeepRowAreNativeAndBounded() throws {
         let count = 100_000
         let source = (0..<count).map { "revision \($0)" }.joined(separator: "\n") + "\n"
-        let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
+        let pane = DiffCodePaneView(mode: .revision, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 740, height: 310),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -2819,8 +2819,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor,
                              longLineDisplayWidth: .standard)
         pane.setEditBufferText(source)
-        pane.textView.isEditable = false
-        pane.decorations = .empty // Historical plain source has no diff rows.
+        XCTAssertFalse(pane.textView.isEditable)
+        XCTAssertTrue(pane.decorations.rows.isEmpty)
         let started = CFAbsoluteTimeGetCurrent()
         pane.layoutSubtreeIfNeeded()
         let layoutMs = (CFAbsoluteTimeGetCurrent() - started) * 1_000
@@ -3949,8 +3949,7 @@ final class NativeDiffTabTests: XCTestCase {
                   let view = findNativeTextView(in: surface, editable: false) else { return false }
             let location = (view.string as NSString).range(of: "let value12000").location
             guard location != NSNotFound else { return false }
-            return SyntaxForegroundRun.installed(in: IndexSet(integer: location),
-                                                 on: view.nativeLayoutManager).first?.color == keyword
+            return view.textStorage?.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor == keyword
         }
         try await wait({ hasColoredKeyword() }, timeout: 20)
 
@@ -8484,23 +8483,87 @@ final class NativeDiffTabTests: XCTestCase {
             let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
             pane.appearance = NSAppearance(named: appearance)
             let id = UUID()
-            pane.applyTypography(font: font, paragraphStyle: style, textColor: .black)
-            pane.presentReview(document, id: id, font: font, color: .black)
+            pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: .black)
             let storage = try XCTUnwrap(pane.textView.textStorage)
             let paint = [SyntaxForegroundRun(range: keyword, color: .systemPink)]
             pane.setReviewSyntax(paint)
-            pane.applyTypography(font: font, paragraphStyle: style, textColor: .systemBlue)
-            pane.presentReview(document, id: id, font: font, color: .systemBlue)
-            // Reapply viewport foreground if AppKit invalidated its rendering attributes.
+            let larger = NSFont.monospacedSystemFont(ofSize: 17, weight: .regular)
+            let largerStyle = DiffTypography.paragraphStyle(for: larger)
+            pane.presentReview(document, id: id, font: larger, paragraphStyle: largerStyle, color: .black)
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
+                                             effectiveRange: nil) as? NSColor, .systemPink,
+                           "Font-only restyling must not clear already-published syntax ink")
+            XCTAssertEqual(storage.attribute(.font, at: keyword.location, effectiveRange: nil) as? NSFont, larger)
+            XCTAssertEqual((storage.attribute(.paragraphStyle, at: keyword.location,
+                                               effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight,
+                           largerStyle.maximumLineHeight)
+            pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: .systemBlue)
+            // Theme publication remaps only the currently requested syntax ink.
             pane.setReviewSyntax(paint)
-            XCTAssertEqual(SyntaxForegroundRun.installed(
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
+                                             effectiveRange: nil) as? NSColor, .systemPink)
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemBlue)
+            XCTAssertTrue(SyntaxForegroundRun.installed(
                 in: IndexSet(integersIn: try XCTUnwrap(Range(keyword))),
-                on: pane.textView.nativeLayoutManager), paint)
+                on: pane.textView.nativeLayoutManager).isEmpty)
+            pane.setReviewSyntax([])
             XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
                                              effectiveRange: nil) as? NSColor, .systemBlue)
             XCTAssertEqual(pane.renderedDisplayID, id)
             XCTAssertTrue(pane.textView.textStorage === storage)
             XCTAssertEqual(pane.textView.string, document.text)
+        }
+    }
+
+    func testReviewForegroundSeparatesOrdinaryAndExceptionalNativeParagraphs() throws {
+        let limit = SourceContentStorage.paragraphLimit
+        let source = "ordinary\n" + String(repeating: "a", count: limit / 2) + "\u{2028}"
+            + String(repeating: "b", count: limit / 2) + "\nfollowing\n"
+        let document = DiffComputation.compute(oldText: "", newText: source).unified
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let id = UUID()
+        pane.presentReview(document, id: id, font: font,
+                           paragraphStyle: DiffTypography.paragraphStyle(for: font), color: .black)
+        let view = pane.textView
+        let storage = try XCTUnwrap(view.textStorage)
+        let text = storage.string as NSString
+        let ordinary = text.range(of: "ordinary"), exceptional = text.range(of: "bbb")
+        let runs = [ordinary, exceptional].map { SyntaxForegroundRun(range: $0, color: .systemPink) }
+        let coverage = IndexSet(integersIn: try XCTUnwrap(Range(exceptional)))
+        XCTAssertGreaterThan(text.paragraphRange(for: exceptional).length, limit,
+                             "U+2028 divides visual lines, not the native paragraph")
+        pane.setReviewSyntax(runs)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: ordinary.location, effectiveRange: nil) as? NSColor, .systemPink)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: exceptional.location, effectiveRange: nil) as? NSColor, .black)
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: coverage, on: view.nativeLayoutManager), [runs[1]])
+        pane.setReviewSyntax([])
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: ordinary.location, effectiveRange: nil) as? NSColor, .black)
+        XCTAssertTrue(SyntaxForegroundRun.installed(in: coverage, on: view.nativeLayoutManager).isEmpty)
+        XCTAssertEqual(storage.string, document.text)
+    }
+
+    func testReviewForegroundOwnershipAtNativeParagraphBoundaries() throws {
+        let limit = SourceContentStorage.paragraphLimit
+        let view = DiffTextView()
+        let source = try XCTUnwrap(view.textContentStorage as? SourceContentStorage)
+        let storage = try XCTUnwrap(view.textStorage)
+        for separator in ["\n", "\r\n", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\u{c}", "\u{b}", ""] {
+            for length in [limit - 1, limit, limit + 1] {
+                let left = String(repeating: "a", count: length / 2)
+                let right = String(repeating: "b", count: length - left.utf16.count - separator.utf16.count)
+                let text = left + separator + right
+                view.string = text
+                let native = text as NSString
+                let samples = [0, max(0, left.utf16.count - 1), native.length - 1]
+                let coverage = IndexSet(samples)
+                let expected = IndexSet(samples.filter {
+                    native.paragraphRange(for: NSRange(location: $0, length: 1)).length > limit
+                })
+                XCTAssertEqual(view.syntaxTemporaryCoverage(in: coverage, source: source), expected,
+                               "Length \(length), separator \(separator.unicodeScalars.map(\.value))")
+                XCTAssertEqual(storage.string, text)
+            }
         }
     }
 
@@ -8516,23 +8579,219 @@ final class NativeDiffTabTests: XCTestCase {
         window.contentView = pane
         window.orderFront(nil)
         let source = projection.unified
-        let plain = NSAttributedString(string: source.text,
-                                       attributes: [.foregroundColor: NSColor.textColor])
-        let rows = DiffDecorations.review(source)
-        pane.setReviewDocument(plain, decorations: rows)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        pane.presentReview(source, id: UUID(), font: font,
+                           paragraphStyle: DiffTypography.paragraphStyle(for: font), color: .textColor)
         let selection = (source.text as NSString).range(of: "value")
         XCTAssertNotEqual(selection.location, NSNotFound)
         pane.textView.setSelectedRange(selection)
         let scroll = pane.scrollView.contentView.bounds.origin
         let paint = [SyntaxForegroundRun(range: selection, color: .systemPink)]
         pane.setReviewSyntax(paint)
-        XCTAssertEqual(SyntaxForegroundRun.installed(
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        for offset in try XCTUnwrap(Range(selection)) {
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor,
+                           .systemPink)
+        }
+        XCTAssertTrue(SyntaxForegroundRun.installed(
             in: IndexSet(integersIn: try XCTUnwrap(Range(selection))),
-            on: pane.textView.nativeLayoutManager), paint)
+            on: pane.textView.nativeLayoutManager).isEmpty)
         XCTAssertEqual(pane.textView.selectedRange(), selection,
                        "Asynchronous syntax coloring cannot clear a user's read-only selection")
         XCTAssertEqual(pane.scrollView.contentView.bounds.origin, scroll)
         XCTAssertEqual(pane.textView.string, source.text)
+    }
+
+    func testMultilineNativeDiffPixelsAcrossSourcesLayoutsAppearancesAndWrapModes() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "multiline 中文.toml"
+        let file = root.appendingPathComponent(path)
+        func revision(_ label: String) -> Data {
+            var lines: [String] = []
+            for block in 0..<14 {
+                lines += ["[[tasks]]", "id = \"\(block)\"", "note = \"\"\""]
+                for row in 0..<12 {
+                    let changed = [3, 7, 11].contains(block) && (3...7).contains(row)
+                    let value = changed ? label : "context"
+                    lines.append("STRING_ROW_\(block)_\(row) \(value) 中文 e\u{301} 👩🏽‍💻 continuation of a long TOML string \\")
+                }
+                lines += ["\"\"\"", ""]
+            }
+            return Data(lines.joined(separator: "\n").utf8)
+        }
+        let base = revision("BASE"), committed = revision("HEAD")
+        let staged = revision("INDEX"), working = revision("WORKTREE")
+        try base.write(to: file)
+        try gitOK(["add", "--", path], root: root)
+        try gitOK(["commit", "-qm", "baseline"], root: root)
+        let parent = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path).stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try committed.write(to: file)
+        try gitOK(["add", "--", path], root: root)
+        try gitOK(["commit", "-qm", "review"], root: root)
+        let head = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path).stdout
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try staged.write(to: file)
+        try gitOK(["add", "--", path], root: root)
+        try working.write(to: file)
+        let settings = AppSettings.shared
+        let oldWrap = settings.editorWrapMode, oldWidth = settings.longLineDisplayWidth
+        let oldFont = settings.editorFontSize
+        defer {
+            settings.editorWrapMode = oldWrap
+            settings.longLineDisplayWidth = oldWidth
+            settings.editorFontSize = oldFont
+        }
+        let sources: [(String, DiffTab.Source)] = [
+            ("commit", .commit(hash: head, parent: parent, status: "M")),
+            ("staged", .staged), ("worktree", .worktree),
+            ("revision-worktree", .revisionWorktree(hash: parent)), ("revision", .revision(hash: head)),
+        ]
+        // Test actual native glyphs, not merely the parser or the rendering
+        // attributes. The input has an independent, known string on every
+        // marker row, even when the opening quote is hidden by a Git fold.
+        for (name, source) in sources {
+            let preferences = try isolatedPreferences()
+            preferences.diffStyle = .unified
+            let diff = DiffTab(repoRoot: root.path, path: path, source: source, untracked: false,
+                               origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                               preferences: preferences)
+            let (window, surface) = try await mountedSyntaxDiff(diff, height: 320)
+            defer { window.contentView = nil; window.close(); diff.retireContent() }
+            func panes() -> [DiffCodePaneView] {
+                surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+            }
+            func verify(_ phase: String, dark: Bool) async throws {
+                var report = "No marker glyphs"
+                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+                repeat {
+                    surface.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    var count = 0
+                    var foldedMarkers = 0
+                    var failures: [String] = []
+                    for pane in panes() {
+                        let view = pane.textView
+                        let clip = pane.scrollView.contentView
+                        let viewport = pane.convert(clip.bounds, from: clip)
+                        let text = view.string as NSString
+                        guard let bitmap = pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?.retagging(with: .sRGB)
+                        else { failures.append("no bitmap"); continue }
+                        pane.cacheDisplay(in: pane.bounds, to: bitmap)
+                        let sx = CGFloat(bitmap.pixelsWide) / pane.bounds.width
+                        let sy = CGFloat(bitmap.pixelsHigh) / pane.bounds.height
+                        var localCount = 0
+                        let rows = DiffRowGeometry.visibleRows(textView: view, decorations: pane.decorations)
+                        for row in rows where !row.isContinuation {
+                            let start = pane.mode == .review
+                                ? (pane.decorations.lineStartOffsets.indices.contains(row.index)
+                                   ? pane.decorations.lineStartOffsets[row.index] : nil)
+                                : view.liveGitOffset(forLine: row.index)
+                            guard let start, start + 11 <= text.length,
+                                  text.substring(with: NSRange(location: start, length: 11)) == "STRING_ROW_"
+                            else { continue }
+                            let rect = pane.convert(row.frame, from: view)
+                            guard rect.minY >= viewport.minY - 0.5, rect.maxY <= viewport.maxY + 0.5 else { continue }
+                            // A live fold overlays its retained source paragraph with a
+                            // non-syntax placeholder. Do not sample that overlay as source ink.
+                            if pane.decorations.rows.indices.contains(row.index),
+                               pane.decorations.rows[row.index].collapsed != nil {
+                                foldedMarkers += 1
+                                continue
+                            }
+                            let top = pane.isFlipped ? rect.minY : pane.bounds.maxY - rect.maxY
+                            let x0 = max(0, Int((viewport.minX + 8) * sx))
+                            let x1 = min(bitmap.pixelsWide, Int((min(viewport.minX + 110, viewport.maxX - 12)) * sx))
+                            let y0 = max(0, Int((top + 1) * sy))
+                            let y1 = min(bitmap.pixelsHigh, Int((top + rect.height - 1) * sy))
+                            guard x1 > x0, y1 > y0 else { continue }
+                            var ink = 0, colored = 0
+                            for y in stride(from: y0, to: y1, by: 2) {
+                                for x in stride(from: x0, to: x1, by: 2) {
+                                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                                    if dark {
+                                        let brightness = min(c.greenComponent, c.blueComponent)
+                                        if brightness > 0.55 {
+                                            ink += 1
+                                            if brightness - c.redComponent > 0.15 { colored += 1 }
+                                        }
+                                    } else if max(c.redComponent, c.greenComponent, c.blueComponent) < 0.78 {
+                                        ink += 1
+                                        if c.redComponent - max(c.greenComponent, c.blueComponent) > 0.23 { colored += 1 }
+                                    }
+                                }
+                            }
+                            if ink < 12 || Double(colored) / Double(max(ink, 1)) < 0.65 {
+                                let probe = IndexSet(integersIn: start..<(start + 11))
+                                let installed = SyntaxForegroundRun.installed(in: probe, on: view.nativeLayoutManager)
+                                let backing = view.textStorage?.attribute(.foregroundColor, at: start, effectiveRange: nil)
+                                let valid = view.syntaxCoordinator?.valid ?? []
+                                failures.append("\(pane.mode) row \(row.index): \(colored)/\(ink) start=\(start) visible=\(probe.isSubset(of: view.syntaxVisibleRanges())) valid=\(probe.isSubset(of: valid)) installed=\(installed) backing=\(String(describing: backing)) frame=\(rect)")
+                            }
+                            localCount += 1
+                        }
+                        if localCount == 0 {
+                            let range = view.nativeLayoutManager.textViewportLayoutController.viewportRange.map { NSRange($0, in: view.nativeContentManager) }
+                            let sampleRows = rows.suffix(12).map { row in
+                                "\(row.index):\(row.frame):\(row.isContinuation)"
+                            }.joined(separator: ";")
+                            failures.append("\(pane.mode): no marker rows, frame=\(view.frame), visible=\(view.visibleRect), viewport=\(viewport), clip=\(clip.bounds), range=\(String(describing: range)), rows=\(sampleRows), total=\(pane.decorations.rows.count)")
+                        }
+                        count += localCount
+                    }
+                    report = "\(name)/\(phase): \(count) rows; \(foldedMarkers) folded placeholders; \(failures)"
+                    if count > 0 && failures.isEmpty {
+                        print("NATIVE_DIFF_INK \(report)")
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(80))
+                } while ContinuousClock.now < deadline
+                XCTFail(report)
+                throw WorkspaceError.timedOut
+            }
+            for dark in [true, false] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for style in [DiffLayoutStyle.unified, .split] {
+                    diff.setDiffStyle(style)
+                    // Editable split projections are published by background diff work.
+                    let expectedPanes = source.isPlainRevision || style == .unified ? 1 : 2
+                    try await wait {
+                        surface.render()
+                        surface.layoutSubtreeIfNeeded()
+                        return panes().count == expectedPanes
+                            && (source != .worktree || (diff.editableBaseline != nil) == (style == .split))
+                    }
+                    for (wrap, width, size, windowWidth) in [
+                        (EditorWrapMode.off, LongLineDisplayWidth.compact, 12.0, 820.0),
+                        (.documents, .standard, 14.0, 960.0),
+                        (.all, .expanded, 16.0, 640.0),
+                        (.off, .showAll, 12.0, 760.0)
+                    ] {
+                        settings.editorWrapMode = wrap
+                        settings.longLineDisplayWidth = width
+                        settings.editorFontSize = size
+                        window.setContentSize(NSSize(width: windowWidth, height: 320))
+                        surface.render()
+                        surface.layoutSubtreeIfNeeded()
+                        let active = panes()
+                        XCTAssertEqual(active.count, expectedPanes)
+                        for pane in active { pane.setVerticalScrollOffset(0) }
+                        let phase = "\(dark)/\(style)/\(wrap)/\(width)"
+                        try await verify(phase + "/top", dark: dark)
+                        for pane in active {
+                            pane.setVerticalScrollOffset(max(0, pane.textView.frame.height - pane.scrollView.contentView.bounds.height))
+                        }
+                        try await verify(phase + "/bottom", dark: dark)
+                    }
+                }
+            }
+            XCTAssertFalse(diff.isDirty)
+            XCTAssertEqual(try Data(contentsOf: file), working)
+            XCTAssertEqual(Data(GitCommandExecution.run(["show", ":" + path], in: root.path).stdout.utf8), staged)
+            XCTAssertEqual(GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path).stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines), head)
+        }
     }
 
     func testHistoricalSourceRevisionSharesWorktreeSyntaxHighlightingWithoutBecomingEditable() async throws {
@@ -8562,6 +8821,9 @@ final class NativeDiffTabTests: XCTestCase {
         }
         let source = try XCTUnwrap(findNativeTextView(in: host, editable: false))
         XCTAssertEqual(source.string, content)
+        XCTAssertNil(source.onCharacterEdit, "A historical source must not register worktree mutation callbacks")
+        XCTAssertNil(source.onPendingEditingChanged)
+        XCTAssertNil(source.delegate)
         XCTAssertNotNil(source.syntaxCoordinator,
                         "A historical source is read-only, not plain unhighlighted text")
         let expected = try XCTUnwrap(SyntaxHighlightCoordinator.themeColor(
@@ -8569,17 +8831,7 @@ final class NativeDiffTabTests: XCTestCase {
         ))
         try await wait {
             source.layoutSubtreeIfNeeded()
-            var painted: NSColor?
-            source.nativeLayoutManager.enumerateRenderingAttributes(
-                from: source.nativeContentManager.documentRange.location, reverse: false
-            ) { _, attributes, range in
-                if NSLocationInRange(3, NSRange(range, in: source.nativeContentManager)) {
-                    painted = attributes[.foregroundColor] as? NSColor
-                    return false
-                }
-                return true
-            }
-            return painted == expected
+            return source.textStorage?.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor == expected
         }
         XCTAssertEqual(source.string, content)
         XCTAssertFalse(source.isEditable)
@@ -8646,6 +8898,23 @@ final class NativeDiffTabTests: XCTestCase {
             XCTFail(result.stderr)
             throw CocoaError(.fileWriteUnknown)
         }
+    }
+
+    private func hasVisibleReviewSyntax(_ view: DiffTextView) -> Bool {
+        guard let storage = view.textStorage else { return false }
+        let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let base = EditorPalette.theme(dark: dark).text
+        for offsets in view.syntaxVisibleRanges().rangeView {
+            var colored = false
+            storage.enumerateAttribute(.foregroundColor, in: NSRange(offsets)) { color, _, stop in
+                if let color = color as? NSColor, color != base {
+                    colored = true
+                    stop.pointee = true
+                }
+            }
+            if colored { return true }
+        }
+        return false
     }
 
     private func mountedSyntaxDiff(_ diff: DiffTab, height: CGFloat = 320) async throws -> (NSWindow, DiffNativeSurface) {
@@ -8804,8 +9073,7 @@ final class NativeDiffTabTests: XCTestCase {
                     return surface.visibleSyntax.published(for: input)?.captures.contains(where: {
                         $0.name == "comment" && NSLocationInRange(7, $0.range)
                     }) == true
-                    && !SyntaxForegroundRun.installed(in: view.syntaxVisibleRanges(),
-                                                      on: view.nativeLayoutManager).isEmpty
+                    && self.hasVisibleReviewSyntax(view)
                 }, timeout: 20)
                 let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
                 let owner = SyntaxReadOnlySource(text: input.text, language: language,
@@ -8877,8 +9145,16 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(pane.textView.selectedRange(), selected)
         XCTAssertEqual(pane.scrollOffset.y, viewportY, accuracy: 1)
         XCTAssertTrue(diff.textFind.target === findTarget)
-        XCTAssertFalse(SyntaxForegroundRun.installed(in: IndexSet(integer: selected.location),
-                                                     on: pane.textView.nativeLayoutManager).isEmpty)
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        let base = EditorPalette.theme(dark: pane.textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua).text
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: first.location, effectiveRange: nil) as? NSColor, base,
+                       "Retired offscreen syntax must restore the original ink")
+        let visible = try XCTUnwrap(surface.visibleSyntax.published(for: input))
+        let expected = try XCTUnwrap(SyntaxForegroundRun.resolve(visible.captures,
+            in: IndexSet(integer: deep.location)) {
+                SyntaxHighlightCoordinator.themeColor(for: $0, theme: SyntaxHighlighting.theme)
+            }.first?.color)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: selected.location, effectiveRange: nil) as? NSColor, expected)
         func scope(_ phase: String) {
             let value = surface.subviews.compactMap { $0 as? DiffCodePaneView }.map {
                 ($0.scrollOffset.y, $0.textView.syntaxVisibleRanges().first ?? -1)
@@ -9350,9 +9626,8 @@ final class NativeDiffTabTests: XCTestCase {
             let view = try XCTUnwrap(findNativeTextView(in: surface, editable: false))
             try await wait {
                 surface.layoutSubtreeIfNeeded()
-                let installed = SyntaxForegroundRun.installed(in: view.syntaxVisibleRanges(),
-                                                              on: view.nativeLayoutManager)
-                return surface.visibleSyntax.published(for: input)?.captures.isEmpty == false && !installed.isEmpty
+                return surface.visibleSyntax.published(for: input)?.captures.isEmpty == false
+                    && self.hasVisibleReviewSyntax(view)
             }
             XCTAssertEqual(view.string, diff.display?.computation.unified.text, path)
             XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8), path)

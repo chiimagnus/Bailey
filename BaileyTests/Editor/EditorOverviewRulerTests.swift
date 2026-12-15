@@ -575,6 +575,50 @@ final class EditorOverviewRulerTests: XCTestCase {
     }
 
 
+    func testHistoricalSourceOverviewUsesItsOwnRowsWithoutDiffDecorations() async throws {
+        let pane = DiffCodePaneView(mode: .revision, gutterLayout: .single)
+        let window = NSWindow(contentRect: CGRect(x: -1000, y: -1000, width: 420, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderFront(nil)
+        defer { pane.retireNativeDocument(); window.contentView = nil; window.close() }
+
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let style = DiffTypography.paragraphStyle(for: font)
+        pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor)
+        let source = (0..<1000).map { row in
+            let prefix = [10, 500, 990].contains(row) ? "needle" : "line"
+            return "\(prefix) \(row) " + String(repeating: "wide ", count: row % 7 == 0 ? 30 : 0)
+        }.joined(separator: "\n") + "\n"
+        pane.setEditBufferText(source)
+        pane.layoutSubtreeIfNeeded()
+        let find = TextFind()
+        find.attach(to: pane.textView)
+        defer { find.detach() }
+        find.present()
+        find.query = "needle"
+        try await settle { find.total == 3 }
+        let ruler = try XCTUnwrap(pane.textView.overviewRuler)
+        for wrap in [false, true] {
+            pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor,
+                                 wrapLines: wrap)
+            pane.layoutSubtreeIfNeeded()
+            let rectangles = EditorOverviewGeometry.rectangles(
+                ruler.marks(300), documentHeight: pane.textView.frame.height,
+                bounds: CGRect(x: 0, y: 0, width: EditorOverviewGeometry.width, height: 300))
+            XCTAssertEqual(rectangles.count, 3, "All separated hits must have their own painted marker")
+            XCTAssertEqual(rectangles.filter { $0.kind == .current }.count, 1)
+            XCTAssertEqual(rectangles.filter { $0.kind == .find }.count, 2)
+            let starts = rectangles.map(\.frame.minY).sorted()
+            XCTAssertLessThan(starts.first ?? 300, 30)
+            XCTAssertGreaterThan(starts.last ?? 0, 270)
+            XCTAssertTrue(pane.decorations.rows.isEmpty)
+            XCTAssertFalse(pane.textView.isEditable)
+            XCTAssertEqual(pane.textView.string, source)
+        }
+    }
+
     func testIntegratedNativeFoldFindAndGitOverviewPreservesSourcePixels() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("bailey-native-overview-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

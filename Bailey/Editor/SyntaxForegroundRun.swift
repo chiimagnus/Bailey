@@ -86,11 +86,12 @@ struct SyntaxForegroundRun: Equatable {
         return result
     }
 
-    /// Only native source's ordinary paragraphs store their foreground in
-    /// the writable NSTextStorage. Base text is not syntax coverage. The
-    /// caller either owns the storage transaction or is inside a native edit.
+    /// Ordinary native paragraphs store their foreground in NSTextStorage.
+    /// Base text is not syntax coverage. The caller owns the storage
+    /// transaction or is inside a native edit.
+    @discardableResult
     static func apply(_ desired: [Self], in coverage: IndexSet,
-                      to storage: NSTextStorage, base: NSColor) {
+                      to storage: NSTextStorage, base: NSColor) -> Bool {
         var current: [Self] = []
         for range in coverage.rangeView {
             storage.enumerateAttribute(.foregroundColor, in: NSRange(range),
@@ -99,9 +100,11 @@ struct SyntaxForegroundRun: Equatable {
                 append(range, color: color, to: &current)
             }
         }
-        for update in changes(from: current, to: desired.filter({ $0.color != base })) {
+        let updates = changes(from: current, to: desired.filter({ $0.color != base }))
+        for update in updates {
             storage.addAttribute(.foregroundColor, value: update.color ?? base, range: update.range)
         }
+        return !updates.isEmpty
     }
 
     /// The backing string has already changed during willProcessEditing,
