@@ -227,7 +227,8 @@ Merge 标题通常保持较弱对比度，悬停时恢复正常对比度；展�
 `GitGraphSelectionTests` 核对独立多选、⌘ 切换、Shift 范围、离散选区、全选及刷新清理；
 `GitGraphHistoryOrderTests` 核对真实分支切换及同秒 detached Worktree 历史顺序，`GitHistoryPagingTests`、`GitWorktreeHistoryTests` 核对分页，`GitStatusModelTests` 核对无变化刷新不使观察依赖失效。
 `CommitGraphTopologyTests`、`CommitGraphLayoutTests` 验证拓扑、色位、检出标记变化时的几何复用和字号／宽度／车道数极值，
-并以原生 Canvas 像素核对深浅色、展开子行下的分页延续；
+父边与轨道连续性从实际发布的行一次扫描建立区间索引，逐条核对全部边；独立小型组合矩阵对照原逐行扫描规则。
+原生 Canvas 像素核对深浅色、展开子行下的分页延续；
 真实 Git 分页及浅克隆边界由 `GitHistoryPagingTests`、`GitWorktreeHistoryTests` 与 `GitStatusModelTests` 核对；
 `GitGraphPaletteTests`、`GitGraphReferenceGroupTests`、`GitGraphWorktreePresentationTests`
 分别验证颜色、引用分组和 Worktree 路径与状态。

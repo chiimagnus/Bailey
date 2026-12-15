@@ -3,6 +3,71 @@ import SwiftUI
 import XCTest
 @testable import Bailey
 
+/// Verify the published links, not the graph's internal edge representation.
+/// Each row is materialized once; contiguous through-rails become IndexSet ranges.
+private struct GraphPathIndex {
+    typealias Rail = CommitGraphLayout.Rail
+    let nodes: [CommitGraphLayout.Node]
+    private let outgoing: [[Rail]]
+    private let incoming: [[Rail]]
+    private let transit: [Rail: IndexSet]
+    let firstIntersection: Int?
+
+    init(_ rows: some Collection<CommitGraphLayout.Row>) {
+        var nodes: [CommitGraphLayout.Node] = []
+        var outgoing: [[Rail]] = []
+        var incoming: [[Rail]] = []
+        var transit: [Rail: IndexSet] = [:]
+        var firstIntersection: Int?
+        nodes.reserveCapacity(rows.count)
+        outgoing.reserveCapacity(rows.count)
+        incoming.reserveCapacity(rows.count)
+        for (index, row) in rows.enumerated() {
+            nodes.append(row.node)
+            var departures: [Rail] = []
+            var arrivals: [Rail] = []
+            for link in row.links {
+                switch link {
+                case .outgoing(let rail): departures.append(rail)
+                case .depart(let from, let to, let color) where from == row.node.lane:
+                    departures.append(.init(lane: to, color: color))
+                case .incoming(let rail): arrivals.append(rail)
+                case .arrive(let from, let to, let color) where to == row.node.lane:
+                    arrivals.append(.init(lane: from, color: color))
+                case .through(let rail):
+                    transit[rail, default: IndexSet()].insert(index)
+                    if firstIntersection == nil && rail.lane == row.node.lane {
+                        firstIntersection = index
+                    }
+                default: break
+                }
+            }
+            outgoing.append(departures)
+            incoming.append(arrivals)
+        }
+        self.nodes = nodes
+        self.outgoing = outgoing
+        self.incoming = incoming
+        self.transit = transit
+        self.firstIntersection = firstIntersection
+    }
+
+    func connects(from child: Int, to parent: Int, color: Int) -> Bool {
+        let between = (child + 1)..<parent
+        return outgoing[child].contains { rail in
+            rail.color == color && incoming[parent].contains(rail)
+                && (between.isEmpty || transit[rail]?.contains(integersIn: between) == true)
+        }
+    }
+
+    func assertConnected(from child: Int, to parent: Int, color: Int,
+                         file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(connects(from: child, to: parent, color: color),
+                      "Missing same-color path from row \(child) to real parent \(parent)",
+                      file: file, line: line)
+    }
+}
+
 @MainActor
 class CommitGraphLayoutFixture: XCTestCase {
     fileprivate func commit(
@@ -14,31 +79,6 @@ class CommitGraphLayoutFixture: XCTestCase {
             date: .distantPast, parentHashes: parents,
             references: current ? [.init(kind: .currentBranch, name: "main")] : []
         )
-    }
-
-    fileprivate func assertConnected(
-        _ graph: CommitGraphLayout, from child: Int, to parent: Int,
-        color expectedColor: Int, file: StaticString = #filePath, line: UInt = #line
-    ) {
-        let source = graph.rows[child]
-        let target = graph.rows[parent]
-        let connected = outgoingRails(source).contains { rail in
-            guard rail.color == expectedColor else { return false }
-            let reachesParent = target.links.contains {
-                switch $0 {
-                case .incoming(let arrival): arrival == rail
-                case .arrive(let from, let to, let color):
-                    from == rail.lane && to == target.node.lane && color == rail.color
-                default: false
-                }
-            }
-            return reachesParent && ((child + 1)..<parent).allSatisfy {
-                graph.rows[$0].links.contains(.through(rail))
-            }
-        }
-        XCTAssertTrue(connected,
-                      "Missing same-color path from row \(child) to real parent \(parent)",
-                      file: file, line: line)
     }
 
     fileprivate func outgoingRails(_ row: CommitGraphLayout.Row) -> [CommitGraphLayout.Rail] {
@@ -157,13 +197,14 @@ final class CommitGraphLayoutTests: CommitGraphLayoutFixture {
         }
         let sorted = timings.sorted()
         let graph = CommitGraphLayout(commits: history)
+        let paths = GraphPathIndex(graph.rows)
         print(String(format: "Git graph %d rows, 31 lanes, n=%d: median %.3f s, p95 %.3f s, max %.3f s",
                      history.count, timings.count, sorted[15], sorted[28], sorted[29]))
         XCTAssertEqual(graph.rows.count, 1_001)
         XCTAssertEqual(graph.laneCount, 31)
         XCTAssertEqual(graph.knownHeadHistory.count, 971)
         for index in [0, 15, 29] {
-            assertConnected(graph, from: index, to: 1_000,
+            paths.assertConnected(from: index, to: 1_000,
                             color: graph.rows[index].node.color)
         }
         XCTAssertFalse(graph.knownHeadHistory.contains("side-0"))
@@ -181,25 +222,19 @@ final class CommitGraphLayoutTests: CommitGraphLayoutFixture {
         let graph = CommitGraphLayout(commits: history)
         print(String(format: "5000 Git rows / 150 lanes: %.3f s",
                      ProcessInfo.processInfo.systemUptime - start))
+        let paths = GraphPathIndex(graph.rows)
         XCTAssertEqual(graph.rows.count, 5_000)
         XCTAssertEqual(graph.laneCount, 150)
         XCTAssertEqual(graph.knownHeadHistory.count, 4_851)
         for index in [0, 1, 74, 148] {
-            assertConnected(graph, from: index, to: 4_999,
-                            color: graph.rows[index].node.color)
+            paths.assertConnected(from: index, to: 4_999,
+                            color: paths.nodes[index].color)
         }
-        assertConnected(graph, from: 4_998, to: 4_999,
-                        color: graph.rows[4_998].node.color)
-        for row in graph.rows {
-            for link in row.links {
-                if case .through(let rail) = link {
-                    XCTAssertNotEqual(rail.lane, row.node.lane,
-                                      "No long-range rail may pass through an unrelated commit")
-                }
-            }
-        }
+        paths.assertConnected(from: 4_998, to: 4_999,
+                        color: paths.nodes[4_998].color)
+        XCTAssertNil(paths.firstIntersection, "No long-range rail may pass through an unrelated commit")
         let repeated = CommitGraphLayout(commits: history)
-        XCTAssertEqual(graph.rows.map(\.node), repeated.rows.map(\.node))
+        XCTAssertEqual(paths.nodes, repeated.rows.indices.map(repeated.rows.node(at:)))
         XCTAssertEqual(graph.laneCount, repeated.laneCount)
 
         var cache = CommitGraphLayoutCache()
@@ -218,6 +253,53 @@ final class CommitGraphLayoutTests: CommitGraphLayoutFixture {
 
 @MainActor
 final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
+    func testIndexedPathProofMatchesDirectRowScanForAllLinkRoles() {
+        typealias Row = CommitGraphLayout.Row
+        let rail = CommitGraphLayout.Rail(lane: 2, color: 3)
+        let wrongColor = CommitGraphLayout.Rail(lane: 2, color: 4)
+        let node = CommitGraphLayout.Node(lane: 1, color: 3)
+        let departures: [[CommitGraphLayout.Link]] = [[], [.outgoing(rail)],
+            [.depart(from: 1, to: 2, color: 3)], [.depart(from: 0, to: 2, color: 3)],
+            [.outgoing(wrongColor)], [.outgoing(rail), .outgoing(wrongColor)]]
+        let intermediate: [[CommitGraphLayout.Link]] = [[], [.through(rail)],
+            [.through(wrongColor)], [.through(rail), .through(wrongColor)]]
+        let arrivals: [[CommitGraphLayout.Link]] = [[], [.incoming(rail)],
+            [.arrive(from: 2, to: 1, color: 3)], [.arrive(from: 2, to: 0, color: 3)],
+            [.incoming(wrongColor)], [.incoming(rail), .incoming(wrongColor)]]
+        for departure in departures {
+            for first in intermediate {
+                for second in intermediate {
+                    for arrival in arrivals {
+                        let rows = [Row(node: node, links: departure), Row(node: node, links: first),
+                                    Row(node: node, links: second), Row(node: node, links: arrival)]
+                        let indexed = GraphPathIndex(rows)
+                        for child in 0..<rows.count {
+                            for parent in (child + 1)..<rows.count {
+                                for color in [3, 4] {
+                                    let direct = outgoingRails(rows[child]).contains { rail in
+                                        rail.color == color && rows[parent].links.contains { link in
+                                            switch link {
+                                            case .incoming(let value): value == rail
+                                            case .arrive(let from, let to, let color):
+                                                from == rail.lane && to == rows[parent].node.lane && color == rail.color
+                                            default: false
+                                            }
+                                        } && ((child + 1)..<parent).allSatisfy {
+                                            rows[$0].links.contains(.through(rail))
+                                        }
+                                    }
+                                    XCTAssertEqual(indexed.connects(from: child, to: parent, color: color), direct)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let crossing = Row(node: .init(lane: rail.lane, color: 0), links: [.through(rail)])
+        XCTAssertEqual(GraphPathIndex([crossing]).firstIntersection, 0)
+    }
+
     func testPagedBranchesContinueTheirKnownParentEdgesToTheLoadedBoundary() throws {
         let history = [
             commit("left", parents: ["left-base"]),
@@ -243,11 +325,12 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         let full = CommitGraphLayout(commits: history + [
             commit("common", parents: ["root"]), commit("detached-root"), commit("root"),
         ])
+        let paths = GraphPathIndex(full.rows)
         for child in [2, 5] {
             XCTAssertEqual(partial.rows[child].node, full.rows[child].node)
-            assertConnected(full, from: child, to: 7, color: partial.rows[child].node.color)
+            paths.assertConnected(from: child, to: 7, color: partial.rows[child].node.color)
         }
-        assertConnected(full, from: 6, to: 8, color: partial.rows[6].node.color)
+        paths.assertConnected(from: 6, to: 8, color: partial.rows[6].node.color)
         XCTAssertTrue(full.rows.last?.bottomRails.isEmpty == true)
     }
 
@@ -260,6 +343,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("root"),
         ]
         let graph = CommitGraphLayout(commits: history)
+        let paths = GraphPathIndex(graph.rows)
         let rails = outgoingRails(graph.rows[0])
         XCTAssertEqual(rails.count, 3)
         let continued = rails.filter { graph.rows.last?.bottomRails.contains($0) == true }
@@ -271,7 +355,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
                 XCTAssertNotEqual(graph.rows[row].node.lane, rail.lane)
             }
         }
-        assertConnected(graph, from: 0, to: 2, color: graph.rows[0].node.color)
+        paths.assertConnected(from: 0, to: 2, color: graph.rows[0].node.color)
         XCTAssertFalse(graph.knownHeadHistory.contains("missing-a"))
         XCTAssertFalse(graph.knownHeadHistory.contains("missing-b"))
     }
@@ -303,11 +387,12 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         let commits = tips + [commit("early-base"), commit("later", parents: ["late-base"]),
                               commit("late-base")]
         let layout = CommitGraphLayout(commits: commits)
+        let paths = GraphPathIndex(layout.rows)
         XCTAssertEqual(layout.rows[0].node, .init(lane: 0, color: 0))
         XCTAssertEqual(layout.rows[12].node, .init(lane: 12, color: 0))
         XCTAssertEqual(layout.rows[14].node, .init(lane: 0, color: 1))
-        assertConnected(layout, from: 12, to: 15, color: 0)
-        assertConnected(layout, from: 14, to: 15, color: 1)
+        paths.assertConnected(from: 12, to: 15, color: 0)
+        paths.assertConnected(from: 14, to: 15, color: 1)
     }
 
     func testWorktreeNodesUseRealHeadsWithoutBecomingCommitsOrChangingHeadAncestors() {
@@ -332,14 +417,15 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         XCTAssertTrue(rows.prefix(2).allSatisfy { $0.worktree != nil })
         XCTAssertEqual(rows.suffix(2).map(\.hash), [head, root])
         let layout = CommitGraphLayout(commits: rows)
+        let paths = GraphPathIndex(layout.rows)
         XCTAssertEqual(layout.knownHeadHistory, Set([head, root]))
         XCTAssertEqual(layout.rows[0].node.color, layout.rows[2].node.color,
                        "Uncommitted changes must follow their HEAD color, not create another branch color")
         XCTAssertEqual(layout.rows[1].node.color, layout.rows[2].node.color,
                        "Two worktrees at the same HEAD must share that color")
-        assertConnected(layout, from: 0, to: 2, color: layout.rows[0].node.color)
-        assertConnected(layout, from: 1, to: 2, color: layout.rows[1].node.color)
-        assertConnected(layout, from: 2, to: 3, color: layout.rows[2].node.color)
+        paths.assertConnected(from: 0, to: 2, color: layout.rows[0].node.color)
+        paths.assertConnected(from: 1, to: 2, color: layout.rows[1].node.color)
+        paths.assertConnected(from: 2, to: 3, color: layout.rows[2].node.color)
     }
 
     func testDirtyWorktreesAtDifferentHeadsInheritOnlyTheirOwnHistoryColors() throws {
@@ -365,6 +451,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         ]
         let graphCommits = GitStatusModel.graphCommits(commits, stashes: [], worktrees: trees)
         let graph = CommitGraphLayout(commits: graphCommits)
+        let paths = GraphPathIndex(graph.rows)
         let original = CommitGraphLayout(commits: commits)
         for tree in trees {
             let source = try XCTUnwrap(graphCommits.firstIndex {
@@ -379,7 +466,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             XCTAssertEqual(graph.rows[source].node.color, graph.rows[parent].node.color)
             XCTAssertEqual(graph.rows[parent].node.color, original.rows[unmodifiedHead].node.color,
                            "Dirty worktrees must not recolor real Git history")
-            assertConnected(graph, from: source, to: parent,
+            paths.assertConnected(from: source, to: parent,
                             color: graph.rows[parent].node.color)
         }
     }
@@ -448,6 +535,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         ]
         let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: worktrees)
         let graph = CommitGraphLayout(commits: rows)
+        let paths = GraphPathIndex(graph.rows)
         let real = CommitGraphLayout(commits: commits)
         for (index, commit) in commits.enumerated() {
             let loaded = try XCTUnwrap(rows.firstIndex {
@@ -471,7 +559,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
                 if case .depart = $0 { return true }
                 return false
             }, "A dirty worktree must never bend to another lane")
-            assertConnected(graph, from: source, to: parent, color: headNode.color)
+            paths.assertConnected(from: source, to: parent, color: headNode.color)
         }
     }
 
@@ -492,6 +580,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         let clean = CommitGraphLayout(commits: commits)
         let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: worktrees)
         let graph = CommitGraphLayout(commits: rows)
+        let paths = GraphPathIndex(graph.rows)
         let parent = try XCTUnwrap(rows.firstIndex { $0.hash == "main" })
         let dirty = rows.indices.filter { rows[$0].worktree != nil }
         XCTAssertEqual(dirty, [2, 3])
@@ -508,15 +597,15 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             XCTAssertNotEqual(graph.rows[index].node.lane, main.lane,
                               "The state diamond cannot interrupt the ordinary first-parent line")
             XCTAssertEqual(graph.rows[index].node.color, main.color)
-            assertConnected(graph, from: index, to: parent, color: main.color)
+            paths.assertConnected(from: index, to: parent, color: main.color)
         }
         XCTAssertEqual(Set(dirty.map { graph.rows[$0].node.lane }).count, 1,
                        "Multiple dirty checkouts of the same HEAD share a single accessory rail")
         let side = graph.rows[1].node
         XCTAssertTrue(graph.rows[parent].links.contains(.arrive(from: side.lane, to: main.lane, color: side.color)),
                       "The legitimate second branch must still join its real parent")
-        assertConnected(graph, from: 0, to: parent, color: main.color)
-        assertConnected(graph, from: 1, to: parent, color: side.color)
+        paths.assertConnected(from: 0, to: parent, color: main.color)
+        paths.assertConnected(from: 1, to: parent, color: side.color)
     }
 
     func testDirtyCheckoutsCannotBendSecondAndThirdRailsBeforeTheirRealJoins() throws {
@@ -537,12 +626,13 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         }
         let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: worktrees)
         let graph = CommitGraphLayout(commits: rows)
+        let paths = GraphPathIndex(graph.rows)
         let main = try XCTUnwrap(rows.firstIndex { $0.hash == "main" })
         let clean = CommitGraphLayout(commits: commits)
         XCTAssertEqual(zip(rows, graph.rows).filter { $0.0.worktree == nil }.map { $0.1.node },
                        clean.rows.map(\.node))
         XCTAssertEqual(graph.laneCount, 4, "Disjoint dirty groups can reuse the fourth rail")
-        assertConnected(graph, from: 0, to: main, color: graph.rows[0].node.color)
+        paths.assertConnected(from: 0, to: main, color: graph.rows[0].node.color)
         for (index, head) in [(1, "b-parent"), (2, "c-parent")] {
             let target = try XCTUnwrap(rows.firstIndex { $0.hash == head })
             XCTAssertEqual(graph.rows[index].node.lane, index)
@@ -552,8 +642,8 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             XCTAssertTrue(graph.rows[target].links.contains(.incoming(rail)))
             XCTAssertEqual(graph.rows[target - 1].node.lane, 3)
             XCTAssertTrue(graph.rows[main].links.contains(.arrive(from: index, to: 0, color: rail.color)))
-            assertConnected(graph, from: index, to: target, color: rail.color)
-            assertConnected(graph, from: target, to: main, color: rail.color)
+            paths.assertConnected(from: index, to: target, color: rail.color)
+            paths.assertConnected(from: target, to: main, color: rail.color)
         }
 
         let sameCheckout = worktrees[0]
@@ -589,6 +679,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         let clean = CommitGraphLayout(commits: commits)
         let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: [dirty])
         let graph = CommitGraphLayout(commits: rows)
+        let paths = GraphPathIndex(graph.rows)
         let parent = try XCTUnwrap(rows.firstIndex { $0.hash == "common" })
         XCTAssertEqual(parent, 3)
         XCTAssertEqual(graph.rows[1].links, clean.rows[1].links,
@@ -596,8 +687,8 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         XCTAssertEqual(graph.rows[parent].node, clean.rows[2].node)
         XCTAssertTrue(graph.rows[parent].links.contains(.incoming(.init(lane: 0, color: 0))))
         XCTAssertEqual(graph.rows[parent - 1].node.lane, 2)
-        assertConnected(graph, from: 1, to: parent, color: graph.rows[parent].node.color)
-        assertConnected(graph, from: 1, to: parent + 1, color: graph.rows[1].node.color)
+        paths.assertConnected(from: 1, to: parent, color: graph.rows[parent].node.color)
+        paths.assertConnected(from: 1, to: parent + 1, color: graph.rows[1].node.color)
     }
 
     func testLinearHistoryUsesOneLaneAndEndsAtRoot() {
@@ -620,11 +711,12 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("main", parents: ["root"], current: true),
             commit("root"),
         ])
+        let paths = GraphPathIndex(graph.rows)
         XCTAssertEqual(Set(graph.rows.prefix(3).map(\.node.lane)).count, 3)
         XCTAssertEqual(graph.laneCount, 3)
         XCTAssertEqual(Set(graph.rows.prefix(3).map(\.node.color)).count, 3)
         for tip in 0..<3 {
-            assertConnected(graph, from: tip, to: 3,
+            paths.assertConnected(from: tip, to: 3,
                             color: graph.rows[tip].node.color)
         }
     }
@@ -652,13 +744,14 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("side", parents: ["base"]),
             commit("base"),
         ])
+        let paths = GraphPathIndex(graph.rows)
         let merge = graph.rows[1].node
         let main = graph.rows[2].node
         let side = graph.rows[3].node
         XCTAssertEqual(merge.color, side.color)
         XCTAssertNotEqual(merge.color, main.color)
-        assertConnected(graph, from: 1, to: 3, color: side.color)
-        assertConnected(graph, from: 1, to: 2, color: main.color)
+        paths.assertConnected(from: 1, to: 3, color: side.color)
+        paths.assertConnected(from: 1, to: 2, color: main.color)
         XCTAssertFalse(graph.rows[2].links.contains(.through(.init(
             lane: main.lane, color: side.color
         ))), "The side-branch edge must not pass through the unrelated main node")
@@ -673,6 +766,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("main-base", parents: ["root"]),
             commit("root"),
         ])
+        let paths = GraphPathIndex(graph.rows)
         let side = graph.rows[3].node
         let main = graph.rows[4].node
         XCTAssertEqual(graph.laneCount, 3,
@@ -689,8 +783,8 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         for intermediate in 2...3 {
             XCTAssertNotEqual(graph.rows[intermediate].node.lane, rail.lane)
         }
-        assertConnected(graph, from: 1, to: 3, color: side.color)
-        assertConnected(graph, from: 1, to: 4, color: main.color)
+        paths.assertConnected(from: 1, to: 3, color: side.color)
+        paths.assertConnected(from: 1, to: 4, color: main.color)
     }
 
     func testMergeWithTwoParentsOnMainRailEndsAtEachParent() {
@@ -702,13 +796,14 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("deep", parents: ["root"]),
             commit("root"),
         ])
+        let paths = GraphPathIndex(graph.rows)
         let merge = graph.rows[1].node
         let near = graph.rows[2].node
         let deep = graph.rows[4].node
         XCTAssertNotEqual(merge.color, near.color)
         XCTAssertEqual(deep.color, near.color)
-        assertConnected(graph, from: 1, to: 4, color: merge.color)
-        assertConnected(graph, from: 1, to: 2, color: near.color)
+        paths.assertConnected(from: 1, to: 4, color: merge.color)
+        paths.assertConnected(from: 1, to: 2, color: near.color)
         XCTAssertTrue(graph.rows[2].links.contains(.incoming(.init(
             lane: near.lane, color: near.color
         ))), "The nearer parent gets its own edge without borrowing the side path")
@@ -728,13 +823,14 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("side", parents: ["base"]),
             commit("base"),
         ])
+        let paths = GraphPathIndex(graph.rows)
         let merge = graph.rows[1]
         let main = graph.rows[2]
         let side = graph.rows[3]
         XCTAssertNotEqual(merge.node.color, main.node.color)
         XCTAssertEqual(merge.node.color, side.node.color)
-        assertConnected(graph, from: 1, to: 2, color: main.node.color)
-        assertConnected(graph, from: 1, to: 3, color: side.node.color)
+        paths.assertConnected(from: 1, to: 2, color: main.node.color)
+        paths.assertConnected(from: 1, to: 3, color: side.node.color)
         XCTAssertTrue(merge.links.contains(.depart(
             from: merge.node.lane, to: main.node.lane, color: main.node.color
         )), "A merged-in branch must retain its own path color")
@@ -746,11 +842,12 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("checked-out", parents: ["common"], current: true),
             commit("common"),
         ])
+        let paths = GraphPathIndex(graph.rows)
         XCTAssertEqual(graph.rows[0].node.color, 0)
         XCTAssertEqual(graph.rows[0].node.lane, 0)
         XCTAssertNotEqual(graph.rows[0].node.color, graph.rows[1].node.color)
-        assertConnected(graph, from: 0, to: 2, color: graph.rows[0].node.color)
-        assertConnected(graph, from: 1, to: 2, color: graph.rows[1].node.color)
+        paths.assertConnected(from: 0, to: 2, color: graph.rows[0].node.color)
+        paths.assertConnected(from: 1, to: 2, color: graph.rows[1].node.color)
         XCTAssertEqual(graph.knownHeadHistory, Set(["checked-out", "common"]))
     }
 
@@ -779,9 +876,10 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("root"),
         ]
         let graph = CommitGraphLayout(commits: commits)
+        let paths = GraphPathIndex(graph.rows)
         for (offset, parent) in [3, 1, 2].enumerated() {
             let color = offset == 0 ? graph.rows[0].node.color : graph.rows[parent].node.color
-            assertConnected(graph, from: 0, to: parent, color: color)
+            paths.assertConnected(from: 0, to: parent, color: color)
         }
         for node in graph.rows {
             for link in node.links {
@@ -808,6 +906,7 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             commit("head", parents: [base], current: true), commit(base),
         ], stashes: [stashOne, stashTwo])
         let graph = CommitGraphLayout(commits: entries)
+        let paths = GraphPathIndex(graph.rows)
         let head = try XCTUnwrap(entries.firstIndex { $0.hash == "head" })
         let ancestor = try XCTUnwrap(entries.firstIndex { $0.hash == base })
         let stashIndices = Array(entries.indices.filter { entries[$0].stash != nil })
@@ -815,10 +914,10 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
         XCTAssertNotEqual(entries[stashIndices[0]].id, entries[stashIndices[1]].id)
         XCTAssertEqual(graph.rows[head].node.lane, 0)
         XCTAssertEqual(graph.rows[head].node.color, 0)
-        assertConnected(graph, from: head, to: ancestor, color: 0)
+        paths.assertConnected(from: head, to: ancestor, color: 0)
         for i in stashIndices {
             XCTAssertNotEqual(graph.rows[i].node.lane, graph.rows[head].node.lane)
-            assertConnected(graph, from: i, to: ancestor, color: graph.rows[i].node.color)
+            paths.assertConnected(from: i, to: ancestor, color: graph.rows[i].node.color)
         }
 
         let paged = GitStatusModel.graphCommits([commit("head", current: true)],
@@ -853,21 +952,17 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
                 return commit("id-\(index)", parents: parents, current: index == 0)
             }
             let graph = CommitGraphLayout(commits: history)
+            let paths = GraphPathIndex(graph.rows)
             XCTAssertEqual(graph.rows.count, count)
             for (index, item) in history.enumerated() {
                 for (offset, hash) in item.parentHashes.enumerated() {
                     let parent = Int(hash.dropFirst(3))!
                     let color = offset == 0
-                        ? graph.rows[index].node.color : graph.rows[parent].node.color
-                    assertConnected(graph, from: index, to: parent, color: color)
-                }
-                for link in graph.rows[index].links {
-                    if case .through(let rail) = link {
-                        XCTAssertNotEqual(rail.lane, graph.rows[index].node.lane,
-                                          "Rails must not pass through unrelated commits")
-                    }
+                        ? paths.nodes[index].color : paths.nodes[parent].color
+                    paths.assertConnected(from: index, to: parent, color: color)
                 }
             }
+            XCTAssertNil(paths.firstIntersection, "Rails must not pass through unrelated commits")
         }
     }
 
@@ -880,9 +975,10 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
             return commit("n-\(index)", parents: first + other, current: index == 0)
         }
         let graph = CommitGraphLayout(commits: commits)
+        let paths = GraphPathIndex(graph.rows)
         XCTAssertEqual(Set(graph.rows.map(\.node.lane)), [0])
-        assertConnected(graph, from: 0, to: 2, color: graph.rows[2].node.color)
-        assertConnected(graph, from: 4, to: 6, color: graph.rows[6].node.color)
+        paths.assertConnected(from: 0, to: 2, color: graph.rows[2].node.color)
+        paths.assertConnected(from: 4, to: 6, color: graph.rows[6].node.color)
         XCTAssertEqual(graph.laneCount, 2,
                        "Two disjoint detours must reuse one transit lane, not grow the gutter")
     }
@@ -914,11 +1010,12 @@ final class CommitGraphTopologyTests: CommitGraphLayoutFixture {
     func testThirtyParallelTipsReusePaletteWithoutOverlappingNodes() {
         let tips = (0..<30).map { commit("tip-\($0)", parents: ["root"]) }
         let graph = CommitGraphLayout(commits: tips + [commit("root")])
+        let paths = GraphPathIndex(graph.rows)
         XCTAssertEqual(graph.laneCount, 30)
         XCTAssertEqual(Set(graph.rows.prefix(30).map(\.node.lane)).count, 30)
         XCTAssertEqual(Set(graph.rows.prefix(30).map(\.node.color)).count, 12)
         for tip in 0..<30 {
-            assertConnected(graph, from: tip, to: 30, color: graph.rows[tip].node.color)
+            paths.assertConnected(from: tip, to: 30, color: graph.rows[tip].node.color)
         }
     }
 
