@@ -30,6 +30,8 @@ final class WorkspaceChromeGeometryTests: XCTestCase {
         }
         header.apply(state: .local)
         XCTAssertTrue(header.isHidden)
+        XCTAssertNil(header.accessibilityHelp(), "Returning to a local project must retire the remote destination")
+        XCTAssertEqual(header.subviews.count, 2, "A hidden local header should not retain a tooltip anchor")
     }
 
     func testWorkspaceErrorBannerFollowsInterfaceFont() {

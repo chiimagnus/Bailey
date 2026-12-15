@@ -39,7 +39,7 @@ final class RemotePaneHeaderView: NSView {
         }
     }
 
-    private(set) var state: RemotePaneHeaderState = .local
+    private var state: RemotePaneHeaderState = .local
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -72,7 +72,8 @@ final class RemotePaneHeaderView: NSView {
         ])
 
         applyFont()
-        apply(state: .local)
+        isHidden = true
+        lamp.isHidden = true
     }
 
     @available(*, unavailable)
@@ -83,18 +84,15 @@ final class RemotePaneHeaderView: NSView {
     // MARK: - State
 
     func apply(state: RemotePaneHeaderState) {
+        guard self.state != state else { return }
         self.state = state
         isHidden = state == .local
-        guard !isHidden else { return }
-
-        label.stringValue = Self.title(for: state)
-        label.textColor = Self.isProminent(state) ? .labelColor : .secondaryLabelColor
         setBaileyTooltip(Self.tooltip(for: state))
-        setAccessibilityLabel(label.stringValue)
-
-        // The lamp is only meaningful while connected; its width collapses
-        // otherwise so the text keeps a single left edge in every state.
         let showsLamp = Self.isProminent(state)
+        label.stringValue = Self.title(for: state)
+        label.textColor = showsLamp ? .labelColor : .secondaryLabelColor
+        setAccessibilityLabel(isHidden ? nil : label.stringValue)
+
         lamp.isHidden = !showsLamp
         lamp.layer?.backgroundColor = NSColor.systemGreen.cgColor
         lampWidth.constant = showsLamp ? Metrics.lamp * fontScale : 0
