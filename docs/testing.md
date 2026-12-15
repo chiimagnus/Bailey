@@ -78,8 +78,9 @@ make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指
 ```
 
 本地迭代人工指定 `make test:类名1,类名2,...`（逗号分隔，不加空格）选择任意数量的宿主 XCTest 类；
-涉及共享组件时补测相关类。指定 `ONLY_TESTING` 时先通过 Xcode 原生测试枚举检查选中方法数；
-无匹配方法直接失败，不再把 0 项 XCTest 当作通过。`make test:ui` 单独执行整个 UI Test Target，
+涉及共享组件时补测相关类。Makefile 只启动一次 Xcode，随后校验本次 `.xcresult` 中实际执行的测试方法。
+指定 `ONLY_TESTING` 时逐一核对选择器；无匹配方法、零项或全部跳过均报错，混合有效和无效选择器同样不能通过。
+结果保留在 DerivedData 的 `Logs/Test/` 下。`make test:ui` 单独执行整个 UI Test Target，
 不混入本机日常宿主测试。
 
 ## CI 测试
@@ -90,7 +91,7 @@ GitHub Actions **不对 PR 或普通 `main` 提交自动运行 XCTest**。
 手动触发时可选择 `both`／`host`／`ui`，分别为两套测试填写类名／方法筛选项；
 筛选项接受逗号或空格分隔的 `GitStatusModelTests`、`GitStatusModelTests/test...`
 或完整 `BaileyTests/...`／`BaileyUITests/...` 路径，留空运行对应完整测试集。
-非空选择项交给 Makefile 的 `ONLY_TESTING` 和 Xcode 原生枚举校验，
+非空选择项交给 Makefile 的 `ONLY_TESTING` 和实际 XCTest 结果校验，
 不存在的测试不得被视为通过；`ci-ui-*` 标签推送仍执行全部两套测试。
 两个独立的 macOS Runner Job 将系统 `xcode-select` 与 `DEVELOPER_DIR` 一起指向 Xcode 27.2，
 避免 XCTest 子进程重新调用旧版 Xcode 工具链；各自保存 `.xcresult`。

@@ -24,15 +24,12 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 	-derivedDataPath $(DERIVED_DATA) -clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 	-skipPackageUpdates -disableAutomaticPackageResolution
 TEST_SELECTION = $(foreach TEST,$(ONLY_TESTING),-only-testing:$(TEST))
-SELECTED_TESTS_PREFLIGHT = if [ -n '$(strip $(ONLY_TESTING))' ]; then \
-	enumeration='$(CURDIR)/.build/selected-tests.json'; \
-	trap 'rm -f "$$enumeration"' EXIT; \
-	rm -f "$$enumeration"; \
+# 校验本次实际 XCTest 结果；不为选择器再启动一次 Xcode。
+RUN_TESTS = mkdir -p '$(abspath $(DERIVED_DATA))/Logs/Test'; \
+	result='$(abspath $(DERIVED_DATA))/Logs/Test/Test-$(SCHEME)-'$$(uuidgen)'.xcresult'; \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) \
-		-enumerate-tests -test-enumeration-format json -test-enumeration-output-path "$$enumeration" test > /dev/null; \
-	python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); full=[g["name"]+"/"+c["name"]+"/"+t["name"].removesuffix("()") for p in j["values"] for g in p.get("children",[]) for c in g.get("children",[]) for t in c.get("children",[]) if t["kind"]=="test" and not t.get("disabled",False)]; missing=[s for s in sys.argv[2].split() if not any(p==s or p.startswith(s+"/") for p in full)]; print("Selected XCTest methods:",len(full)); sys.exit("Unmatched XCTest selector: "+", ".join(missing) if missing else 0)' "$$enumeration" '$(strip $(ONLY_TESTING))'; \
-	rm -f "$$enumeration"; \
-fi
+		-resultBundlePath "$$result" test; \
+	python3 scripts/validate-xctest-results.py "$$result" '$(strip $(ONLY_TESTING))'
 # Bailey Dev shares its bundle identity and XCTest session across checkouts.
 DEV_OPERATION_LOCK = set -eu; mkdir -p '$(CURDIR)/.build'; \
 	lock="$$(getconf DARWIN_USER_TEMP_DIR)chiimagnus.bailey.dev-test.lock"; \
@@ -127,17 +124,15 @@ test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test\:ui:
 	@$(DEV_OPERATION_LOCK); \
 	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
-	$(SELECTED_TESTS_PREFLIGHT); \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) test
+	$(RUN_TESTS)
 
 test: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test: APP_BUNDLE = Bailey Dev.app
 test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 test:
 	@$(DEV_OPERATION_LOCK); \
-	$(SELECTED_TESTS_PREFLIGHT); \
-	TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))" \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) test; \
+	export TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))"; \
+	$(RUN_TESTS); \
 	if [ '$(SIGNING)' = adhoc ]; then \
 		for bundle in '$(APP)' '$(APP)/Contents/PlugIns/BaileyTests.xctest'; do \
 			codesign --verify --deep --strict "$$bundle"; \
