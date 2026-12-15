@@ -1048,18 +1048,13 @@ final class GitPanelVisibilityTests: XCTestCase {
                               userInfo: [NSLocalizedDescriptionKey: result.stderr])
             }
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Bailey Graph Scale"])
-        try git(["config", "user.email", "graph-scale@example.invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Bailey Graph Scale", email: "graph-scale@example.invalid")
         // Mix the two row heights in a single real history, including
         // commits below a large expanded detail subtree.
-        let seed = root.appendingPathComponent("seed.txt")
-        for index in 0..<15 {
-            try Data("revision \(index)".utf8).write(to: seed)
-            try git(["add", "--", "seed.txt"])
-            try git(["commit", "-qm", "Earlier revision \(index)"])
-        }
+        try importGitFixtureHistory(in: root, commits: (0..<15).map { index in
+            GitFixtureCommit(message: "Earlier revision \(index)",
+                             file: ("seed.txt", Data("revision \(index)".utf8)))
+        })
         let count = 4_000
         for index in 0..<count {
             try Data("x".utf8).write(to: folder.appendingPathComponent("file-\(index).txt"))
@@ -1345,17 +1340,14 @@ final class GitPanelVisibilityTests: XCTestCase {
         // The original blank-Graph bug needs to be exercised in the real Dock,
         // not only in the separately mounted GitPanel.
         let oldHead = try git(["rev-parse", "HEAD"])
-        let tree = try git(["rev-parse", "HEAD^{tree}"])
         try git(["reset", "--hard", "HEAD"])
         let unicodeURL = root.appendingPathComponent(filename)
         if FileManager.default.fileExists(atPath: unicodeURL.path) {
             try FileManager.default.removeItem(at: unicodeURL)
         }
-        var tip = oldHead
-        for index in 0..<202 {
-            tip = try git(["commit-tree", tree, "-p", tip, "-m", "dock-history-\(index)"])
-        }
-        try git(["update-ref", "refs/heads/main", tip])
+        try importGitFixtureHistory(in: root, commits: (0..<202).map {
+            GitFixtureCommit(message: "dock-history-\($0)")
+        }, parent: oldHead)
         model.refresh()
         let historyDeadline = Date().addingTimeInterval(15)
         while model.recentCommits.count < 30 || model.isRefreshing {
@@ -1952,16 +1944,11 @@ final class GitPanelVisibilityTests: XCTestCase {
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Bailey Visibility Test"])
-        _ = try git(["config", "user.email", "visibility@example.invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
-        for index in 0..<80 {
-            let file = repository.appendingPathComponent("file-\(index).txt")
-            try "original \(index)\n".write(to: file, atomically: true, encoding: .utf8)
-            _ = try git(["add", file.lastPathComponent])
-            _ = try git(["commit", "-qm", "visible-history-\(index)"])
-        }
+        try initializeGitFixture(in: repository, name: "Bailey Visibility Test", email: "visibility@example.invalid")
+        try importGitFixtureHistory(in: repository, commits: (0..<80).map { index in
+            GitFixtureCommit(message: "visible-history-\(index)",
+                             file: ("file-\(index).txt", Data("original \(index)\n".utf8)))
+        })
 
         let application = WorkspaceApplication()
         let manager = application.makeWindow()
@@ -2197,12 +2184,9 @@ final class GitPanelVisibilityTests: XCTestCase {
         // Updating another ref can rewrite the visible DAG without moving HEAD.
         // The normal scroll host must update its content height without remounting.
         let unchangedHead = try git(["rev-parse", "HEAD"])
-        let rootTree = try git(["rev-parse", "HEAD^{tree}"])
-        var tip = unchangedHead
-        for index in 0..<75 {
-            tip = try git(["commit-tree", rootTree, "-p", tip, "-m", "topic-history-\(index)"])
-        }
-        _ = try git(["update-ref", "refs/heads/topic", tip])
+        try importGitFixtureHistory(in: repository, commits: (0..<75).map {
+            GitFixtureCommit(message: "topic-history-\($0)")
+        }, parent: unchangedHead, reference: "refs/heads/topic")
         model.refresh()
         let topicLoaded = try await waitFor {
             !model.isRefreshing && model.recentCommits.count > 1

@@ -238,16 +238,8 @@ final class GitExecutionTests: XCTestCase {
     private func makeRepository() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for args in [
-            ["init", "-q"],
-            ["config", "user.name", "Execution Test"],
-            ["config", "user.email", "test@invalid"],
-            ["config", "commit.gpgsign", "false"],
-            ["config", "core.hooksPath", "/dev/null"],
-        ] {
-            let result = GitCommandExecution.run(args, in: directory.path)
-            XCTAssertEqual(result.status, 0, result.stderr)
-        }
+        try initializeGitFixture(in: directory, name: "Execution Test", email: "test@invalid",
+                                 hooksPath: "/dev/null", initArguments: [])
         return directory
     }
 

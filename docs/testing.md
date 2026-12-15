@@ -72,6 +72,7 @@
 ```sh
 make test:FileTabPersistenceTests,NativeFileTabTests
 make test            # 完整宿主 XCTest
+make build:test      # 只编译宿主 XCTest，生成原生 xctestrun
 make build:ui        # 只编译独立 UI Test，不启动 App
 make test:ui         # 独立图形会话中运行完整 App UI Test
 make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指定 UI 类
@@ -88,6 +89,10 @@ make test:ui ONLY_TESTING=BaileyUITests/WorkspaceSmokeUITests  # 本地只跑指
 仅在源码、依赖、构建配置、签名和覆盖率选项均未变化，且已有对应测试产物时，
 可用 `make test REUSE_TEST_BUILD=1 ONLY_TESTING=...` 通过 Xcode 原生 `test-without-building` 复跑；
 UI 入口同样支持。普通 `make test` 仍先由 Xcode 增量构建，不用旧产物验收新修改。
+如果刚使用 `make build:test` 或 `make build:ui` 构建，还可传入
+`TEST_RUN_FILE=.build/DerivedData-Dev/Build/Products/实际文件名.xctestrun`，
+直接运行 Xcode 生成的测试描述，避免重复解析工程与依赖。必须同时使用 `REUSE_TEST_BUILD=1`，
+保持构建参数不变；宿主和 UI 入口拒绝不匹配目标或配置的描述文件。
 
 ## CI 测试
 
@@ -157,7 +162,11 @@ Git index／HEAD／Ref 和目标身份。逐项记录被删用例的原断言、
 需要前台原生输入的用例由运行环境保证焦点，不以窗口是否为 Key Window 决定跳过或放宽断言。
 只验证 mock 被调用、字段改变或事件送出，不足以守住最终结果。
 临时 Git 仓库若依赖固定分支名，应在 `git init -b` 时明确指定，
-不能依赖执行环境的 `init.defaultBranch`。
+不能依赖执行环境的 `init.defaultBranch`。存在重复配置的本机 Git 集成夹具优先使用 `initializeGitFixture`
+一次初始化独立仓库并一次写入固定的本地配置，保留实际 Git 对象格式及各测试的 Hook 策略；
+纯规则测试不创建仓库。仅作为图谱、分页与并发读写前置条件的线性历史，
+使用 `importGitFixtureHistory` 一次生成真实 Git 对象；可直接更新测试分支或分离 HEAD，
+不引入额外引用。提交操作本身是被测行为时仍逐次执行。
 
 具体测试入口按[功能索引](README.md#功能文档)查找各页「验证」；
 原生交互的环境与夹具见[测试环境](testing-environment.md)。

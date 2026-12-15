@@ -11,11 +11,8 @@ final class GitSmartCommitTests: XCTestCase {
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-smart-commit-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        _ = try git("init", "-q", "-b", "main")
-        _ = try git("config", "user.name", "Bailey Test")
-        _ = try git("config", "user.email", "smart-commit@invalid")
-        _ = try git("config", "commit.gpgsign", "false")
-        _ = try git("config", "core.hooksPath", ".git/hooks")
+        try initializeGitFixture(in: directory, name: "Bailey Test", email: "smart-commit@invalid",
+                                 hooksPath: ".git/hooks")
         model = GitStatusModel()
     }
 

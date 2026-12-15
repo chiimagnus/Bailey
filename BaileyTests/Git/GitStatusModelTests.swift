@@ -66,6 +66,23 @@ private actor SuspendedGitStatusBackend: WorkspaceBackend {
 final class GitStatusModelTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testRemoteURLParserUsesFetchAddressesAndSupportsCRLF() {
+        let output = """
+        origin\thttps://github.com/team/repo.git (fetch)
+        origin\tgit@github.com:team/repo.git (push)
+        mirror\tgit@gitee.com:team/repo.git (fetch)
+        mirror\tgit@gitee.com:team/repo.git (push)
+        """
+        let expected = [
+            "origin": "https://github.com/team/repo.git",
+            "mirror": "git@gitee.com:team/repo.git"
+        ]
+        XCTAssertEqual(GitStatusModel.parseRemoteURLs(output), expected)
+        XCTAssertEqual(GitStatusModel.parseRemoteURLs(
+            output.replacingOccurrences(of: "\n", with: "\r\n")
+        ), expected)
+    }
+
     func testHistoricalChangeDetailsPreserveCountsAndBinaryRenamePaths() throws {
         let bytes = Data("12\t3\tordinary.txt\u{0}0\t0\t\u{0}old\u{0}new\u{0}-\t-\t\u{0}old.bin\u{0}new.bin\u{0}2\t1\tUnicode 文\t件\n名.txt\u{0}".utf8)
         let details = try XCTUnwrap(GitStatusModel.parseHistoricalChangeDetails(bytes))
@@ -2079,10 +2096,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "user.email", "refresh@invalid"], ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<34 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "change \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<34).map {
+            GitFixtureCommit(message: "change \($0)")
+        })
         try Data("one\ntwo\n".utf8).write(to: directory.appendingPathComponent("fresh.txt"))
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
@@ -2279,10 +2295,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "user.email", "page@invalid"], ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<35 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "page \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<35).map {
+            GitFixtureCommit(message: "page \($0)")
+        })
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page")
@@ -2312,10 +2327,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<32 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "page \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<32).map {
+            GitFixtureCommit(message: "page \($0)")
+        })
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page-error")
@@ -2346,10 +2360,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "user.email", "page-change@invalid"], ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<32 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "page \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<32).map {
+            GitFixtureCommit(message: "page \($0)")
+        })
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page-files")
@@ -4634,9 +4647,9 @@ final class GitStatusModelTests: XCTestCase {
         _ = try git(["commit", "--allow-empty", "-qm", "base"])
         let base = try git(["rev-parse", "HEAD"])
         _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
-        for number in 0..<64 {
-            _ = try git(["commit", "--allow-empty", "-qm", "detached \(number)"], at: detached)
-        }
+        try importGitFixtureHistory(in: detached, commits: (0..<64).map {
+            GitFixtureCommit(message: "detached \($0)")
+        }, parent: base, reference: "HEAD")
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: main.path, backend: backend, scope: "ssh:pages")
@@ -5555,10 +5568,7 @@ final class GitStatusModelTests: XCTestCase {
         }
 
         for repository in [first, second] {
-            _ = try git(["init", "-q"], in: repository)
-            _ = try git(["config", "user.name", "Git Model Test"], in: repository)
-            _ = try git(["config", "user.email", "test@invalid"], in: repository)
-            _ = try git(["config", "commit.gpgsign", "false"], in: repository)
+            try initializeGitFixture(in: repository, name: "Git Model Test", email: "test@invalid")
         }
 
         let model = GitStatusModel()
@@ -5590,9 +5600,10 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(try git(["log", "-1", "--format=%s"], in: first), "first")
         XCTAssertTrue(model.hasHead)
 
-        for index in 1...31 {
-            _ = try git(["commit", "--allow-empty", "-qm", "revision-\(index)"], in: first)
-        }
+        let firstCommit = try git(["rev-parse", "HEAD"], in: first)
+        try importGitFixtureHistory(in: first, commits: (1...31).map {
+            GitFixtureCommit(message: "revision-\($0)")
+        }, parent: firstCommit)
         XCTAssertEqual(try git(["rev-list", "--count", "HEAD"], in: first), "32")
         model.refresh()
         try await wait { !model.isRefreshing && model.recentCommits.count == 30 }

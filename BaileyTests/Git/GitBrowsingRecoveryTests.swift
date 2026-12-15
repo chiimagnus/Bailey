@@ -14,12 +14,8 @@ final class GitBrowsingRecoveryTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         backend = DiscardRemoteWorkspaceFixture()
         model = GitStatusModel()
-        for arguments in [["init", "-q"], ["config", "user.name", "Browsing Recovery"],
-                          ["config", "user.email", "recovery@invalid"],
-                          ["config", "commit.gpgsign", "false"],
-                          ["config", "core.hooksPath", "/dev/null"]] {
-            _ = try git(arguments)
-        }
+        try initializeGitFixture(in: directory, name: "Browsing Recovery", email: "recovery@invalid",
+                                 hooksPath: "/dev/null", initArguments: [])
         let file = directory.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)

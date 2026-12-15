@@ -11,11 +11,8 @@ final class GitUncommittedActionTests: XCTestCase {
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-uncommitted-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Uncommitted Test"])
-        _ = try git(["config", "user.email", "uncommitted@invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
-        _ = try git(["config", "core.hooksPath", "/dev/null"])
+        try initializeGitFixture(in: directory, name: "Uncommitted Test", email: "uncommitted@invalid",
+                                 hooksPath: "/dev/null")
         try Data("base\n".utf8).write(to: directory.appendingPathComponent("tracked.txt"))
         _ = try git(["add", "tracked.txt"])
         _ = try git(["commit", "-qm", "base"])

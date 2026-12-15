@@ -26,10 +26,17 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 TEST_SELECTION = $(foreach TEST,$(ONLY_TESTING),-only-testing:$(TEST))
 TEST_COVERAGE ?= NO
 TEST_ACTION = $(if $(filter 1,$(REUSE_TEST_BUILD)),test-without-building,test)
+TEST_BUNDLE = BaileyTests
+TEST_HOST = Bailey Dev.app
+TEST_XCODEBUILD = $(if $(strip $(TEST_RUN_FILE)),xcodebuild -xctestrun '$(abspath $(TEST_RUN_FILE))' -destination '$(DESTINATION)',$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS))
 # 校验本次实际 XCTest 结果；不为选择器再启动一次 Xcode。
 RUN_TESTS = mkdir -p '$(abspath $(DERIVED_DATA))/Logs/Test'; \
+	if [ -n '$(strip $(TEST_RUN_FILE))' ]; then \
+		test '$(REUSE_TEST_BUILD)' = 1 || { echo 'TEST_RUN_FILE requires REUSE_TEST_BUILD=1' >&2; exit 2; }; \
+		python3 -c 'import plistlib,sys; r=plistlib.load(open(sys.argv[1],"rb")); t=[t for c in r["TestConfigurations"] for t in c["TestTargets"]]; sys.exit(0 if len(t)==1 and t[0]["BlueprintName"]==sys.argv[2] and t[0]["TestHostPath"]==sys.argv[3] else "XCTest run file does not match the requested target/configuration")' '$(abspath $(TEST_RUN_FILE))' '$(TEST_BUNDLE)' '__TESTROOT__/$(CONFIGURATION)/$(TEST_HOST)'; \
+	fi; \
 	result='$(abspath $(DERIVED_DATA))/Logs/Test/Test-$(SCHEME)-'$$(uuidgen)'.xcresult'; \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) \
+	$(TEST_XCODEBUILD) $(TEST_SELECTION) \
 		-enableCodeCoverage $(TEST_COVERAGE) -resultBundlePath "$$result" $(TEST_ACTION); \
 	python3 scripts/validate-xctest-results.py "$$result" '$(strip $(ONLY_TESTING))'
 # Bailey Dev shares its bundle identity and XCTest session across checkouts.
@@ -52,7 +59,7 @@ else
 SIGNING_FLAGS =
 endif
 
-.PHONY: help doctor build build\:dev build\:release build\:ui test test\:ui package clean
+.PHONY: help doctor build build\:dev build\:release build\:test build\:ui test test\:ui package clean
 
 help:
 	@printf '%s\n' \
@@ -61,6 +68,7 @@ help:
 		'  make build:dev                          独立 Bailey Dev 构建并验签' \
 		'  make test                               使用 Bailey Dev 运行完整宿主 XCTest' \
 		'  make test:类名1,类名2,...              运行一个或多个宿主 XCTest 类' \
+		'  make build:test                         只编译宿主 XCTest，生成原生 xctestrun' \
 		'  make build:ui                           只编译独立 UI Test（不启动 App）' \
 		'  make test:ui                            使用 Bailey Dev 执行完整 App UI Test' \
 		'  make test SIGNING=adhoc                 临时签名运行宿主 XCTest（隔离环境）' \
@@ -68,6 +76,7 @@ help:
 		'  make build:release SIGNING=adhoc        无开发证书时验证 Release 构建' \
 		'  make test ONLY_TESTING="BaileyTests/类名1 BaileyTests/类名2"  运行多个 XCTest 类' \
 		'  make test REUSE_TEST_BUILD=1            仅复跑同一已构建的测试产物（源码与配置未变）' \
+		'  make test REUSE_TEST_BUILD=1 TEST_RUN_FILE=...  直接使用刚生成的原生 xctestrun' \
 		'  make test TEST_COVERAGE=YES             显式采集代码覆盖率' \
 		'  make package VERSION=X.Y.Z BUILD_NUMBER=N  制作并验证 App 与 dSYM ZIP' \
 		'  make clean                              Xcode 清理构建产物' \
@@ -117,13 +126,17 @@ build\:release: build
 		codesign --verify --deep --strict "$$app"; \
 		printf '已精简并验签 Release：'; du -sh "$$app"
 
+build\:test: DERIVED_DATA = $(DEV_DERIVED_DATA)
+build\:test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 build\:ui: SCHEME = Bailey-UI
 build\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
-build\:ui:
+build\:test build\:ui:
 	@$(DEV_OPERATION_LOCK); \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) -enableCodeCoverage $(TEST_COVERAGE) build-for-testing
 
 test\:ui: SCHEME = Bailey-UI
+test\:ui: TEST_BUNDLE = BaileyUITests
+test\:ui: TEST_HOST = BaileyUITests-Runner.app
 test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test\:ui:
 	@$(DEV_OPERATION_LOCK); \

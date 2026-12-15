@@ -301,11 +301,11 @@ final class GitConcurrentProjectTests: XCTestCase {
         let fixture = try Repositories()
         defer { fixture.cleanUp() }
         let root = try fixture.repository("history")
-        for index in 0..<35 {
-            try Data("revision \(index)\n".utf8).write(to: root.appendingPathComponent("history.txt"))
-            _ = try fixture.git(["add", "history.txt"], in: root)
-            _ = try fixture.git(["commit", "-qm", "item \(index)", "-m", "body \(index)"], in: root)
-        }
+        let parent = try fixture.git(["rev-parse", "HEAD"], in: root)
+        try importGitFixtureHistory(in: root, commits: (0..<35).map { index in
+            GitFixtureCommit(message: "item \(index)\n\nbody \(index)",
+                             file: ("history.txt", Data("revision \(index)\n".utf8)))
+        }, parent: parent)
         _ = try fixture.git(["-c", "tag.gpgsign=false", "tag", "-a", "fixture", "-m", "saved tag"], in: root)
         let held = try fixture.hold(command, in: root)
         let model = GitStatusModel()

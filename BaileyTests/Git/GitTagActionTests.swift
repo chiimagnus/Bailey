@@ -16,13 +16,12 @@ final class GitTagActionTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: remotesDirectory, withIntermediateDirectories: true)
         model = GitStatusModel()
-        _ = try git(["init", "-q", "-b", "main"])
-        _ = try git(["config", "user.name", "Tag Tester"])
-        _ = try git(["config", "user.email", "tag@example.invalid"])
-        _ = try git(["config", "commit.gpgsign", "false"])
-        _ = try git(["config", "tag.gpgsign", "false"])
-        _ = try git(["config", "tag.forceSignAnnotated", "false"])
-        _ = try git(["config", "core.hooksPath", "/dev/null"])
+        try initializeGitFixture(in: directory, name: "Tag Tester", email: "tag@example.invalid",
+                                 hooksPath: "/dev/null", additionalConfig: """
+                                 [tag]
+                                     gpgsign = false
+                                     forceSignAnnotated = false
+                                 """)
         _ = try git(["commit", "--allow-empty", "-qm", "first"])
     }
 

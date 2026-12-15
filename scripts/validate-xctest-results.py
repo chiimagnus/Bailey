@@ -11,7 +11,7 @@ def cases(nodes):
         if node["nodeType"] == "Test Case":
             # XCTest URLs contain the test plan followed by bundle/class/method.
             path = unquote(urlsplit(node["nodeIdentifierURL"]).path)
-            yield path.split("/", 2)[2].removesuffix("()"), node["result"]
+            yield path.split("/", 2)[2].removesuffix("()"), node
         yield from cases(node.get("children", []))
 
 
@@ -29,13 +29,20 @@ def main():
         sys.exit("Unmatched XCTest selector: " + ", ".join(missing))
     if not actual:
         sys.exit("No XCTest methods executed")
-    skipped = sum(status == "Skipped" for status in actual.values())
-    passed = sum(status == "Passed" for status in actual.values())
+    skipped = sum(node["result"] == "Skipped" for node in actual.values())
+    passed = sum(node["result"] == "Passed" for node in actual.values())
     print(f"XCTest methods: {len(actual)}; passed: {passed}; skipped: {skipped}")
     if skipped == len(actual):
         sys.exit("All selected XCTest methods were skipped")
     if passed + skipped != len(actual):
         sys.exit("XCTest contains unsuccessful or incomplete methods")
+    durations = sorted(((node["durationInSeconds"], method) for method, node in actual.items()
+                        if "durationInSeconds" in node and node["result"] == "Passed"), reverse=True)
+    if durations:
+        print(f"XCTest method time: {sum(seconds for seconds, _ in durations):.3f}s (sum, not wall time)")
+        for seconds, method in durations[:10]:
+            if seconds >= 1:
+                print(f"  {seconds:8.3f}s  {method}")
 
 
 if __name__ == "__main__":

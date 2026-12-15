@@ -11,7 +11,7 @@
 ## 隔离环境
 
 同一用户的 Bailey Dev 构建、宿主测试与 GUI 测试不能并行，即使使用不同工作树或 DerivedData：
-它们共用 Bundle ID 和系统 XCTest 会话。四个 Makefile 入口（`build:dev`、`test`、`build:ui`、`test:ui`）通过用户临时目录中的原生文件锁互斥；
+它们共用 Bundle ID 和系统 XCTest 会话。五个 Makefile 入口（`build:dev`、`build:test`、`test`、`build:ui`、`test:ui`）通过用户临时目录中的原生文件锁互斥；
 已有操作时立即报错，不等待或终止其他进程。持锁进程退出后系统自动释放，不需要删除锁文件。
 绕过 Makefile 或使用旧版构建入口的操作仍须人工协调；其他 GUI 测试也不得争用桌面焦点。
 `automationmodetool` 在 GUI 测试结束后可能显示 Automation Mode 已关闭；
@@ -75,7 +75,7 @@ Diff 重载测试只使用隔离布局偏好，直接验证工作区编辑状态
 临时文件、Git 仓库和受控后端不得指向正式项目。
 
 需要保留不同构建产物时可指定独立 `DERIVED_DATA`，不得清理其他任务的目录；
-Dev 四入口仍须持有同一锁，换目录不能隔离同 Bundle ID 的应用、Runner 或桌面。
+Dev 构建与测试入口仍须持有同一锁，换目录不能隔离同 Bundle ID 的应用、Runner 或桌面。
 
 ## Finder 与菜单夹具
 
