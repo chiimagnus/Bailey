@@ -22,14 +22,10 @@ final class CSVPreviewUITests: XCTestCase {
         }
         let source = headings.joined(separator: ",") + "\n" + rows.joined(separator: "\n")
         let file = try fixture.file("Horizontal.csv", text: source)
+        // Exercise the real native thumb, not an AX rectangle left behind by an auto-hidden overlay.
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
-                                                    clipboardIsReadOnly: true)
-        if columns == 4096 {
-            // Exercise the real native thumb, not an AX rectangle left behind by an auto-hidden overlay.
-            app.terminate()
-            app.launchArguments += ["-AppleShowScrollBars", "Always"]
-            app.launch()
-        }
+                                                    clipboardIsReadOnly: true,
+                                                    showScrollBars: columns == 4096 ? "Always" : nil)
         let window = app.windows.firstMatch
         let fileRow = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(fileRow.waitForExistence(timeout: 15))
