@@ -4475,92 +4475,107 @@ final class GitWorktreeHistoryTests: GitStatusFixture {
 
     func testDetachedWorktreeHistoryIncludesCleanDirtyAndSharedHeadsOnBothBackends() async throws {
         for format in ["sha1", "sha256"] {
-            for remote in [false, true] {
-                let fixture = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("bailey-detached-history-" + UUID().uuidString)
-                let main = fixture.appendingPathComponent("main")
-                let detached = fixture.appendingPathComponent("游离 worktree\n目录")
-                let shared = fixture.appendingPathComponent("shared")
-                let branched = fixture.appendingPathComponent("branched")
-                try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: fixture) }
-                func git(_ args: [String], at path: URL = main) throws -> String {
-                    let result = GitCommandExecution.run(args, in: path.path, timeout: 12)
-                    XCTAssertEqual(result.status, 0, result.stderr)
-                    return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                try initializeGitFixture(in: main, name: "Worktree History",
-                                         email: "history@invalid", initArguments: ["--object-format=\(format)", "-b", "main"])
-                _ = try git(["commit", "--allow-empty", "-qm", "base"])
-                let base = try git(["rev-parse", "HEAD"])
-                _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
-                try Data("committed\n".utf8).write(to: detached.appendingPathComponent("committed.txt"))
-                _ = try git(["add", "."], at: detached)
-                _ = try git(["commit", "-qm", "detached first"], at: detached)
-                let first = try git(["rev-parse", "HEAD"], at: detached)
-                _ = try git(["commit", "--allow-empty", "-qm", "detached second"], at: detached)
-                let tip = try git(["rev-parse", "HEAD"], at: detached)
-                XCTAssertEqual(try git(["for-each-ref", "--contains", tip]), "")
-                _ = try git(["worktree", "add", "-q", "--detach", shared.path, tip])
-                _ = try git(["worktree", "add", "-q", "-b", "feature", branched.path, base])
-                _ = try git(["commit", "--allow-empty", "-qm", "feature commit"], at: branched)
-                let feature = try git(["rev-parse", "HEAD"], at: branched)
-                try Data("stash only\n".utf8).write(to: main.appendingPathComponent("stash.txt"))
-                _ = try git(["stash", "push", "-qu", "-m", "hidden internal commits"])
-                let stash = try git(["rev-parse", "refs/stash"])
-                let stashIndex = try git(["rev-parse", "refs/stash^2"])
-                let backend: any WorkspaceBackend = remote
-                    ? DiscardRemoteWorkspaceFixture() : LocalWorkspaceBackend.shared
-                let model = GitStatusModel()
-                model.sync(root: main.path, backend: backend, scope: remote ? "ssh:fixture" : "local")
+            let fixture = FileManager.default.temporaryDirectory
+                .appendingPathComponent("bailey-detached-history-" + UUID().uuidString)
+            let main = fixture.appendingPathComponent("main")
+            let detached = fixture.appendingPathComponent("游离 worktree\n目录")
+            let shared = fixture.appendingPathComponent("shared")
+            let branched = fixture.appendingPathComponent("branched")
+            try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: fixture) }
+            func git(_ args: [String], at path: URL = main) throws -> String {
+                let result = GitCommandExecution.run(args, in: path.path, timeout: 12)
+                XCTAssertEqual(result.status, 0, result.stderr)
+                return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            try initializeGitFixture(in: main, name: "Worktree History",
+                                     email: "history@invalid", initArguments: ["--object-format=\(format)", "-b", "main"])
+            _ = try git(["commit", "--allow-empty", "-qm", "base"])
+            let base = try git(["rev-parse", "HEAD"])
+            _ = try git(["worktree", "add", "-q", "--detach", detached.path, base])
+            try Data("committed\n".utf8).write(to: detached.appendingPathComponent("committed.txt"))
+            _ = try git(["add", "."], at: detached)
+            _ = try git(["commit", "-qm", "detached first"], at: detached)
+            let first = try git(["rev-parse", "HEAD"], at: detached)
+            _ = try git(["commit", "--allow-empty", "-qm", "detached second"], at: detached)
+            let tip = try git(["rev-parse", "HEAD"], at: detached)
+            XCTAssertEqual(try git(["for-each-ref", "--contains", tip]), "")
+            _ = try git(["worktree", "add", "-q", "--detach", shared.path, tip])
+            _ = try git(["worktree", "add", "-q", "-b", "feature", branched.path, base])
+            _ = try git(["commit", "--allow-empty", "-qm", "feature commit"], at: branched)
+            let feature = try git(["rev-parse", "HEAD"], at: branched)
+            try Data("stash only\n".utf8).write(to: main.appendingPathComponent("stash.txt"))
+            _ = try git(["stash", "push", "-qu", "-m", "hidden internal commits"])
+            let stash = try git(["rev-parse", "refs/stash"])
+            let stashIndex = try git(["rev-parse", "refs/stash^2"])
+            // The backend matrix reads the same real Git state at each phase.
+            // Only the fixture owner writes; both models retain independent requests and scope.
+            let readers: [(model: GitStatusModel, backend: any WorkspaceBackend, scope: String)] = [
+                (GitStatusModel(), LocalWorkspaceBackend.shared, "local"),
+                (GitStatusModel(), DiscardRemoteWorkspaceFixture(), "ssh:fixture"),
+            ]
+            for reader in readers {
+                reader.model.sync(root: main.path, backend: reader.backend, scope: reader.scope)
+            }
+            for reader in readers {
+                let model = reader.model
                 try await wait { model.hasResolvedStatus && !model.isRefreshing }
-                XCTAssertNil(model.detailError)
-                XCTAssertEqual(Set(model.recentCommits.map(\.hash)), Set([base, first, tip, feature]))
-                XCTAssertEqual(model.recentCommits.count, 4)
-                XCTAssertFalse(model.recentCommits.contains { $0.hash == stash || $0.hash == stashIndex })
-                let committed = try XCTUnwrap(model.recentCommits.first { $0.hash == first })
-                XCTAssertEqual(committed.parentHashes, [base])
+                XCTAssertNil(model.detailError, reader.scope)
+                XCTAssertEqual(Set(model.recentCommits.map(\.hash)), Set([base, first, tip, feature]), reader.scope)
+                XCTAssertEqual(model.recentCommits.count, 4, reader.scope)
+                XCTAssertFalse(model.recentCommits.contains { $0.hash == stash || $0.hash == stashIndex }, reader.scope)
+                let committed = try XCTUnwrap(model.recentCommits.first { $0.hash == first }, reader.scope)
+                XCTAssertEqual(committed.parentHashes, [base], reader.scope)
                 let files = try await requireHistoricalFiles(committed, in: model)
-                XCTAssertEqual(files.map(\.path), ["committed.txt"])
-                let tipRow = try XCTUnwrap(model.graphCommits.first { $0.hash == tip })
-                XCTAssertEqual(tipRow.parentHashes, [first])
-                XCTAssertEqual(tipRow.checkedOutWorktrees.count, 2)
-                XCTAssertTrue(model.graphCommits.compactMap(\.worktree).isEmpty)
-                XCTAssertEqual(try git(["show", "\(first):committed.txt"]), "committed")
+                XCTAssertEqual(files.map(\.path), ["committed.txt"], reader.scope)
+                let tipRow = try XCTUnwrap(model.graphCommits.first { $0.hash == tip }, reader.scope)
+                XCTAssertEqual(tipRow.parentHashes, [first], reader.scope)
+                XCTAssertEqual(tipRow.checkedOutWorktrees.count, 2, reader.scope)
+                XCTAssertTrue(model.graphCommits.compactMap(\.worktree).isEmpty, reader.scope)
+                XCTAssertEqual(try git(["show", "\(first):committed.txt"]), "committed", reader.scope)
+            }
 
-                try Data("dirty\n".utf8).write(to: detached.appendingPathComponent("dirty.txt"))
-                model.refresh()
+            try Data("dirty\n".utf8).write(to: detached.appendingPathComponent("dirty.txt"))
+            for reader in readers { reader.model.refresh() }
+            for reader in readers {
+                let model = reader.model
                 try await wait { !model.isRefreshing }
                 let rows = model.graphCommits
-                let dirtyIndex = try XCTUnwrap(rows.firstIndex { $0.worktree?.headOID == tip })
-                let headIndex = try XCTUnwrap(rows.firstIndex { $0.hash == tip })
+                let dirtyIndex = try XCTUnwrap(rows.firstIndex { $0.worktree?.headOID == tip }, reader.scope)
+                let headIndex = try XCTUnwrap(rows.firstIndex { $0.hash == tip }, reader.scope)
                 let layout = CommitGraphLayout(commits: rows)
-                XCTAssertFalse(layout.rows[dirtyIndex].links.isEmpty)
-                XCTAssertEqual(layout.rows[dirtyIndex].node, layout.rows[headIndex].node)
-                XCTAssertEqual(model.recentCommits.count, 4)
+                XCTAssertFalse(layout.rows[dirtyIndex].links.isEmpty, reader.scope)
+                XCTAssertEqual(layout.rows[dirtyIndex].node, layout.rows[headIndex].node, reader.scope)
+                XCTAssertEqual(model.recentCommits.count, 4, reader.scope)
+            }
 
-                _ = try git(["commit", "--allow-empty", "-qm", "external worktree commit"], at: shared)
-                let advanced = try git(["rev-parse", "HEAD"], at: shared)
-                // This matrix verifies detached Git history after a requested snapshot.
-                // Native FSEvents delivery has its own integration tests; it pauses
-                // when the test host loses foreground, independently of Git data.
-                model.refresh()
+            _ = try git(["commit", "--allow-empty", "-qm", "external worktree commit"], at: shared)
+            let advanced = try git(["rev-parse", "HEAD"], at: shared)
+            // Native FSEvents delivery has separate integration tests; this matrix
+            // validates the snapshot requested through each real Git read path.
+            for reader in readers { reader.model.refresh() }
+            for reader in readers {
+                let model = reader.model
                 try await wait {
                     !model.isRefreshing && model.recentCommits.contains { $0.hash == advanced }
                 }
-                XCTAssertEqual(model.graphCommits.first { $0.hash == advanced }?.checkedOutWorktrees.count, 1)
-                XCTAssertEqual(try git(["rev-parse", "HEAD"]), base)
+                XCTAssertEqual(model.graphCommits.first { $0.hash == advanced }?.checkedOutWorktrees.count, 1, reader.scope)
+                XCTAssertEqual(try git(["rev-parse", "HEAD"]), base, reader.scope)
+            }
 
-                model.sync(root: detached.path, backend: backend, scope: remote ? "ssh:fixture" : "local")
+            for reader in readers {
+                reader.model.sync(root: detached.path, backend: reader.backend, scope: reader.scope)
+            }
+            for reader in readers {
+                let model = reader.model
                 try await wait { model.hasResolvedStatus && !model.isRefreshing }
-                XCTAssertEqual(model.headOID, tip)
-                XCTAssertEqual(Set(model.recentCommits.map(\.hash)), Set([base, first, tip, feature, advanced]))
-                XCTAssertEqual(model.graphCommits.first { $0.hash == tip }?.checkedOutWorktrees.count, 1)
-                XCTAssertEqual(try git(["rev-parse", "HEAD"]), base)
+                XCTAssertEqual(model.headOID, tip, reader.scope)
+                XCTAssertEqual(Set(model.recentCommits.map(\.hash)), Set([base, first, tip, feature, advanced]), reader.scope)
+                XCTAssertEqual(model.graphCommits.first { $0.hash == tip }?.checkedOutWorktrees.count, 1, reader.scope)
+                XCTAssertEqual(try git(["rev-parse", "HEAD"]), base, reader.scope)
             }
         }
     }
-
     func testDetachedWorktreeHistoryPaginationChecksHeadsAndRetainsFailedPages() async throws {
         let fixture = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-detached-pages-" + UUID().uuidString)
@@ -4966,26 +4981,23 @@ final class GitGraphHistoryOrderTests: GitStatusFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Bailey-GraphSwitch-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let dates = [
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
+        ]
         @discardableResult
         func git(_ args: [String]) throws -> String {
-            let result = GitCommandExecution.runData(args, in: root.path, environment: [
-                "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
-                "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
-            ])
+            let result = GitCommandExecution.runData(args, in: root.path, environment: dates)
             XCTAssertEqual(result.status, 0, result.stderr)
             return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Graph Switch"])
-        try git(["config", "user.email", "graph@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: root, name: "Graph Switch", email: "graph@invalid")
         try git(["commit", "--allow-empty", "-qm", "root"])
         let base = try git(["rev-parse", "HEAD"])
         for name in ["main", "feature", "zebra"] {
-            if name != "main" { try git(["switch", "-qc", name, base]) }
-            for index in 0..<12 {
-                try git(["commit", "--allow-empty", "-qm", "\(name)-\(index)"])
-            }
+            try importGitFixtureHistory(in: root, commits: (0..<12).map {
+                GitFixtureCommit(message: "\(name)-\($0)")
+            }, parent: base, reference: "refs/heads/\(name)", environment: dates)
         }
         try git(["tag", "-a", "v1", "-m", "tag", base])
         try git(["update-ref", "refs/remotes/origin/main", "main"])
@@ -5023,6 +5035,7 @@ final class GitGraphHistoryOrderTests: GitStatusFixture {
         try await wait { !model.isRefreshing && !model.isLoadingMoreCommits }
         let full = model.graphCommits
         XCTAssertEqual(full.count, 37)
+        XCTAssertEqual(Set(full.map(\.date)).count, 1)
         XCTAssertEqual(Array(full.prefix(30)).map(\.hash), initial.map(\.hash))
         let expanded = cache.layout(for: full)
         XCTAssertEqual(Array(expanded.rows.prefix(30)).map(\.node), first.rows.map(\.node))
@@ -5056,26 +5069,24 @@ final class GitGraphHistoryOrderTests: GitStatusFixture {
         let right = fixture.appendingPathComponent("detached-right")
         try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
+        let dates = [
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
+        ]
         @discardableResult
         func git(_ args: [String], at root: URL = main) throws -> String {
-            let result = GitCommandExecution.runData(args, in: root.path, environment: [
-                "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
-                "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
-            ])
+            let result = GitCommandExecution.runData(args, in: root.path, environment: dates)
             XCTAssertEqual(result.status, 0, result.stderr)
             return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        try git(["init", "-q", "-b", "main"])
-        try git(["config", "user.name", "Graph Worktrees"])
-        try git(["config", "user.email", "graph@invalid"])
-        try git(["config", "commit.gpgsign", "false"])
+        try initializeGitFixture(in: main, name: "Graph Worktrees", email: "graph@invalid")
         try git(["commit", "--allow-empty", "-qm", "base"])
         let base = try git(["rev-parse", "HEAD"])
         for root in [left, right] {
             try git(["worktree", "add", "-q", "--detach", root.path, base])
-            for index in 0..<4 {
-                try git(["commit", "--allow-empty", "-qm", "\(root.lastPathComponent)-\(index)"], at: root)
-            }
+            try importGitFixtureHistory(in: root, commits: (0..<4).map {
+                GitFixtureCommit(message: "\(root.lastPathComponent)-\($0)")
+            }, parent: base, reference: "HEAD", environment: dates)
             XCTAssertTrue(try git(["for-each-ref", "--contains", "HEAD"], at: root).isEmpty)
         }
         let refs = try git(["show-ref"])

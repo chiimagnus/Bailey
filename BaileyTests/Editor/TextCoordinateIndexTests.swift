@@ -9,6 +9,20 @@ private extension NativeTextLineIndex {
     }
 }
 
+/// Independent LF oracle: one bulk UTF-16 copy and one pass over the actual bytes.
+private func fullLFStarts(_ text: NSString) -> [Int] {
+    let count = text.length
+    var starts = [0]
+    let units = [UInt16](unsafeUninitializedCapacity: count) { buffer, initialized in
+        if count != 0 {
+            text.getCharacters(buffer.baseAddress!, range: NSRange(location: 0, length: count))
+        }
+        initialized = count
+    }
+    for offset in units.indices where units[offset] == 10 { starts.append(offset + 1) }
+    return starts
+}
+
 @MainActor
 class TextCoordinateIndexFixture: XCTestCase {
     fileprivate func check(_ index: NativeTextLineIndex, text: String, parser: Parser,
@@ -172,6 +186,14 @@ final class TextCoordinateIndexTests: TextCoordinateIndexFixture {
 
 @MainActor
 final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
+    func testFullLFOraclePreservesAllUTF16Boundaries() {
+        for text in ["", "\n", "\r", "\r\n", "a\r\nb\u{0085}c\u{2028}d\u{2029}\n",
+                     "中文👋e\u{301}\n\n", "👩🏽‍💻\n尾", String(repeating: "x👋\r\n", count: 100_000)] {
+            let expected = [0] + text.utf16.enumerated().compactMap { $0.element == 10 ? $0.offset + 1 : nil }
+            XCTAssertEqual(fullLFStarts(text as NSString), expected)
+        }
+    }
+
     func testPreparedParserCoordinatesAreExactAndCancellable() throws {
         let text = "中文👩🏽‍💻\r\na\rb\u{2028}e\u{301}\u{2029}\n"
             + String(repeating: "x\r\n", count: 10_000)
@@ -257,13 +279,6 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
     }
 
     func testGitLFNativeLineIndexTracksMixedSeparatorsAndUnicodeEdits() throws {
-        func starts(_ text: String) -> [Int] {
-            var result = [0]
-            for (index, unit) in text.utf16.enumerated() where unit == 10 {
-                result.append(index + 1)
-            }
-            return result
-        }
         var seed: UInt64 = 0xC1A0F01D
         func next(_ limit: Int) -> Int {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -275,9 +290,9 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
                          String(repeating: "x\r\n", count: 1_000)] {
             var text = original
             var index = NativeTextLineIndex(text as NSString, breakMode: .gitLF)
+            var expectedStarts = fullLFStarts(text as NSString)
             for _ in 0..<300 {
-                let oldStarts = starts(text)
-                XCTAssertEqual((0..<index.lineCount).map(index.offset(atLine:)), oldStarts)
+                XCTAssertEqual((0..<index.lineCount).map(index.offset(atLine:)), expectedStarts)
                 var boundaries = [0]
                 for scalar in text.unicodeScalars {
                     boundaries.append(boundaries[boundaries.count - 1] + scalar.utf16.count)
@@ -290,10 +305,10 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
                 text = (text as NSString).replacingCharacters(in: range, with: replacement)
                 index.replace(in: range, replacementLength: replacement.utf16.count,
                               text: text as NSString)
-                let updated = starts(text)
+                expectedStarts = fullLFStarts(text as NSString)
                 XCTAssertEqual(index.length, text.utf16.count)
-                XCTAssertEqual((0..<index.lineCount).map(index.offset(atLine:)), updated)
-                for (row, offset) in updated.enumerated() {
+                XCTAssertEqual((0..<index.lineCount).map(index.offset(atLine:)), expectedStarts)
+                for (row, offset) in expectedStarts.enumerated() {
                     XCTAssertEqual(index.row(at: offset), row)
                 }
             }
@@ -355,11 +370,10 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
         var index = NativeTextLineIndex(source)
         let replacements = ["", "👋", "\r", "\n", "\r\n", "a\u{2028}b", "\u{2029}", "\n\n"]
         for iteration in 0..<24 {
-            let starts = (0..<index.lineCount).map { index.offset(atLine: $0) }
-            let row = [0, starts.count / 4, starts.count / 2, starts.count - 1][iteration % 4]
-            let location = starts[row]
-            let end = iteration.isMultiple(of: 3) && row + 1 < starts.count
-                ? starts[row + 1] : location
+            let row = [0, index.lineCount / 4, index.lineCount / 2, index.lineCount - 1][iteration % 4]
+            let location = index.offset(atLine: row)
+            let end = iteration.isMultiple(of: 3) && row + 1 < index.lineCount
+                ? index.offset(atLine: row + 1) : location
             let range = NSRange(location: location, length: end - location)
             let replacement = replacements[iteration % replacements.count]
             source.replaceCharacters(in: range, with: replacement)
@@ -408,34 +422,30 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
     }
 
     func testHundredThousandLineOffsetEditsMatchFullScan() throws {
-        var text = String(repeating: "item\n", count: 100_000)
-        var index = NativeTextLineIndex(gitLF: text)
+        let initial = String(repeating: "item\n", count: 100_000)
+        let text = NSMutableString(string: initial)
+        var index = NativeTextLineIndex(gitLF: initial)
+        var starts = fullLFStarts(text)
         for iteration in 0..<24 {
-            let units = Array(text.utf16)
-            var starts = [0]
-            for (offset, unit) in units.enumerated() where unit == 10 {
-                starts.append(offset + 1)
-            }
             let row = [0, starts.count / 2, starts.count - 1, starts.count / 4][iteration % 4]
             let start = starts[row]
             let range = iteration.isMultiple(of: 3)
                 ? NSRange(location: start, length: row + 1 < starts.count ? starts[row + 1] - start : 0)
                 : NSRange(location: start, length: 0)
             let replacement = ["👋", "\n", "\r\n中文\n", "", "a\nb", "e\u{301}", "x"][iteration % 7]
-            text = (text as NSString).replacingCharacters(in: range, with: replacement)
-            index.replace(in: range, replacementLength: replacement.utf16.count, text: text as NSString)
-            var expectedStarts = [0]
-            for (offset, unit) in text.utf16.enumerated() where unit == 10 {
-                expectedStarts.append(offset + 1)
-            }
-            let size = text.utf16.count
+            text.replaceCharacters(in: range, with: replacement)
+            index.replace(in: range, replacementLength: replacement.utf16.count, text: text)
+            starts = fullLFStarts(text)
+            let size = text.length
             XCTAssertEqual(index.length, size)
             let checkpoints = [0, 1, size / 4, size / 2, 3 * size / 4, size - 1, size,
                                start, min(start + replacement.utf16.count, size)]
-            for offset in checkpoints where offset >= 0 && offset <= size {
-                let position = try XCTUnwrap(expectedStarts.lastIndex(where: { $0 <= offset }))
+            // Query the same checkpoints in ascending order in a single sweep.
+            var position = 0
+            for offset in checkpoints.sorted() where offset >= 0 && offset <= size {
+                while position + 1 < starts.count && starts[position + 1] <= offset { position += 1 }
                 XCTAssertEqual(index.point(at: offset),
-                               Point(row: position, column: (offset - expectedStarts[position]) * 2),
+                               Point(row: position, column: (offset - starts[position]) * 2),
                                "iteration=\(iteration) offset=\(offset)")
             }
             XCTAssertNil(index.point(at: size + 1))

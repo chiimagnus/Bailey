@@ -40,11 +40,13 @@ func importGitFixtureHistory(
     in directory: URL,
     commits: [GitFixtureCommit],
     parent: String? = nil,
-    reference: String = "refs/heads/main"
+    reference: String = "refs/heads/main",
+    environment: [String: String] = [:]
 ) throws {
     guard !commits.isEmpty else { return }
     func git(_ arguments: [String], stdin: Data? = nil) throws -> Data {
-        let result = GitCommandExecution.runData(arguments, in: directory.path, timeout: 60, stdin: stdin)
+        let result = GitCommandExecution.runData(arguments, in: directory.path, timeout: 60, stdin: stdin,
+                                                 environment: environment)
         guard result.status == 0 else {
             XCTFail(result.stderr)
             throw WorkspaceError.notFound
