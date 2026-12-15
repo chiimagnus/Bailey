@@ -24,7 +24,6 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 	-derivedDataPath $(DERIVED_DATA) -clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 	-skipPackageUpdates -disableAutomaticPackageResolution
 TEST_COVERAGE ?= NO
-TEST_WORKERS ?= 1
 # Only suites verified with separate native XCTest workers may run in parallel.
 PARALLEL_HOST_CLASSES := GitBrowsingRecoveryTests GitCommitActionTests GitCommitPolicyTests \
 	GitWorktreeCommitActionTests GitBatchCommitActionTests GitSquashCommitActionTests \
@@ -35,6 +34,7 @@ PARALLEL_HOST_SELECTORS := $(addprefix BaileyTests/,$(PARALLEL_HOST_CLASSES))
 PARALLEL_HOST_PATTERNS := $(foreach T,$(PARALLEL_HOST_SELECTORS),$(T) $(T)/%)
 PARALLEL_SELECTION = $(filter $(PARALLEL_HOST_PATTERNS),$(ONLY_TESTING))
 SERIAL_SELECTION = $(filter-out $(PARALLEL_HOST_PATTERNS),$(ONLY_TESTING))
+PARALLEL_SELECTED_CLASSES = $(sort $(foreach T,$(PARALLEL_SELECTION),$(word 2,$(subst /, ,$(T)))))
 TEST_ACTION = $(if $(filter 1,$(REUSE_TEST_BUILD)),test-without-building,test)
 TEST_BUNDLE = BaileyTests
 TEST_HOST = Bailey Dev.app
@@ -94,7 +94,8 @@ help:
 		'  make build:release SIGNING=adhoc        无开发证书时验证 Release 构建' \
 		'  make test ONLY_TESTING="BaileyTests/类名1 BaileyTests/类名2"  运行多个 XCTest 类' \
 		'  make test REUSE_TEST_BUILD=1            仅复跑同一已构建的测试产物（源码与配置未变）' \
-		'  make test TEST_WORKERS=4                已验证隔离的宿主类并行，其余串行' \
+		'  make test TEST_WORKERS=8                调整已验证隔离的宿主类并行数（默认 4）' \
+		'  make test TEST_WORKERS=1                完全串行，用于独立性能测量' \
 		'  make test REUSE_TEST_BUILD=1 TEST_RUN_FILE=...  直接使用刚生成的原生 xctestrun' \
 		'  make test TEST_COVERAGE=YES             显式采集代码覆盖率' \
 		'  make package VERSION=X.Y.Z BUILD_NUMBER=N  制作并验证 App 与 dSYM ZIP' \
@@ -110,7 +111,8 @@ build:
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(BUILD_FLAGS) build
 	codesign --verify --deep --strict '$(APP)'
 
-build\:dev: DERIVED_DATA = $(DEV_DERIVED_DATA)
+build\:dev build\:test build\:ui test test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
+
 build\:dev: APP_BUNDLE = Bailey Dev.app
 build\:dev:
 	@$(DEV_OPERATION_LOCK); \
@@ -145,25 +147,23 @@ build\:release: build
 		codesign --verify --deep --strict "$$app"; \
 		printf '已精简并验签 Release：'; du -sh "$$app"
 
-build\:test: DERIVED_DATA = $(DEV_DERIVED_DATA)
 build\:test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 build\:ui: SCHEME = Bailey-UI
-build\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 build\:test build\:ui:
 	@$(DEV_OPERATION_LOCK); \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) -enableCodeCoverage $(TEST_COVERAGE) build-for-testing
 
+test\:ui: TEST_WORKERS ?= 1
 test\:ui: SCHEME = Bailey-UI
 test\:ui: TEST_BUNDLE = BaileyUITests
 test\:ui: TEST_HOST = BaileyUITests-Runner.app
-test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test\:ui:
 	@$(DEV_OPERATION_LOCK); \
 	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
 	test '$(TEST_WORKERS)' = 1 || { echo 'BaileyUITests require an exclusive desktop' >&2; exit 2; }; \
 	$(TEST_RUN_SETUP); run_xctest '$(strip $(ONLY_TESTING))' '' '$(TEST_ACTION)' 1
 
-test: DERIVED_DATA = $(DEV_DERIVED_DATA)
+test: TEST_WORKERS ?= $(if $(filter YES,$(TEST_COVERAGE)),1,4)
 test: APP_BUNDLE = Bailey Dev.app
 test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 test:
@@ -177,8 +177,10 @@ test:
 		run_xctest '$(PARALLEL_HOST_SELECTORS)' '' test-without-building '$(TEST_WORKERS)'; \
 	else \
 		test -z '$(filter BaileyTests,$(ONLY_TESTING))' || { echo 'Use the whole target alone or list individual tests' >&2; exit 2; }; \
-		if [ -n '$(strip $(SERIAL_SELECTION))' ]; then run_xctest '$(strip $(SERIAL_SELECTION))' '' '$(TEST_ACTION)' 1; fi; \
-		if [ -n '$(strip $(PARALLEL_SELECTION))' ]; then \
+		if [ '$(words $(PARALLEL_SELECTED_CLASSES))' -lt 2 ]; then \
+			run_xctest '$(strip $(ONLY_TESTING))' '' '$(TEST_ACTION)' 1; \
+		else \
+			if [ -n '$(strip $(SERIAL_SELECTION))' ]; then run_xctest '$(strip $(SERIAL_SELECTION))' '' '$(TEST_ACTION)' 1; fi; \
 			run_xctest '$(strip $(PARALLEL_SELECTION))' '' '$(if $(strip $(SERIAL_SELECTION)),test-without-building,$(TEST_ACTION))' '$(TEST_WORKERS)'; \
 		fi; \
 	fi; \
