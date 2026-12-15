@@ -2177,16 +2177,18 @@ final class GitStatusModel {
     }
 
     /// The owning Git panel task controls the lifetime; leaving the panel cancels the loop.
-    func runRemoteRefreshLoop() async {
+    func runRemoteRefreshLoop(
+        sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
         let scope = currentScope
         guard scope != "local" else { return }
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(5)) }
+            do { try await sleep(.seconds(5)) }
             catch { return }
             guard !Task.isCancelled, currentScope == scope else { return }
             if !canRefresh { continue }
             while isRefreshing {
-                do { try await Task.sleep(for: .milliseconds(250)) }
+                do { try await sleep(.milliseconds(250)) }
                 catch { return }
                 guard !Task.isCancelled, currentScope == scope else { return }
             }
