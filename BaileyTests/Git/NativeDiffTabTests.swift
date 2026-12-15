@@ -8818,17 +8818,7 @@ final class NativeDiffTabTests: XCTestCase {
         ))
         try await wait {
             source.layoutSubtreeIfNeeded()
-            var painted: NSColor?
-            source.nativeLayoutManager.enumerateRenderingAttributes(
-                from: source.nativeContentManager.documentRange.location, reverse: false
-            ) { _, attributes, range in
-                if NSLocationInRange(3, NSRange(range, in: source.nativeContentManager)) {
-                    painted = attributes[.foregroundColor] as? NSColor
-                    return false
-                }
-                return true
-            }
-            return painted == expected
+            return source.textStorage?.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor == expected
         }
         XCTAssertEqual(source.string, content)
         XCTAssertFalse(source.isEditable)

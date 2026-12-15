@@ -620,9 +620,23 @@ final class DiffTextView: MarkdownNavigatingTextView, NSTextLayoutManagerDelegat
 
     @discardableResult
     override func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
-        let backingChanged = super.updateSyntaxForeground(desired, in: coverage)
+        if let clip = enclosingScrollView?.contentView as? NativeCodeClipView {
+            return clip.preservingReadingPosition(preserveY: true) {
+                publishSyntaxForeground(desired, in: coverage)
+            }
+        }
+        return publishSyntaxForeground(desired, in: coverage)
+    }
+
+    private func publishSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) -> Bool {
+        let changed = super.updateSyntaxForeground(desired, in: coverage)
         glyphWork.updateSyntaxForeground(desired, in: coverage)
-        return backingChanged
+        // Both immutable source and review use backing foreground for ordinary
+        // paragraphs. Reestablish the viewport after its actual ink changes.
+        if changed, window != nil, !isHiddenOrHasHiddenAncestor {
+            nativeLayoutManager.textViewportLayoutController.layoutViewport()
+        }
+        return changed
     }
     // A find or IME request can arrive before the native glyphs for its real
     // source range. Replay only the most recent active selection after layout.
@@ -1931,16 +1945,7 @@ final class DiffCodePaneView: NSView {
         }
         let affected = old.union(paintedSyntax)
         guard !affected.isEmpty else { return }
-        // Foreground publication is not a request to reveal a caret or to
-        // relocate the reader's viewport. The native row geometry is unchanged.
-        clipView.preservingReadingPosition(preserveY: true) {
-            if textView.updateSyntaxForeground(runs, in: affected),
-               window != nil, !isHiddenOrHasHiddenAncestor {
-                // Do not let the next syntax publication measure the
-                // temporarily incomplete viewport invalidated by backing ink.
-                textView.nativeLayoutManager.textViewportLayoutController.layoutViewport()
-            }
-        }
+        textView.updateSyntaxForeground(runs, in: affected)
     }
 
     func visibleGhostSyntax() -> [(line: Int, source: NSRange)] {
@@ -3267,7 +3272,8 @@ final class DiffCodePaneView: NSView {
     /// whole document, and this runs on every re-render (each keystroke while
     /// editing).
     func applyTypography(font: NSFont, paragraphStyle: NSParagraphStyle, textColor: NSColor,
-                         longLineDisplayWidth: LongLineDisplayWidth = .standard, wrapLines: Bool = false) {
+                         longLineDisplayWidth: LongLineDisplayWidth = .standard, wrapLines: Bool = false,
+                         immutableSource: Bool = false) {
         let previousFont = textView.font
         let previousWidth = textView.longLineDisplayWidth
         let wasWrapping = textView.wrapsLines
@@ -3301,9 +3307,15 @@ final class DiffCodePaneView: NSView {
             textView.defaultParagraphStyle = effectiveStyle
             textView.typingAttributes[.paragraphStyle] = effectiveStyle
         }
-        // Review base ink and syntax foreground belong to separate layers.
-        let inkChanged = mode == .edit && textView.textColor != textColor
-        if inkChanged { textView.textColor = textColor }
+        // Immutable source uses the same backing ink ownership as review.
+        // A live editable buffer retains its existing edit-aware foreground.
+        let inkChanged: Bool
+        if immutableSource {
+            inkChanged = textView.setSourceBaseForeground(textColor)
+        } else {
+            inkChanged = mode == .edit && textView.textColor != textColor
+            if inkChanged { textView.textColor = textColor }
+        }
         if gutter.font != font {
             gutter.font = font
         }

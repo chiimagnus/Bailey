@@ -49,56 +49,92 @@ final class GitHistoryUITests: XCTestCase {
             (editor.value as? String)?.contains("STRING_ROW_4_4 OLD") == true
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
-        func capture(_ name: String, atBottom: Bool = false) throws {
+        var nativeRowHeight: CGFloat?
+        func capture(_ name: String, identifiers: [String] = ["bailey.diff.canonical"],
+                     dark: Bool = true, atBottom: Bool? = false, requireBothSides: Bool = true) throws {
             var lastShot: XCUIScreenshot?
             var report = "No stable visible string rows"
             func sample() -> Bool {
-                let windowFrame = window.frame, editorFrame = editor.frame
+                let windowFrame = window.frame
+                let editors = identifiers.map { window.textViews[$0] }
+                guard editors.allSatisfy({ $0.exists && !$0.frame.isEmpty }) else { return false }
+                let frames = editors.map(\.frame)
+                let viewports = identifiers.map {
+                    window.scrollViews.containing(.textView, identifier: $0)
+                        .firstMatch.frame.intersection(windowFrame)
+                }
+                let texts = editors.map { ($0.value as? String ?? "").components(separatedBy: "\n").dropLast() }
                 let shot = window.screenshot()
                 lastShot = shot
-                guard editor.frame == editorFrame, let bitmap = NSBitmapImageRep(data: shot.pngRepresentation) else { return false }
-                let viewport = window.scrollViews.containing(.textView, identifier: "bailey.diff.canonical")
-                    .firstMatch.frame.intersection(windowFrame)
-                let rows = (editor.value as? String ?? "").components(separatedBy: "\n").dropLast()
-                let rowHeight = editorFrame.height / CGFloat(rows.count)
+                guard editors.map(\.frame) == frames,
+                      let bitmap = NSBitmapImageRep(data: shot.pngRepresentation) else { return false }
                 let sx = CGFloat(bitmap.pixelsWide) / windowFrame.width
                 let sy = CGFloat(bitmap.pixelsHigh) / windowFrame.height
-                let x0 = Int((editorFrame.minX + 10 - windowFrame.minX) * sx)
-                let x1 = Int((min(editorFrame.minX + 200, viewport.maxX - 16) - windowFrame.minX) * sx)
                 var checked = 0, oldRows = 0, newRows = 0
                 var failures: [String] = []
-                for (index, row) in rows.enumerated() where row.hasPrefix("STRING_ROW_") {
-                    let top = editorFrame.minY + CGFloat(index) * rowHeight
-                    let bottom = top + rowHeight
-                    guard top >= viewport.minY, bottom <= viewport.maxY else { continue }
-                    let y0 = Int((top + 2 - windowFrame.minY) * sy)
-                    let y1 = Int((bottom - 2 - windowFrame.minY) * sy)
-                    guard x0 >= 0, x1 <= bitmap.pixelsWide, x1 > x0,
-                          y0 >= 0, y1 <= bitmap.pixelsHigh, y1 > y0 else { continue }
-                    var ink = 0, cyan = 0
-                    for y in stride(from: y0, to: y1, by: 2) {
-                        for x in stride(from: x0, to: x1, by: 2) {
-                            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                            let brightness = min(color.greenComponent, color.blueComponent)
-                            if brightness > 0.55 {
-                                ink += 1
-                                if brightness - color.redComponent > 0.15 { cyan += 1 }
+                var positionError: CGFloat = 0
+                for (index, identifier) in identifiers.enumerated() {
+                    let editorFrame = frames[index]
+                    let viewport = viewports[index]
+                    let rows = texts[index]
+                    guard !rows.isEmpty, !viewport.isEmpty else { return false }
+                    if nativeRowHeight == nil { nativeRowHeight = editorFrame.height / CGFloat(rows.count) }
+                    guard let rowHeight = nativeRowHeight, rowHeight > 0 else { return false }
+                    let x0 = Int((editorFrame.minX + 10 - windowFrame.minX) * sx)
+                    let x1 = Int((min(editorFrame.minX + 200, viewport.maxX - 16) - windowFrame.minX) * sx)
+                    var paneRows = 0
+                    for (index, row) in rows.enumerated() where row.hasPrefix("STRING_ROW_") {
+                        let top = editorFrame.minY + CGFloat(index) * rowHeight
+                        let bottom = top + rowHeight
+                        guard top >= viewport.minY, bottom <= viewport.maxY else { continue }
+                        let y0 = Int((top + 2 - windowFrame.minY) * sy)
+                        let y1 = Int((bottom - 2 - windowFrame.minY) * sy)
+                        guard x0 >= 0, x1 <= bitmap.pixelsWide, x1 > x0,
+                              y0 >= 0, y1 <= bitmap.pixelsHigh, y1 > y0 else { continue }
+                        var ink = 0, colored = 0
+                        for y in stride(from: y0, to: y1, by: 2) {
+                            for x in stride(from: x0, to: x1, by: 2) {
+                                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                                if dark {
+                                    let brightness = min(c.greenComponent, c.blueComponent)
+                                    if brightness > 0.55 {
+                                        ink += 1
+                                        if brightness - c.redComponent > 0.15 { colored += 1 }
+                                    }
+                                // Count glyph cores, excluding the lighter anti-aliased
+                                // transition through the word-level diff background.
+                                } else if max(c.redComponent, c.greenComponent, c.blueComponent) < 0.65 {
+                                    ink += 1
+                                    if c.redComponent - max(c.greenComponent, c.blueComponent) > 0.23 { colored += 1 }
+                                }
                             }
                         }
+                        if ink <= 40 || Double(colored) / Double(max(ink, 1)) <= 0.7 {
+                            failures.append("\(identifier) row \(index): \(colored)/\(ink)")
+                        }
+                        paneRows += 1
+                        if row.contains(" OLD ") { oldRows += 1 }
+                        if row.contains(" NEW ") { newRows += 1 }
                     }
-                    if ink <= 100 || Double(cyan) / Double(max(ink, 1)) <= 0.7 {
-                        failures.append("row \(index): \(cyan)/\(ink)")
+                    if paneRows < 5 { failures.append("\(identifier): only \(paneRows) visible rows") }
+                    checked += paneRows
+                    if identifier != "bailey.diff.worktree", let atBottom {
+                        positionError = max(positionError, atBottom ? abs(editorFrame.maxY - viewport.maxY)
+                                            : abs(editorFrame.minY - viewport.minY))
                     }
-                    checked += 1
-                    if row.contains(" OLD ") { oldRows += 1 }
-                    if row.contains(" NEW ") { newRows += 1 }
                 }
-                let positionError = atBottom ? abs(editorFrame.maxY - viewport.maxY) : abs(editorFrame.minY - viewport.minY)
-                report = "\(name): \(checked) rows; position error=\(positionError); failures=\(failures)"
-                return checked > 10 && oldRows > 0 && newRows > 0 && failures.isEmpty && positionError <= 3
+                report = "\(name): \(checked) rows, old=\(oldRows), new=\(newRows); position error=\(positionError); failures=\(failures)"
+                return checked > 10 && (!requireBothSides || (oldRows > 0 && newRows > 0))
+                    && failures.isEmpty && positionError <= 3
             }
-            let painted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sample() }, object: nil)
-            let result = XCTWaiter.wait(for: [painted], timeout: 8)
+            // AX snapshot calls must not execute inside a cancellable XCTWaiter
+            // predicate: timeout can interrupt a remote element query mid-call.
+            let deadline = Date().addingTimeInterval(20)
+            var painted = sample()
+            while !painted, Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                painted = sample()
+            }
             if let shot = lastShot {
                 let attachment = XCTAttachment(screenshot: shot)
                 attachment.name = name
@@ -106,14 +142,53 @@ final class GitHistoryUITests: XCTestCase {
                 add(attachment)
             }
             print("TOML_NATIVE_FRAME \(report)")
-            XCTAssertEqual(result, .completed, report)
+            XCTAssertTrue(painted, report)
         }
-        try capture("historical-initial")
-        try capture("historical-initial-next")
-        editor.scroll(byDeltaX: 0, deltaY: -1300)
-        try capture("historical-deep", atBottom: true)
+        // Opening a comparison can intentionally locate its first change.
+        try capture("historical-unified-dark-initial", atBottom: nil)
         editor.scroll(byDeltaX: 0, deltaY: 1300)
-        try capture("historical-return")
+        try capture("historical-unified-dark-top")
+        editor.scroll(byDeltaX: 0, deltaY: -1300)
+        try capture("historical-unified-dark-bottom", atBottom: true)
+        editor.scroll(byDeltaX: 0, deltaY: 1300)
+        try capture("historical-unified-dark-return")
+
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
+        let split = ["bailey.diff.baseline", "bailey.diff.readonly-new"]
+        let right = window.textViews[split[1]]
+        XCTAssertTrue(right.waitForExistence(timeout: 15))
+        right.scroll(byDeltaX: 0, deltaY: 1300)
+        try capture("historical-split-dark-top", identifiers: split)
+        right.scroll(byDeltaX: 0, deltaY: -1300)
+        try capture("historical-split-dark-bottom", identifiers: split, atBottom: true)
+        right.scroll(byDeltaX: 0, deltaY: 1300)
+        try capture("historical-split-dark-return", identifiers: split)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        let light = settings.descendants(matching: .tab)["Light"].firstMatch
+        XCTAssertTrue(light.waitForExistence(timeout: 12))
+        light.click()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
+        try capture("historical-split-light-top", identifiers: split, dark: false)
+        right.scroll(byDeltaX: 0, deltaY: -1300)
+        try capture("historical-split-light-bottom", identifiers: split, dark: false, atBottom: true)
+        right.scroll(byDeltaX: 0, deltaY: 1300)
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
+        editor.scroll(byDeltaX: 0, deltaY: 1300)
+        try capture("historical-unified-light-top", dark: false)
+
+        openHistoricalMenu(file, fixture: fixture, window: window)
+        activateHistoricalMenu(.viewRevision, in: app)
+        let revisionEditor = window.textViews["bailey.diff.worktree"]
+        let revisionReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            revisionEditor.value as? String == String(decoding: new, as: UTF8.self)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [revisionReady], timeout: 15), .completed)
+        try capture("historical-source-light-top", identifiers: ["bailey.diff.worktree"],
+                    dark: false, requireBothSides: false)
         XCTAssertEqual(try Data(contentsOf: file), new)
     }
 

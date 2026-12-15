@@ -233,8 +233,9 @@ class NativeCodeTextView: NSTextView {
 
     /// NSTextView.textColor can describe the first known token rather than
     /// the applied default. Focus/reselection is not a palette transition.
-    func setSourceBaseForeground(_ base: NSColor) {
-        guard sourceBaseForeground != base, let source = textContentStorage as? SourceContentStorage else { return }
+    @discardableResult
+    func setSourceBaseForeground(_ base: NSColor) -> Bool {
+        guard sourceBaseForeground != base, let source = textContentStorage as? SourceContentStorage else { return false }
         let first = sourceBaseForeground == nil
         sourceBaseForeground = base
         if first {
@@ -246,6 +247,7 @@ class NativeCodeTextView: NSTextView {
         }
         textColor = base
         syntaxCoordinator?.invalidatePublishedForeground()
+        return true
     }
 
     private func retireSourceForeground(temporary: IndexSet, backing: IndexSet, changed: IndexSet) {
@@ -1622,10 +1624,11 @@ class NativeCodeTextView: NSTextView {
 class NativeCodeClipView: NSClipView {
     private var resizeAnchor: (origin: NSPoint, preserveY: Bool)?
 
-    func preservingReadingPosition(preserveY: Bool, _ finish: () -> Void) {
+    @discardableResult
+    func preservingReadingPosition<Result>(preserveY: Bool, _ finish: () -> Result) -> Result {
         resizeAnchor = (bounds.origin, preserveY)
         defer { resizeAnchor = nil }
-        finish()
+        return finish()
     }
 
     override func setBoundsOrigin(_ newOrigin: NSPoint) {

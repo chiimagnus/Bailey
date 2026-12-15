@@ -536,7 +536,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             // whose every line should be colored as an insertion.
             let pane = editPane ?? makeEditPane()
             pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                                 longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
+                                 longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines,
+                                 immutableSource: true)
             loadSourceText(diff.newContent, revision: diff.editBufferRevision,
                            path: diff.path, into: pane)
             pane.textView.isEditable = false
