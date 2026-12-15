@@ -380,12 +380,13 @@ struct ProjectFilesPanel: View {
             if isListActive { keyboardOwner.focus() }
             return
         }
-        project.filesRootExpanded = project.filesRootExpanded != true
+        let expanded = project.filesRootExpanded != true
         focusRoot(project)
         if manager.selectedProject !== project {
             manager.selectProject(id: project.id)
             manager.showPanel(.files)
         }
+        project.filesRootExpanded = expanded
         registerResponder()
         if isListActive { keyboardOwner.focus() }
     }

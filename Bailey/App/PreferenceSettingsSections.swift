@@ -303,12 +303,32 @@ struct FileManagerSettingsSections: View {
     @Binding var draft: SettingsRuleDraft
 
     var body: some View {
-        Section {
-            Toggle(String(localized: "Collapse previous project when switching projects", table: "Settings"),
-                   isOn: $settings.filesAutoCollapsePreviousProject)
-                .accessibilityIdentifier("bailey.settings.files.autoCollapsePreviousProject")
-        } footer: {
-            Text(String(localized: "Keeps directory expansion inside each project. Switching spaces preserves their roots.", table: "Settings"))
+        Section(String(localized: "Project Switching", table: "Settings")) {
+            Picker(selection: $settings.filesProjectCollapseScope) {
+                ForEach(ProjectCollapseScope.allCases) { scope in
+                    Text(scope.title).tag(scope)
+                }
+            } label: {
+                SettingsInfoLabel(
+                    String(localized: "Automatically collapse when switching projects", table: "Settings"),
+                    description: String(localized: "Choose which other project roots to collapse. Nested folders keep their expansion state; switching spaces preserves project roots.", table: "Settings")
+                )
+            }
+            .accessibilityIdentifier("bailey.settings.files.projectCollapseScope")
+            Toggle(isOn: $settings.filesAutoExpandSelectedProject) {
+                SettingsInfoLabel(
+                    String(localized: "Automatically expand the target project when switching", table: "Settings"),
+                    description: String(localized: "When off, the target project keeps its existing expansion state. Manual expansion and switching spaces are unaffected.", table: "Settings")
+                )
+            }
+            .accessibilityIdentifier("bailey.settings.files.autoExpandSelectedProject")
+            Toggle(isOn: $settings.filesToggleCurrentProjectOnRepeat) {
+                SettingsInfoLabel(
+                    String(localized: "Toggle expansion by pressing the current project shortcut again", table: "Settings"),
+                    description: String(localized: "Press the active project's position shortcut again to collapse or expand its root. The active project, nested folders and open tabs are preserved.", table: "Settings")
+                )
+            }
+            .accessibilityIdentifier("bailey.settings.files.toggleCurrentProjectOnRepeat")
         }
         Section {
             SettingsRulesEditor(
@@ -428,6 +448,29 @@ private struct SettingsRulesEditor: View {
     private func finishEditing() {
         isEditing = false
         commit()
+    }
+}
+
+/// Keeps static guidance beside the relevant native setting rather than in a separate row.
+struct SettingsInfoLabel: View {
+    let title: String
+    let description: String
+
+    init(_ title: String, description: String) {
+        self.title = title
+        self.description = description
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(verbatim: title)
+            Image(systemName: "info.circle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .tooltip(description, edge: .below)
+                .accessibilityLabel(Text(verbatim: description))
+                .accessibilityIdentifier("bailey.settings.info")
+        }
     }
 }
 

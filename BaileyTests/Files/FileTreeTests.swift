@@ -1482,13 +1482,13 @@ final class FileTreeTests: FileTreeFixture {
 
     func testNativeExplorerRevealsSwitchedProjectWithoutTakingKeyboardFocus() async throws {
         let settings = AppSettings.shared
-        let previousAutoCollapse = settings.filesAutoCollapsePreviousProject
+        let previousAutoCollapse = settings.filesProjectCollapseScope
         let previousSpaces = settings.spacesEnabled
         defer {
-            settings.filesAutoCollapsePreviousProject = previousAutoCollapse
+            settings.filesProjectCollapseScope = previousAutoCollapse
             settings.spacesEnabled = previousSpaces
         }
-        settings.filesAutoCollapsePreviousProject = true
+        settings.filesProjectCollapseScope = .previous
         settings.spacesEnabled = false
         let roots = ["first", "second", "empty"].map { fixture.appendingPathComponent($0) }
         for (index, root) in roots.enumerated() {
@@ -1574,7 +1574,7 @@ final class FileTreeTests: FileTreeFixture {
         manager.selectProject(id: second.id)
         try await assertVisibleRoot(second, index: 1)
 
-        settings.filesAutoCollapsePreviousProject = false
+        settings.filesProjectCollapseScope = .none
         first.filesRootExpanded = true
         manager.selectProject(id: first.id)
         try await assertVisibleRoot(first, index: 0)

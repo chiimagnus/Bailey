@@ -862,22 +862,102 @@
         }
       }
     },
-    "Collapse previous project when switching projects" : {
+    "Project Switching" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "切换项目时自动折叠上一个项目"
+            "value" : "项目切换"
           }
         }
       }
     },
-    "Keeps directory expansion inside each project. Switching spaces preserves their roots." : {
+    "Automatically collapse when switching projects" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保留项目内部的目录展开状态。切换空间时保留各项目的展开状态。"
+            "value" : "切换项目时自动折叠"
+          }
+        }
+      }
+    },
+    "Do Not Collapse" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不折叠"
+          }
+        }
+      }
+    },
+    "Previous Project Only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅上一个项目"
+          }
+        }
+      }
+    },
+    "All Other Projects" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他全部项目"
+          }
+        }
+      }
+    },
+    "Automatically expand the target project when switching" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换项目时自动展开目标项目"
+          }
+        }
+      }
+    },
+    "Toggle expansion by pressing the current project shortcut again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再次按当前项目快捷键时折叠／展开"
+          }
+        }
+      }
+    },
+    "Choose which other project roots to collapse. Nested folders keep their expansion state; switching spaces preserves project roots." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择切换项目时折叠哪些项目。保留内部目录的展开状态；切换空间不影响项目根目录。"
+          }
+        }
+      }
+    },
+    "When off, the target project keeps its existing expansion state. Manual expansion and switching spaces are unaffected." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭后，目标项目保留原有展开状态，不影响手动展开或切换空间。"
+          }
+        }
+      }
+    },
+    "Press the active project's position shortcut again to collapse or expand its root. The active project, nested folders and open tabs are preserved." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再次按下当前项目的数字快捷键，折叠或展开其根目录，不切换项目，不影响内部目录和已打开的标签页。"
           }
         }
       }

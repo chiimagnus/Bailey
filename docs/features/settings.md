@@ -158,8 +158,9 @@ macOS 仍可能响应该组合，Bailey 不拦截它。不能检测 macOS 或第
 
 ## 文件管理器
 
-「切换项目时自动折叠上一个项目」默认开启，配置键为 `files.auto-collapse-previous-project`。
-设置即时作用于后续[项目切换](files.md#文件树与目录导航)，不会批量折叠已展开的项目。
+项目切换设置即时作用于后续[项目切换](files.md#文件树与目录导航)，不会立即改变当前展开状态。
+配置键为 `files.project-collapse-scope`（`none`／`previous`／`all`）、
+`files.auto-expand-selected-project` 和 `files.toggle-current-project-on-repeat`。
 
 ## 文件管理器排除规则
 
