@@ -28,7 +28,98 @@ func initializeGitFixture(
     try configuration.write(to: url, options: .atomic)
 }
 
+/// A synthetic commit used only to populate a fresh, test-owned main branch.
+struct GitFixtureCommit {
+    let message: String
+    var file: (path: String, bytes: Data)? = nil
+}
+
+/// Keep real Git commits and trees without starting Git once per revision.
+/// File-changing fixtures must have a clean worktree: the final tree is checked out.
+func importGitFixtureHistory(
+    in directory: URL,
+    commits: [GitFixtureCommit],
+    parent: String? = nil
+) throws {
+    guard !commits.isEmpty else { return }
+    func git(_ arguments: [String], stdin: Data? = nil) throws -> Data {
+        let result = GitCommandExecution.runData(arguments, in: directory.path, timeout: 60, stdin: stdin)
+        guard result.status == 0 else {
+            XCTFail(result.stderr)
+            throw WorkspaceError.notFound
+        }
+        return result.stdout
+    }
+    func ident(_ key: String) throws -> String {
+        String(decoding: try git(["var", key]), as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+    let author = try ident("GIT_AUTHOR_IDENT")
+    let committer = try ident("GIT_COMMITTER_IDENT")
+    var stream = Data()
+    func line(_ value: String) { stream.append(contentsOf: (value + "\n").utf8) }
+    func block(_ bytes: Data) {
+        line("data \(bytes.count)")
+        stream.append(bytes)
+        line("")
+    }
+    for (index, commit) in commits.enumerated() {
+        line("commit refs/heads/main")
+        line("author \(author)")
+        line("committer \(committer)")
+        block(Data((commit.message + "\n").utf8))
+        if index == 0, let parent { line("from \(parent)") }
+        if let file = commit.file {
+            // All paths are fixture-authored, not derived from user input.
+            line("M 100644 inline \(file.path)")
+            block(file.bytes)
+        }
+        line("")
+    }
+    _ = try git(["fast-import", "--quiet"], stdin: stream)
+    if commits.contains(where: { $0.file != nil }) {
+        _ = try git(["reset", "--hard", "main"])
+    }
+}
+
 final class GitRepositoryFixtureTests: XCTestCase {
+    func testImportedHistoryPreservesActualParentsTreesAndFileBytes() throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        for format in ["sha1", "sha256"] {
+            let root = parent.appendingPathComponent(format)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try initializeGitFixture(in: root, name: "Fixture", email: "fixture@example.invalid",
+                                     hooksPath: "/dev/null", initArguments: ["-b", "main", "--object-format=" + format])
+            func git(_ arguments: [String]) throws -> Data {
+                let result = GitCommandExecution.runData(arguments, in: root.path)
+                guard result.status == 0 else {
+                    XCTFail(result.stderr)
+                    throw WorkspaceError.notFound
+                }
+                return result.stdout
+            }
+            func text(_ arguments: [String]) throws -> String {
+                String(decoding: try git(arguments), as: UTF8.self).trimmingCharacters(in: .newlines)
+            }
+            try importGitFixtureHistory(in: root, commits: [GitFixtureCommit(message: "root")])
+            let base = try text(["rev-parse", "HEAD"])
+            let bytes = Data([0, 10, 0xff, 0xe4, 0xb8, 0xad])
+            try importGitFixtureHistory(in: root, commits: [
+                GitFixtureCommit(message: "file\n\nbody", file: ("seed.txt", bytes)),
+                GitFixtureCommit(message: "empty"),
+            ], parent: base)
+            XCTAssertEqual(try text(["log", "--format=%s"]), "empty\nfile\nroot")
+            XCTAssertEqual(try text(["log", "-1", "--format=%b", "HEAD^"]), "body")
+            XCTAssertEqual(try text(["rev-parse", "HEAD^^"]), base)
+            XCTAssertEqual(try text(["rev-parse", "HEAD^{tree}"]), try text(["rev-parse", "HEAD^1^{tree}"]))
+            XCTAssertNotEqual(try text(["rev-parse", "HEAD^{tree}"]), try text(["rev-parse", "HEAD~2^{tree}"]))
+            XCTAssertEqual(try git(["show", "HEAD:seed.txt"]), bytes)
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("seed.txt")), bytes)
+            XCTAssertEqual(try text(["status", "--porcelain"]), "")
+        }
+    }
+
     func testFreshFixturesKeepIndependentRealGitConfigAndObjectFormats() throws {
         let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)

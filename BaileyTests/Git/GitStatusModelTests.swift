@@ -2096,10 +2096,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "user.email", "refresh@invalid"], ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<34 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "change \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<34).map {
+            GitFixtureCommit(message: "change \($0)")
+        })
         try Data("one\ntwo\n".utf8).write(to: directory.appendingPathComponent("fresh.txt"))
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
@@ -2296,10 +2295,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "user.email", "page@invalid"], ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<35 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "page \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<35).map {
+            GitFixtureCommit(message: "page \($0)")
+        })
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page")
@@ -2329,10 +2327,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<32 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "page \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<32).map {
+            GitFixtureCommit(message: "page \($0)")
+        })
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page-error")
@@ -2363,10 +2360,9 @@ final class GitStatusModelTests: XCTestCase {
                      ["config", "user.email", "page-change@invalid"], ["config", "commit.gpgsign", "false"]] {
             XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
         }
-        for number in 0..<32 {
-            XCTAssertEqual(GitCommandExecution.run(["commit", "--allow-empty", "-qm", "page \(number)"],
-                in: directory.path).status, 0)
-        }
+        try importGitFixtureHistory(in: directory, commits: (0..<32).map {
+            GitFixtureCommit(message: "page \($0)")
+        })
         let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page-files")
