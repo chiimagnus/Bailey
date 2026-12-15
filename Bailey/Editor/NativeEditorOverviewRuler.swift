@@ -252,7 +252,9 @@ final class NativeEditorOverviewRuler: NSView {
         let clip = scroll.contentView.frame.intersection(scroll.bounds)
         var track = clip
         var right = clip.maxX
-        if let bar = scroll.verticalScroller, bar.isDescendant(of: scroll) {
+        // An autohidden scroller retains its last frame while the viewport resizes.
+        // Only the visible native track owns the edge; otherwise use the current clip.
+        if let bar = scroll.verticalScroller, !bar.isHidden, bar.isDescendant(of: scroll) {
             let nativeTrack = scroll.convert(bar.bounds, from: bar).intersection(scroll.bounds)
             if !nativeTrack.isEmpty {
                 track = nativeTrack
