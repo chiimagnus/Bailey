@@ -65,7 +65,7 @@ CRLF、裸 CR、Unicode 段分隔符和代理对保存原字节，非法坐标�
 ## 验证
 
 `NativeSyntaxHighlightingTests` 检查 Swift／TSX／Markdown／HTML 等真实 TextKit 颜色、嵌入区域、坐标、退役与连续编辑；
-`TextCoordinateIndexTests` 核对原生／LF 索引与独立坐标，`NativeEditorCompositionTests` 核对真实聚合编辑及新旧点；
+`TextCoordinateCorrectnessTests`、`TextCoordinateIndexTests` 核对原生／LF 索引与独立坐标，`NativeEditorCompositionTests` 核对真实聚合编辑及新旧点；
 `HighlightQueryCacheTests` 检查共享编译与取消等待者；
 `EditorHighlightingUITests` 核对实际 App 中 Swift 和纯文本的像素差异。
 依赖升级另见 [dependencies.md](../dependencies.md#neon)。

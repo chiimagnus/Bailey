@@ -248,7 +248,7 @@ Git Ignore 离屏追加复用普通 `.gitignore` 标签的原生缓冲，仅读�
 ## 验证
 
 `FileTabPersistenceTests`、`NativeFileTabTests`、`NativeEditorCompositionTests`、`NativeEditorLayoutTests`、
-`TextCoordinateIndexTests` 验证实际正文、输入法、Undo 及坐标；
+`TextCoordinateCorrectnessTests`、`TextCoordinateIndexTests` 验证实际正文、输入法、Undo 及坐标；
 `NativeContentIdentityIntegrationTests`、`NativePaneRetentionIntegrationTests` 检查重挂载、长文档与释放。
 `EditorNavigationUITests` 验证真实键盘、像素和保存；高亮专项见[语法高亮](syntax-highlighting.md)。
 实际中文候选、窗口像素、重启及长会话覆盖见[测试规范](../testing.md)。

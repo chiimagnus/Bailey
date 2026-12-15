@@ -10,7 +10,168 @@ private extension NativeTextLineIndex {
 }
 
 @MainActor
-final class TextCoordinateIndexTests: XCTestCase {
+class TextCoordinateIndexFixture: XCTestCase {
+    fileprivate func check(_ index: NativeTextLineIndex, text: String, parser: Parser,
+                       file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(index.length, text.utf16.count, file: file, line: line)
+        var row = 0
+        var column = 0
+        XCTAssertEqual(index.point(at: 0), .zero, file: file, line: line)
+        for (offset, unit) in text.utf16.enumerated() {
+            if unit == 10 { row += 1; column = 0 } else { column += 2 }
+            XCTAssertEqual(index.point(at: offset + 1), Point(row: row, column: column), file: file, line: line)
+        }
+        XCTAssertNil(index.point(at: -1), file: file, line: line)
+        XCTAssertNil(index.point(at: text.utf16.count + 1), file: file, line: line)
+        let root = try XCTUnwrap(parser.parse(text)?.rootNode, file: file, line: line)
+        XCTAssertEqual(index.point(at: root.range.location), root.pointRange.lowerBound, file: file, line: line)
+        XCTAssertEqual(index.point(at: NSMaxRange(root.range)), root.pointRange.upperBound, file: file, line: line)
+    }
+}
+
+@MainActor
+final class TextCoordinateIndexTests: TextCoordinateIndexFixture {
+    func testLargeDocumentEditCosts() throws {
+        for rows in [382, 1_000, 10_000, 100_000] {
+            let source = String(repeating: "struct Item { let value = 123 } // 中文 👋\n", count: rows)
+            var index = NativeTextLineIndex(gitLF: source)
+            let buffer = NSMutableString(string: source)
+            for position in [0, source.utf16.count / 2, source.utf16.count] {
+                var durations: [Double] = []
+                for _ in 0..<30 {
+                    buffer.insert("a", at: position)
+                    let started = CFAbsoluteTimeGetCurrent()
+                    index.replace(in: NSRange(location: position, length: 0), replacementLength: 1, text: buffer)
+                    let first = CFAbsoluteTimeGetCurrent() - started
+                    buffer.deleteCharacters(in: NSRange(location: position, length: 1))
+                    let second = CFAbsoluteTimeGetCurrent()
+                    index.replace(in: NSRange(location: position, length: 1), replacementLength: 0, text: buffer)
+                    durations.append((first + CFAbsoluteTimeGetCurrent() - second) * 1_000)
+                }
+                durations.sort()
+                print("EDITOR_INDEX rows=\(rows) offset=\(position) pair_ms median=\(durations[15]) p95=\(durations[28]) max=\(durations[29])")
+                XCTAssertEqual(index.length, source.utf16.count)
+                XCTAssertEqual(index.point(at: source.utf16.count)?.row, UInt32(rows))
+            }
+        }
+    }
+
+    func testNativeLineIndexEditCosts() {
+        let source = NSMutableString(string: String(repeating: "item line\n", count: 100_000))
+        var index = NativeTextLineIndex(source)
+        for position in [0, source.length / 2, source.length] {
+            var durations: [Double] = []
+            for _ in 0..<30 {
+                let started = CFAbsoluteTimeGetCurrent()
+                source.insert("a", at: position)
+                index.replace(in: NSRange(location: position, length: 0),
+                              replacementLength: 1, text: source)
+                source.deleteCharacters(in: NSRange(location: position, length: 1))
+                index.replace(in: NSRange(location: position, length: 1),
+                              replacementLength: 0, text: source)
+                durations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
+            }
+            durations.sort()
+            print("EDITOR_NATIVE_INDEX rows=100000 offset=\(position) pair_ms median=\(durations[15]) p95=\(durations[28]) max=\(durations[29])")
+            XCTAssertEqual(index.length, source.length)
+            XCTAssertEqual(index.row(at: source.length), 100_000)
+        }
+    }
+
+    func testSwiftGitLFIndexMatchesFoundationForLargeMixedUTF16Sources() {
+        let sources = [
+            "",
+            "a\r\nb\n👋\u{2028}c\u{2029}\n",
+            String(repeating: "x👋\r\ny\u{2028}z\n", count: 50_000) + "tail",
+        ]
+        for source in sources {
+            let started = CFAbsoluteTimeGetCurrent()
+            var swift = NativeTextLineIndex(gitLF: source)
+            let swiftMs = (CFAbsoluteTimeGetCurrent() - started) * 1_000
+            let foundationStarted = CFAbsoluteTimeGetCurrent()
+            let foundation = NativeTextLineIndex(source as NSString, breakMode: .gitLF)
+            let foundationMs = (CFAbsoluteTimeGetCurrent() - foundationStarted) * 1_000
+            print("AUDIT_GIT_LF_INDEX utf16=\(source.utf16.count) swiftMs=\(swiftMs) foundationMs=\(foundationMs)")
+            XCTAssertEqual(swift.length, foundation.length)
+            XCTAssertEqual(swift.lineCount, foundation.lineCount)
+            for row in 0..<swift.lineCount {
+                XCTAssertEqual(swift.offset(atLine: row), foundation.offset(atLine: row))
+            }
+            for offset in [0, 1, source.utf16.count / 4, source.utf16.count / 2,
+                           source.utf16.count - 1, source.utf16.count] where offset >= 0 {
+                XCTAssertEqual(swift.row(at: offset), foundation.row(at: offset))
+            }
+            let oldEnd = (source as NSString).length
+            let insertion = "\n👋\r\n"
+            let updated = source + insertion
+            swift.replace(in: NSRange(location: oldEnd, length: 0),
+                          replacementLength: insertion.utf16.count, text: updated as NSString)
+            let fresh = NativeTextLineIndex(gitLF: updated)
+            XCTAssertEqual(swift.lineCount, fresh.lineCount)
+            XCTAssertEqual(swift.length, fresh.length)
+            for row in 0..<swift.lineCount {
+                XCTAssertEqual(swift.offset(atLine: row), fresh.offset(atLine: row))
+            }
+        }
+    }
+
+    func testHundredThousandLineStructuralNewlineEditCostsAndCoordinates() {
+        let original = String(repeating: "item\n", count: 100_000)
+        for position in [0, original.utf16.count / 2, original.utf16.count] {
+            let source = NSMutableString(string: original)
+            var native = NativeTextLineIndex(source)
+            var coordinates = NativeTextLineIndex(gitLF: original)
+            for insertion in ["\n", "\r\n", "\u{2028}", "\u{2029}"] {
+                let count = insertion.utf16.count
+                var nativeDurations: [Double] = []
+                var coordinateDurations: [Double] = []
+                for iteration in 0..<12 {
+                    source.insert(insertion, at: position)
+                    var started = CFAbsoluteTimeGetCurrent()
+                    native.replace(in: NSRange(location: position, length: 0),
+                                   replacementLength: count, text: source)
+                    nativeDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
+                    started = CFAbsoluteTimeGetCurrent()
+                    coordinates.replace(in: NSRange(location: position, length: 0), replacementLength: count, text: source)
+                    coordinateDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
+                    if iteration == 0 {
+                        let freshNative = NativeTextLineIndex(source)
+                        let freshCoordinates = NativeTextLineIndex(gitLF: source as String)
+                        XCTAssertEqual(native.lineCount, freshNative.lineCount)
+                        for offset in [0, position, position + count, source.length] {
+                            XCTAssertEqual(native.row(at: offset), freshNative.row(at: offset))
+                            XCTAssertEqual(coordinates.point(at: offset), freshCoordinates.point(at: offset))
+                        }
+                    }
+
+                    source.deleteCharacters(in: NSRange(location: position, length: count))
+                    started = CFAbsoluteTimeGetCurrent()
+                    native.replace(in: NSRange(location: position, length: count),
+                                   replacementLength: 0, text: source)
+                    nativeDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
+                    started = CFAbsoluteTimeGetCurrent()
+                    coordinates.replace(in: NSRange(location: position, length: count), replacementLength: 0, text: source)
+                    coordinateDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
+                    XCTAssertEqual(native.length, source.length)
+                    XCTAssertEqual(coordinates.length, source.length)
+                }
+                nativeDurations.sort()
+                coordinateDurations.sort()
+                print("EDITOR_STRUCTURAL_INDEX utf16=\(count) offset=\(position) native_ms=\(nativeDurations[12]) coordinate_ms=\(coordinateDurations[12])")
+                let fresh = NativeTextLineIndex(source)
+                XCTAssertEqual(native.lineCount, fresh.lineCount)
+                for row in [0, 1, native.lineCount / 4, native.lineCount / 2, native.lineCount - 1] {
+                    XCTAssertEqual(native.offset(atLine: row), fresh.offset(atLine: row))
+                }
+                XCTAssertEqual(coordinates.point(at: position),
+                               Point(row: position / 5, column: 0))
+            }
+        }
+    }
+}
+
+@MainActor
+final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
     func testPreparedParserCoordinatesAreExactAndCancellable() throws {
         let text = "中文👩🏽‍💻\r\na\rb\u{2028}e\u{301}\u{2029}\n"
             + String(repeating: "x\r\n", count: 10_000)
@@ -139,31 +300,6 @@ final class TextCoordinateIndexTests: XCTestCase {
         }
     }
 
-    func testLargeDocumentEditCosts() throws {
-        for rows in [382, 1_000, 10_000, 100_000] {
-            let source = String(repeating: "struct Item { let value = 123 } // 中文 👋\n", count: rows)
-            var index = NativeTextLineIndex(gitLF: source)
-            let buffer = NSMutableString(string: source)
-            for position in [0, source.utf16.count / 2, source.utf16.count] {
-                var durations: [Double] = []
-                for _ in 0..<30 {
-                    buffer.insert("a", at: position)
-                    let started = CFAbsoluteTimeGetCurrent()
-                    index.replace(in: NSRange(location: position, length: 0), replacementLength: 1, text: buffer)
-                    let first = CFAbsoluteTimeGetCurrent() - started
-                    buffer.deleteCharacters(in: NSRange(location: position, length: 1))
-                    let second = CFAbsoluteTimeGetCurrent()
-                    index.replace(in: NSRange(location: position, length: 1), replacementLength: 0, text: buffer)
-                    durations.append((first + CFAbsoluteTimeGetCurrent() - second) * 1_000)
-                }
-                durations.sort()
-                print("EDITOR_INDEX rows=\(rows) offset=\(position) pair_ms median=\(durations[15]) p95=\(durations[28]) max=\(durations[29])")
-                XCTAssertEqual(index.length, source.utf16.count)
-                XCTAssertEqual(index.point(at: source.utf16.count)?.row, UInt32(rows))
-            }
-        }
-    }
-
     func testSequentialNativeLineRangesExactlyMatchIndexedOffsets() throws {
         let sources = [
             "",
@@ -214,65 +350,6 @@ final class TextCoordinateIndexTests: XCTestCase {
         }
     }
 
-    func testNativeLineIndexEditCosts() {
-        let source = NSMutableString(string: String(repeating: "item line\n", count: 100_000))
-        var index = NativeTextLineIndex(source)
-        for position in [0, source.length / 2, source.length] {
-            var durations: [Double] = []
-            for _ in 0..<30 {
-                let started = CFAbsoluteTimeGetCurrent()
-                source.insert("a", at: position)
-                index.replace(in: NSRange(location: position, length: 0),
-                              replacementLength: 1, text: source)
-                source.deleteCharacters(in: NSRange(location: position, length: 1))
-                index.replace(in: NSRange(location: position, length: 1),
-                              replacementLength: 0, text: source)
-                durations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-            }
-            durations.sort()
-            print("EDITOR_NATIVE_INDEX rows=100000 offset=\(position) pair_ms median=\(durations[15]) p95=\(durations[28]) max=\(durations[29])")
-            XCTAssertEqual(index.length, source.length)
-            XCTAssertEqual(index.row(at: source.length), 100_000)
-        }
-    }
-
-    func testSwiftGitLFIndexMatchesFoundationForLargeMixedUTF16Sources() {
-        let sources = [
-            "",
-            "a\r\nb\n👋\u{2028}c\u{2029}\n",
-            String(repeating: "x👋\r\ny\u{2028}z\n", count: 50_000) + "tail",
-        ]
-        for source in sources {
-            let started = CFAbsoluteTimeGetCurrent()
-            var swift = NativeTextLineIndex(gitLF: source)
-            let swiftMs = (CFAbsoluteTimeGetCurrent() - started) * 1_000
-            let foundationStarted = CFAbsoluteTimeGetCurrent()
-            let foundation = NativeTextLineIndex(source as NSString, breakMode: .gitLF)
-            let foundationMs = (CFAbsoluteTimeGetCurrent() - foundationStarted) * 1_000
-            print("AUDIT_GIT_LF_INDEX utf16=\(source.utf16.count) swiftMs=\(swiftMs) foundationMs=\(foundationMs)")
-            XCTAssertEqual(swift.length, foundation.length)
-            XCTAssertEqual(swift.lineCount, foundation.lineCount)
-            for row in 0..<swift.lineCount {
-                XCTAssertEqual(swift.offset(atLine: row), foundation.offset(atLine: row))
-            }
-            for offset in [0, 1, source.utf16.count / 4, source.utf16.count / 2,
-                           source.utf16.count - 1, source.utf16.count] where offset >= 0 {
-                XCTAssertEqual(swift.row(at: offset), foundation.row(at: offset))
-            }
-            let oldEnd = (source as NSString).length
-            let insertion = "\n👋\r\n"
-            let updated = source + insertion
-            swift.replace(in: NSRange(location: oldEnd, length: 0),
-                          replacementLength: insertion.utf16.count, text: updated as NSString)
-            let fresh = NativeTextLineIndex(gitLF: updated)
-            XCTAssertEqual(swift.lineCount, fresh.lineCount)
-            XCTAssertEqual(swift.length, fresh.length)
-            for row in 0..<swift.lineCount {
-                XCTAssertEqual(swift.offset(atLine: row), fresh.offset(atLine: row))
-            }
-        }
-    }
-
     func testNativeHundredThousandLineEditsMatchFreshIndex() throws {
         let source = NSMutableString(string: String(repeating: "a\r\nb\u{2028}c\u{2029}d\n", count: 25_000))
         var index = NativeTextLineIndex(source)
@@ -297,60 +374,6 @@ final class TextCoordinateIndexTests: XCTestCase {
             for offset in [0, 1, source.length / 4, source.length / 2,
                            3 * source.length / 4, source.length - 1, source.length] {
                 XCTAssertEqual(index.row(at: offset), fresh.row(at: offset), "iteration=\(iteration)")
-            }
-        }
-    }
-
-    func testHundredThousandLineStructuralNewlineEditCostsAndCoordinates() {
-        let original = String(repeating: "item\n", count: 100_000)
-        for position in [0, original.utf16.count / 2, original.utf16.count] {
-            let source = NSMutableString(string: original)
-            var native = NativeTextLineIndex(source)
-            var coordinates = NativeTextLineIndex(gitLF: original)
-            for insertion in ["\n", "\r\n", "\u{2028}", "\u{2029}"] {
-                let count = insertion.utf16.count
-                var nativeDurations: [Double] = []
-                var coordinateDurations: [Double] = []
-                for iteration in 0..<12 {
-                    source.insert(insertion, at: position)
-                    var started = CFAbsoluteTimeGetCurrent()
-                    native.replace(in: NSRange(location: position, length: 0),
-                                   replacementLength: count, text: source)
-                    nativeDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-                    started = CFAbsoluteTimeGetCurrent()
-                    coordinates.replace(in: NSRange(location: position, length: 0), replacementLength: count, text: source)
-                    coordinateDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-                    if iteration == 0 {
-                        let freshNative = NativeTextLineIndex(source)
-                        let freshCoordinates = NativeTextLineIndex(gitLF: source as String)
-                        XCTAssertEqual(native.lineCount, freshNative.lineCount)
-                        for offset in [0, position, position + count, source.length] {
-                            XCTAssertEqual(native.row(at: offset), freshNative.row(at: offset))
-                            XCTAssertEqual(coordinates.point(at: offset), freshCoordinates.point(at: offset))
-                        }
-                    }
-
-                    source.deleteCharacters(in: NSRange(location: position, length: count))
-                    started = CFAbsoluteTimeGetCurrent()
-                    native.replace(in: NSRange(location: position, length: count),
-                                   replacementLength: 0, text: source)
-                    nativeDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-                    started = CFAbsoluteTimeGetCurrent()
-                    coordinates.replace(in: NSRange(location: position, length: count), replacementLength: 0, text: source)
-                    coordinateDurations.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-                    XCTAssertEqual(native.length, source.length)
-                    XCTAssertEqual(coordinates.length, source.length)
-                }
-                nativeDurations.sort()
-                coordinateDurations.sort()
-                print("EDITOR_STRUCTURAL_INDEX utf16=\(count) offset=\(position) native_ms=\(nativeDurations[12]) coordinate_ms=\(coordinateDurations[12])")
-                let fresh = NativeTextLineIndex(source)
-                XCTAssertEqual(native.lineCount, fresh.lineCount)
-                for row in [0, 1, native.lineCount / 4, native.lineCount / 2, native.lineCount - 1] {
-                    XCTAssertEqual(native.offset(atLine: row), fresh.offset(atLine: row))
-                }
-                XCTAssertEqual(coordinates.point(at: position),
-                               Point(row: position / 5, column: 0))
             }
         }
     }
@@ -417,23 +440,6 @@ final class TextCoordinateIndexTests: XCTestCase {
             }
             XCTAssertNil(index.point(at: size + 1))
         }
-    }
-
-    private func check(_ index: NativeTextLineIndex, text: String, parser: Parser,
-                       file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertEqual(index.length, text.utf16.count, file: file, line: line)
-        var row = 0
-        var column = 0
-        XCTAssertEqual(index.point(at: 0), .zero, file: file, line: line)
-        for (offset, unit) in text.utf16.enumerated() {
-            if unit == 10 { row += 1; column = 0 } else { column += 2 }
-            XCTAssertEqual(index.point(at: offset + 1), Point(row: row, column: column), file: file, line: line)
-        }
-        XCTAssertNil(index.point(at: -1), file: file, line: line)
-        XCTAssertNil(index.point(at: text.utf16.count + 1), file: file, line: line)
-        let root = try XCTUnwrap(parser.parse(text)?.rootNode, file: file, line: line)
-        XCTAssertEqual(index.point(at: root.range.location), root.pointRange.lowerBound, file: file, line: line)
-        XCTAssertEqual(index.point(at: NSMaxRange(root.range)), root.pointRange.upperBound, file: file, line: line)
     }
 
     func testLFByteColumnsAndReplacementBoundariesMatchParser() throws {

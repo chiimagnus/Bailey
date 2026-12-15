@@ -63,7 +63,7 @@ Diff 与 WebKit 则按当前实际视图归属检查。
 
 `WorkspaceSmokeUITests` 核对冷启动、命令面板搜索及 Escape 关闭等真实 App 入口。
 
-`ProjectFileIndexTests` 验证本机与受控远端文件索引、Git 异常、远端目录输出上限、
+`ProjectFileIndexModelTests`、`ProjectFileIndexTests` 验证本机与受控远端文件索引、Git 异常、远端目录输出上限、
 HOME／根目录物理路径别名及遍历限额；
 `WorkspaceFilesUITests` 从真实中英文 App 搜索并执行「File Manager」，
 核对文件树方向键／Space 的实际结果；`GitChangesUITests` 验证取消后 Git 键盘导航，

@@ -35,7 +35,9 @@ PARALLEL_HOST_CLASSES := GitBrowsingRecoveryTests GitCommitActionTests GitCommit
 	SSHHostConfigurationTests RasterRegionDecoderTests TextEditDeltaTests \
 	GitBranchActionTests GitRemotePublicationTests GitBranchArchiveTests \
 	GitStatusProjectionTests GitStatusDiscardTests GitHistoryPagingTests GitStatusRecoveryTests \
-	GitWorktreeHistoryTests GitWorktreeMutationTests GitGraphHistoryOrderTests GitStatusTransportTests
+	GitWorktreeHistoryTests GitWorktreeMutationTests GitGraphHistoryOrderTests GitStatusTransportTests \
+	FileTreeProjectionTests FileTreeSelectionTests FileTreeTransferTests FileTreeFinderImportTests FileTreeCacheTests \
+	DiffEngineCorrectnessTests CommitGraphTopologyTests TextCoordinateCorrectnessTests ProjectFileIndexModelTests
 PARALLEL_HOST_SELECTORS := $(addprefix BaileyTests/,$(PARALLEL_HOST_CLASSES))
 PARALLEL_HOST_PATTERNS := $(foreach T,$(PARALLEL_HOST_SELECTORS),$(T) $(T)/%)
 PARALLEL_SELECTION = $(filter $(PARALLEL_HOST_PATTERNS),$(ONLY_TESTING))
