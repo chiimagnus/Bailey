@@ -9,6 +9,59 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testPluginCenterReusesMovedDockTabAndRestoresWithoutLeakingAcrossWindows() throws {
+        let manager = workspaceApplication.makeWindow()
+        let otherWindow = workspaceApplication.makeWindow()
+        defer { manager.windowClosed(); otherWindow.windowClosed() }
+        let first = Project(customDirectory: "/fixture/first", layout: manager.dockLayout)
+        let second = Project(customDirectory: "/fixture/second", layout: manager.dockLayout)
+        manager.projects = [first, second]
+        manager.selectProject(id: first.id)
+        let workGroup = try XCTUnwrap(first.dock.root.groups.first { $0.items.isEmpty })
+        let gitGroup = try XCTUnwrap(first.dock.group(containing: .git))
+        XCTAssertNil(first.dock.group(containing: .plugins))
+        XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
+
+        manager.showPanel(.plugins)
+        XCTAssertEqual(first.dock.activeGroup?.id, workGroup.id)
+        XCTAssertTrue(first.dock.move(.plugins, into: gitGroup.id))
+        first.selectPanel(.git)
+        manager.showPanel(.plugins)
+        XCTAssertEqual(first.dock.activeGroup?.selected, .plugins)
+        XCTAssertEqual(first.dock.group(containing: .plugins)?.id, gitGroup.id)
+        XCTAssertEqual(first.dock.root.groups.flatMap(\.items).filter { $0 == .plugins }.count, 1)
+        XCTAssertNil(otherWindow.dockLayout.root.group(containing: .plugins))
+
+        let data = try JSONEncoder().encode(manager.makeWindowSnapshot().snapshot)
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: data)
+        XCTAssertTrue(otherWindow.restore(from: snapshot, histories: [:]))
+        XCTAssertEqual(otherWindow.selectedProject?.dock.group(containing: .plugins)?.selected, .plugins)
+
+        manager.selectProject(id: second.id)
+        XCTAssertEqual(second.dock.group(containing: .plugins)?.id, gitGroup.id)
+        manager.showPanel(.plugins)
+        manager.closeActivePanelOrWindow()
+        XCTAssertNil(manager.dockLayout.root.group(containing: .plugins))
+        XCTAssertEqual(second.dock.group(containing: .git)?.id, gitGroup.id)
+        XCTAssertEqual(manager.projects.count, 2)
+        XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
+    }
+
+    func testEmptyWorkspaceCanOpenAndClosePluginCenterWithoutLosingItsWorkGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let originalLayout = manager.dockLayout.root
+        let workGroup = try XCTUnwrap(originalLayout.groups.first { $0.items.isEmpty })
+        manager.showPanel(.plugins)
+        manager.showPanel(.plugins)
+        XCTAssertEqual(manager.dockLayout.root.group(containing: .plugins)?.id, workGroup.id)
+        XCTAssertEqual(manager.dockLayout.root.group(id: workGroup.id)?.items, [.plugins])
+        XCTAssertTrue(manager.projects.isEmpty)
+
+        manager.closeEmptyWorkspacePluginCenter()
+        XCTAssertEqual(manager.dockLayout.root, originalLayout)
+    }
+
     func testProjectSwitchCollapsesOnlyPreviousRootAndExpandsDestination() {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }

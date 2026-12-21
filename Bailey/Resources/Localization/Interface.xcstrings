@@ -581,6 +581,16 @@
         }
       }
     },
+    "Plugin Center" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件中心"
+          }
+        }
+      }
+    },
     "Some files or folders could not be opened in Bailey." : {
       "localizations" : {
         "zh-Hans" : {

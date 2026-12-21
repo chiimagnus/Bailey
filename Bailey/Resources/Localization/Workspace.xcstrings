@@ -1,6 +1,118 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "All Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "全部" }
+        }
+      }
+    },
+    "File Previews" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "文件预览" }
+        }
+      }
+    },
+    "Utilities" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "工具" }
+        }
+      }
+    },
+    "Built-in Plugin" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "内置" }
+        }
+      }
+    },
+    "Plugin Actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "插件操作" }
+        }
+      }
+    },
+    "Copy Plugin ID" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "复制插件 ID" }
+        }
+      }
+    },
+    "Copy Author Info" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "复制作者信息" }
+        }
+      }
+    },
+    "Search Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "搜索插件" }
+        }
+      }
+    },
+    "No Matching Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "未找到匹配的插件" }
+        }
+      }
+    },
+    "Read Markdown with rendered headings, tables, and code blocks." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "阅读 Markdown，查看排版后的标题、表格和代码块。" }
+        }
+      }
+    },
+    "Edit CSV and TSV files as tables, and browse Excel worksheets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "以表格方式编辑 CSV、TSV 文件，并浏览 Excel 工作表。" }
+        }
+      }
+    },
+    "View and zoom images, including SVG files." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "查看和缩放图片，包括 SVG 文件。" }
+        }
+      }
+    },
+    "Read, search, and navigate PDF documents." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "阅读、搜索和导航 PDF 文档。" }
+        }
+      }
+    },
+    "Read Word documents in a preview without editing the source file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "只读预览 Word 文档，不修改原文件。" }
+        }
+      }
+    },
+    "Use SSH tunnels to forward ports between this Mac and a remote machine." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "通过 SSH 隧道在本机和远端机器之间转发端口。" }
+        }
+      }
+    },
+    "Send terminal session notifications to your phone with Bark." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "用 Bark 把终端会话通知发送到手机。" }
+        }
+      }
+    },
     "Forwards stay open while Bailey is running, even with no terminal connected. They use your ssh keys and ~/.ssh/config; Bailey never asks for a password." : {
       "localizations" : {
         "zh-Hans" : {

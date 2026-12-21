@@ -29,9 +29,10 @@ struct DockLayout {
     }
 
     var emptyProjectPaneID: UUID? {
-        (panes.first { $0.group.items.isEmpty }
-            ?? panes.first { !$0.group.items.contains(.files) }
-            ?? panes.first)?.id
+        let candidates = panes.filter { $0.group.selected != .plugins }
+        return (candidates.first { $0.group.items.isEmpty }
+            ?? candidates.first { !$0.group.items.contains(.files) }
+            ?? candidates.first)?.id
     }
 
     private static func partition(_ bounds: CGRect, horizontal: Bool, firstLength: CGFloat)
@@ -305,6 +306,7 @@ extension DockItem {
         switch self {
         case .files: "folder"
         case .git: "arrow.triangle.branch"
+        case .plugins: "puzzlepiece.extension"
         case .tab: "terminal"
         case .filePreview: "doc.richtext"
         }
@@ -314,6 +316,7 @@ extension DockItem {
         switch self {
         case .files: "files"
         case .git: "git"
+        case .plugins: "plugins"
         case .filePreview: "markdown-preview"
         case .tab: "tab"
         }
@@ -323,6 +326,7 @@ extension DockItem {
         switch self {
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
+        case .plugins: String(localized: "Plugin Center", table: "Interface")
         case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
         }
@@ -483,15 +487,30 @@ private struct EmptyDockGroup: View {
         VStack(spacing: 0) {
             HStack(spacing: metrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
-                    Label(item.label(project: nil), systemImage: item.symbol)
-                        .font(.system(size: 11.5 * metrics.scale))
-                        .lineLimit(1)
-                        .foregroundStyle(item == .files ? .primary : .secondary)
-                        .padding(.horizontal, metrics.itemSpacing)
-                        .frame(height: metrics.itemHeight)
-                        .background(item == .files ? Color.secondary.opacity(0.14) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6 * metrics.scale))
+                    if item == .plugins || (item == .files && group.items.contains(.plugins)) {
+                        HStack(spacing: 0) {
+                            Button {
+                                manager.selectEmptyWorkspaceTool(item)
+                            } label: {
+                                tabLabel(item, selected: group.selected == item)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
+                            if item == .plugins {
+                                ChromeIconButton(
+                                    systemImage: "xmark",
+                                    tooltip: String(localized: "Close Tab", table: "Interface"),
+                                    fontSize: 10, fontWeight: .semibold,
+                                    action: manager.closeEmptyWorkspacePluginCenter
+                                )
+                                .accessibilityLabel(String(localized: "Close Tab", table: "Interface"))
+                            }
+                        }
                         .layoutPriority(1)
+                    } else {
+                        tabLabel(item, selected: item == .files)
+                            .layoutPriority(1)
+                    }
                 }
                 WindowDragArea().frame(maxWidth: .infinity)
             }
@@ -500,7 +519,8 @@ private struct EmptyDockGroup: View {
             .frame(height: metrics.headerHeight)
             let hasFilesPanel = group.items.contains(.files)
             ZStack {
-                if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
+                if group.selected == .plugins { PluginCenterView(copyText: manager.application.copyText) }
+                else if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
                 else { Color.clear }
                 if showsAddProject {
                     WorkspaceEmptyState(
@@ -515,6 +535,17 @@ private struct EmptyDockGroup: View {
         }
         .contentShape(Rectangle())
         .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
+    }
+
+    private func tabLabel(_ item: DockItem, selected: Bool) -> some View {
+        Label(item.label(project: nil), systemImage: item.symbol)
+            .font(.system(size: 11.5 * metrics.scale))
+            .lineLimit(1)
+            .foregroundStyle(selected ? .primary : .secondary)
+            .padding(.horizontal, metrics.itemSpacing)
+            .frame(height: metrics.itemHeight)
+            .background(selected ? Color.secondary.opacity(0.14) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6 * metrics.scale))
     }
 }
 
@@ -1242,6 +1273,8 @@ struct DockTabGroupView: View {
                     manager: manager,
                     destination: (projectID: project.id, groupID: group.id)
                 ))
+        case .plugins:
+            PluginCenterView(copyText: manager.application.copyText)
         case .tab(let id), .filePreview(let id):
             if let tab = project.tabs.first(where: { $0.id == id }) {
                 let origin: DockItem = active == .filePreview(id) ? .filePreview(id) : .tab(id)

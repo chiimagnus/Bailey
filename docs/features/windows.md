@@ -71,6 +71,9 @@ Finder／Dock 的外部打开请求不是工作区快照。
 
 ## 系统菜单
 
+「Bailey → 插件中心」位于「设置…」下方，在当前工作区窗口打开[插件中心标签页](dock.md#插件中心)。
+没有活动的工作区窗口时，该命令不可用；不会借用后台窗口。
+
 「帮助 → Bailey Help」在系统默认浏览器中打开 [Bailey 的新建 Issue 页面](https://github.com/chiimagnus/Bailey/issues/new)。
 
 系统菜单按顺序为文件、编辑、工作区、终端、浏览器与窗口（应用菜单除外）。
