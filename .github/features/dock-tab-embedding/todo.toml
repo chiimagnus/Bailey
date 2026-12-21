@@ -1,0 +1,26 @@
+version = 1
+current_task_id = "P1-T1"
+
+[[tasks]]
+id = "P1-T1"
+title = "通过菜单组合 Files／Git，接通关闭、焦点与恢复"
+status = "in_progress"
+plan = "plan-p1.md#p1-t1"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T2"
+title = "接通显式拖入、分隔线和窄窗回退"
+status = "pending"
+plan = "plan-p1.md#p1-t2"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T1"
+title = "接入编辑器和终端的组合、导航、关闭和恢复"
+status = "pending"
+plan = "plan-p2.md#p2-t1"
+commit = ""
+note = ""
