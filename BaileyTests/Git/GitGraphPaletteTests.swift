@@ -33,7 +33,22 @@ final class GitGraphPaletteTests: XCTestCase {
             XCTAssertEqual(choices.count, 30)
             XCTAssertEqual(choices.filter { $0.name == name }.count, 1)
             XCTAssertEqual(catalog.isDark, dark)
+            let names = Set(choices.map(\.name))
+            XCTAssertEqual(names.count, 30)
+            XCTAssertEqual(Array(choices.dropFirst()), GhosttyThemeCatalog.allThemes.filter {
+                $0.isDark == dark && $0.name != name && names.contains($0.name)
+            })
+            for choice in choices {
+                XCTAssertTrue(Theme.isCommonTheme(named: choice.name, dark: dark))
+                XCTAssertFalse(Theme.isCommonTheme(named: choice.name, dark: !dark))
+                XCTAssertEqual(Theme.definition(named: choice.name), GhosttyThemeCatalog.theme(named: choice.name))
+            }
         }
+
+        let outsidePicker = try XCTUnwrap(GhosttyThemeCatalog.theme(named: "Galaxy"))
+        XCTAssertEqual(Theme.definition(named: outsidePicker.name), outsidePicker)
+        XCTAssertFalse(Theme.isCommonTheme(named: outsidePicker.name, dark: outsidePicker.isDark))
+        XCTAssertNil(Theme.definition(named: "Not a Bailey theme"))
     }
 
     func testGraphPaletteFollowsGhosttyANSIColors() {

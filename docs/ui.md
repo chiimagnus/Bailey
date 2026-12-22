@@ -75,7 +75,7 @@ PDF 内部跳转显示目标页码；没有链接导航的普通预览不增加�
 | [WindowChrome.swift](../Bailey/UI/Components/WindowChrome.swift) | 原生窗口接入与窗口外壳 |
 
 外观支持系统、浅色、深色。工作区与终端共用所选配色，每种外观各自保存。
-默认直接使用 GitHub Light Default 和 GitHub Dark Default，其他主题按各自的 Ghostty 配色呈现。
+默认直接使用 Ghostty 的 GitHub Light Default 和 GitHub Dark Default，不为启动加载完整主题目录。
 Dock 根按实际外观解析并绘制唯一工作区底色。Files、Git 与空面板继承该底色，不再各画一层；
 图谱轨道的遮罩与对比度也按同一底色计算。终端、编辑器等原生内容表面按各自契约同步主题。
 动态配色应更新现有表面，不重新创建内容；不要让缓存的动态 `NSColor` 留下旧底色。
