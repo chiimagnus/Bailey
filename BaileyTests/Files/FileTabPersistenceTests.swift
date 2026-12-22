@@ -1407,6 +1407,31 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(missing.text, "recovered")
     }
 
+    func testLocalReadOwnsItsBytesAcrossBlockBoundaryAndExternalTruncation() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let source = String(repeating: "a", count: 65_535) + "👋\r\n" + String(repeating: "中文b", count: 150_000)
+        let original = Data(source.utf8)
+        try original.write(to: path)
+
+        let backend = LocalWorkspaceBackend.shared
+        for limit in [(1 << 20) - 1, 1 << 20, (1 << 20) + 1] {
+            let bytes = try await backend.readPrefix(path: path.path, maxBytes: limit)
+            XCTAssertEqual(bytes, Data(original.prefix(limit)))
+        }
+        let accepted = try await backend.read(path: path.path, maxBytes: original.count)
+        let tab = FileTab(path: path.path, backend: backend, workspaceIdentity: nil)
+        try await tab.waitForText()
+        XCTAssertEqual(Data(tab.text.utf8), original)
+
+        let writer = try FileHandle(forWritingTo: path)
+        try writer.truncate(atOffset: 17)
+        try writer.close()
+        XCTAssertEqual(accepted, original)
+        let current = try await backend.read(path: path.path, maxBytes: original.count)
+        XCTAssertEqual(current, Data(original.prefix(17)))
+    }
+
     func testLocalBackendRejectsNonregularFilesRatherThanReturningEmptyText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -399,12 +399,7 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
                                   prefixOnly: Bool) throws -> Data {
         guard prefixOnly || fileLength <= UInt64(maxBytes) else { throw WorkspaceError.tooLarge }
         let length = Int(min(fileLength, UInt64(maxBytes)))
-        var data = Data()
-        data.reserveCapacity(length)
-        try readBlocks(from: handle, count: length,
-                       earlyEOF: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))) {
-            data.append($0)
-        }
+        let data = try readOwnedBytes(from: handle.fileDescriptor, count: length)
         // A changed length invalidates the read; never return a partial or
         // mixed-length file as if it were the accepted full document.
         let after = try regularFileStat(handle)
@@ -413,6 +408,43 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EBUSY))
         }
         return data
+    }
+
+    private static func readOwnedBytes(from descriptor: Int32, count: Int) throws -> Data {
+        func fill(_ bytes: UnsafeMutableRawBufferPointer) throws {
+            var offset = 0
+            while offset < bytes.count {
+                try Task.checkCancellation()
+                let read = Darwin.read(descriptor, bytes.baseAddress!.advanced(by: offset),
+                                       min(65_536, bytes.count - offset))
+                if read > 0 {
+                    offset += read
+                } else {
+                    let error = read == 0 ? EIO : errno
+                    if error == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+                }
+            }
+        }
+
+        guard count >= 1 << 20 else {
+            var bytes = Data(count: count)
+            try bytes.withUnsafeMutableBytes { try fill($0) }
+            return bytes
+        }
+        // Large temporary reads return their pages with the last Data owner.
+        // Anonymous memory keeps the accepted bytes independent of the live file.
+        let address = mmap(nil, count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0)
+        guard let address, address != MAP_FAILED else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        do {
+            try fill(UnsafeMutableRawBufferPointer(start: address, count: count))
+            return Data(bytesNoCopy: address, count: count, deallocator: .unmap)
+        } catch {
+            munmap(address, count)
+            throw error
+        }
     }
 
     /// Only callers' final bytes, checksums or files survive a block. Foundation
