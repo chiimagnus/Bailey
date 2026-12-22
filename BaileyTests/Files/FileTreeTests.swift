@@ -2141,6 +2141,41 @@ final class FileTreeTests: FileTreeFixture {
         print("FILES_TREE_SCALE rows=\(original.count) remount_ms=\((CFAbsoluteTimeGetCurrent() - switchStart) * 1_000)")
     }
 
+    func testUnchangedDirectoryProjectionKeepsSelectionAndUpdatesLookupAfterRename() async throws {
+        let capacity = ProcessInfo.processInfo.environment["BAILEY_FILES_PROJECTION_BENCHMARK"] == "1"
+            ? 100_000 : 1_000
+        let root = fixture.appendingPathComponent("same-directory-projection")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try createEmptyFiles(in: root, count: capacity) { "entry-\($0).swift" }
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        let synced = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(synced)
+        let selected = tree.items[capacity / 2]
+        tree.select(selected)
+        let requests = await backend.requests
+        let original = tree.items
+        var cpu: [Double] = []
+        for _ in 0..<7 {
+            let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            await tree.refreshVisibility()
+            cpu.append(Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start) / 1e6)
+            XCTAssertEqual(tree.displayRowIndex(of: selected.path, includingDraft: true), capacity / 2)
+            XCTAssertEqual(tree.selectedPath, selected.path)
+        }
+        XCTAssertEqual(tree.items, original)
+        let after = await backend.requests
+        XCTAssertEqual(after, requests, "An identical visible projection does not reread disk")
+        let named = root.appendingPathComponent("renamed.swift")
+        try FileManager.default.moveItem(atPath: selected.path, toPath: named.path)
+        let resynced = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(resynced)
+        XCTAssertNil(tree.displayRowIndex(of: selected.path, includingDraft: true))
+        XCTAssertEqual(tree.displayRowIndex(of: named.path, includingDraft: true), capacity - 1)
+        cpu.sort()
+        print("FILES_UNCHANGED_PROJECT rows=\(capacity) cpu_p50_ms=\(cpu[3]) cpu_max_ms=\(cpu.last!)")
+    }
+
     func testColdFoldersReleaseListingsAndReopenFromDisk() async throws {
         let root = fixture.appendingPathComponent("bounded-listings")
         let folders = (0..<12).map { root.appendingPathComponent("folder-\($0)") }
