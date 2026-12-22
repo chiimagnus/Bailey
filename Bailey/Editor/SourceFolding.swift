@@ -21,10 +21,12 @@ nonisolated enum SourceFolding {
         // the indentation candidates. Other languages can combine both.
         var ranges = isJSON && root != nil ? [:] : indentationRanges(in: text, index: index, offSide: offSide)
         if let root, !Task.isCancelled {
-            var cursorNode: Node? = root
-            while let node = cursorNode, !Task.isCancelled {
+            let cursor = root.treeCursor
+            walk: while let node = cursor.currentNode, !Task.isCancelled {
+                let points = node.pointRange
+                let canSpanNativeLines = index.hasNativeOnlySeparators || points.lowerBound.row != points.upperBound.row
                 let range = node.range
-                if node.isNamed, range.length > 0, NSMaxRange(range) <= text.length {
+                if canSpanNativeLines, node.isNamed, range.length > 0, NSMaxRange(range) <= text.length {
                     let kind = node.nodeType ?? ""
                     let first = index.row(at: range.location)
                     let last = index.row(at: NSMaxRange(range) - 1)
@@ -44,16 +46,11 @@ nonisolated enum SourceFolding {
                         if end > first { ranges[first] = max(ranges[first] ?? first, end) }
                     }
                 }
-                // Walk by depth instead of retaining a stack of every sibling
-                // in a huge flat document. A single-line subtree has no folds.
-                if node.pointRange.lowerBound.row != node.pointRange.upperBound.row
-                    || index.hasNativeOnlySeparators,
-                   let child = node.namedChild(at: 0) {
-                    cursorNode = child
-                } else {
-                    var cursor: Node? = node
-                    while let current = cursor, current.nextNamedSibling == nil { cursor = current.parent }
-                    cursorNode = cursor?.nextNamedSibling
+                // Single-line subtrees cannot fold. A cursor carries each
+                // parent's child position instead of finding it again.
+                if canSpanNativeLines && cursor.goToFirstChild() { continue }
+                while !cursor.gotoNextSibling() {
+                    guard cursor.gotoParent() else { break walk }
                 }
             }
         }

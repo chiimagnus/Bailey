@@ -83,6 +83,33 @@ final class SourceFoldingTests: XCTestCase {
                                             language: .bundled(.json)).isEmpty)
     }
 
+    func testStructuralTraversalKeepsLateFoldAfterManySingleLineSiblings() async throws {
+        let flatItems = (0..<1_024).map { "  \"item\($0)\": \($0)" }
+        let parts = ["{"] + flatItems.map { $0 + "," } + [
+            "  \"tail\": [",
+            "    \"🌱\",",
+            "    2",
+            "  ]",
+            "}"
+        ]
+        for newline in ["\n", "\r\n", "\r"] {
+            let source = parts.joined(separator: newline) + newline
+            let nativeText = source as NSString
+            let lines = NativeTextLineIndex(nativeText)
+            let prepare = SyntaxSourcePreparation(language: .bundled(.json), text: source)
+            let parser = prepare.root
+            defer { parser.retire() }
+            let snapshot = try await parser.syntaxSnapshot()
+            let regions = SourceFolding.regions(in: source, tree: snapshot.tree, language: .bundled(.json))
+            let tail = flatItems.count + 1
+            XCTAssertEqual(regions.map { lines.row(at: $0.header) }, [0, tail])
+            let collapsedTail = try XCTUnwrap(regions.last)
+            let expected = "    \"🌱\"," + newline + "    2" + newline
+            XCTAssertEqual(nativeText.substring(with: NSRange(collapsedTail.hidden)), expected)
+            XCTAssertEqual(lines.row(at: collapsedTail.hidden.upperBound), tail + 3)
+        }
+    }
+
     func testStructuralAndIndentationProvidersCoverSwiftPythonMarkdownAndPlainText() async throws {
         for (language, source) in [
             (SyntaxLanguage.bundled(.swift), "func first() {\nlet a = 1\nlet b = 2\n}\n"),
