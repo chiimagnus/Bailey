@@ -244,56 +244,120 @@ nonisolated struct TextFindMatchIndex: Sendable {
 /// One printable literal in proven ASCII storage. ICU still owns every
 /// search that needs Unicode folding, word boundaries or a regex.
 private nonisolated struct SingleASCIIFind {
-    static let blockSize = 8_192
+    private static let blockSize = 8_192
+    private let text: String
+    private let source: NSString
     private let foldingMask: UInt16
     private let foldedQuery: UInt16
-    private var index = TextFindMatchIndex()
-    private var pendingStart: Int?
 
-    private init(unit: UInt16, matchCase: Bool) {
+    init?(in text: String, source: NSString, query: String, options: TextFindOptions, scope: NSRange?) {
+        guard scope == nil, !options.regex, !options.wholeWord, source.length >= Self.blockSize,
+              let unit = query.utf16.first, (32...126).contains(unit), query.utf16.count == 1,
+              Self.isASCII(text, source: source) else { return nil }
+        self.text = text
+        self.source = source
         let lower = unit | 32
-        foldingMask = !matchCase && (97...122).contains(lower) ? 32 : 0
+        foldingMask = !options.matchCase && (97...122).contains(lower) ? 32 : 0
         foldedQuery = unit | foldingMask
     }
 
-    static func matches(in text: String, source: NSString,
-                        query: UInt16, matchCase: Bool) -> TextFindMatchIndex? {
+    private static func isASCII(_ text: String, source: NSString) -> Bool {
         let end = source.length
-        if let result = text.utf8.withContiguousStorageIfAvailable({ bytes -> TextFindMatchIndex? in
+        if let ascii = text.utf8.withContiguousStorageIfAvailable({ $0.count == end }) {
             // Every non-ASCII scalar is wider in UTF-8 than in UTF-16.
-            guard bytes.count == source.length else { return nil }
-            var search = Self(unit: query, matchCase: matchCase)
-            for start in stride(from: 0, to: end, by: blockSize) {
-                guard !Task.isCancelled else { return nil }
-                let block = UnsafeBufferPointer(rebasing: bytes[start..<min(end, start + blockSize)])
-                search.consume(block, at: start)
-            }
-            return search.finish(at: end)
-        }) { return result }
-
+            return ascii
+        }
         return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: blockSize) { units in
-            // Prove ASCII before building any results. A late non-ASCII scalar
-            // must still take the original ICU path without a partial index.
-            func isASCIIBlock(at start: Int) -> Bool {
-                let count = min(blockSize, source.length - start)
+            func check(_ start: Int) -> Bool {
+                guard !Task.isCancelled else { return false }
+                let count = min(blockSize, end - start)
                 source.getCharacters(units.baseAddress!, range: NSRange(location: start, length: count))
                 return allASCII(units, count: count)
             }
-            let lastBlock = (source.length - 1) / blockSize * blockSize
-            guard !Task.isCancelled, isASCIIBlock(at: lastBlock) else { return nil }
-            for start in stride(from: 0, to: lastBlock, by: blockSize) {
-                guard !Task.isCancelled, isASCIIBlock(at: start) else { return nil }
+            let tail = (end - 1) / blockSize * blockSize
+            return check(tail) && stride(from: 0, to: tail, by: blockSize).allSatisfy(check)
+        }
+    }
+
+    /// Positions are both UTF-16 and UTF-8 offsets in the same proven snapshot.
+    func visitRuns(_ visit: (Range<Int>) -> Bool) -> Bool {
+        let end = source.length
+        var pending: Int?
+        func finish() -> Bool {
+            guard !Task.isCancelled else { return false }
+            return pending.map { visit($0..<end) } ?? true
+        }
+        if let complete = text.utf8.withContiguousStorageIfAvailable({ bytes in
+            for start in stride(from: 0, to: end, by: Self.blockSize) {
+                guard !Task.isCancelled else { return false }
+                let block = UnsafeBufferPointer(rebasing: bytes[start..<min(end, start + Self.blockSize)])
+                guard consume(block, at: start, pending: &pending, visit) else { return false }
             }
-            var search = Self(unit: query, matchCase: matchCase)
-            for start in stride(from: 0, to: end, by: blockSize) {
-                guard !Task.isCancelled else { return nil }
-                let count = min(blockSize, end - start)
+            return finish()
+        }) { return complete }
+
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: Self.blockSize) { units in
+            for start in stride(from: 0, to: end, by: Self.blockSize) {
+                guard !Task.isCancelled else { return false }
+                let count = min(Self.blockSize, end - start)
                 source.getCharacters(units.baseAddress!, range: NSRange(location: start, length: count))
                 let block = UnsafeBufferPointer(start: units.baseAddress, count: count)
-                search.consume(block, at: start)
+                guard consume(block, at: start, pending: &pending, visit) else { return false }
             }
-            return search.finish(at: end)
+            return finish()
         }
+    }
+
+    func replacingAll(with replacement: String, maxUTF16Length: Int) -> (range: NSRange, text: String)? {
+        var first: Int?
+        var end = 0
+        var hits = 0
+        guard visitRuns({ run in
+            if first == nil { first = run.lowerBound }
+            end = run.upperBound
+            hits += run.count
+            return true
+        }), let first else { return nil }
+        let editLength = end - first
+        let valueLength = replacement.utf16.count
+        let remaining = maxUTF16Length - (source.length - hits)
+        guard remaining >= 0, valueLength <= remaining / hits else { return nil }
+
+        // Size the single edit before allocating; avoid geometric growth
+        // and a second full-size repeated string.
+        var replaced = ""
+        replaced.reserveCapacity(editLength - hits + replacement.utf8.count * hits)
+        let repeatsPerChunk = max(1, Self.blockSize / max(1, valueLength))
+        var repeatedChunk: String?
+        func appendReplacements(_ total: Int) -> Bool {
+            guard valueLength > 0 else { return true }
+            var count = total
+            if count >= repeatsPerChunk {
+                let chunk = repeatedChunk ?? String(repeating: replacement, count: repeatsPerChunk)
+                repeatedChunk = chunk
+                repeat {
+                    guard !Task.isCancelled else { return false }
+                    replaced.append(chunk)
+                    count -= repeatsPerChunk
+                } while count >= repeatsPerChunk
+            }
+            if count > 0 { replaced.append(count == 1 ? replacement : String(repeating: replacement, count: count)) }
+            return true
+        }
+        if hits == editLength {
+            guard appendReplacements(hits) else { return nil }
+        } else {
+            var offset = first
+            guard visitRuns({ run in
+                if offset < run.lowerBound {
+                    replaced.append(source.substring(with: NSRange(location: offset, length: run.lowerBound - offset)))
+                }
+                offset = run.upperBound
+                return appendReplacements(run.count)
+            }) else { return nil }
+        }
+        guard !Task.isCancelled else { return nil }
+        return (NSRange(location: first, length: editLength), replaced)
     }
 
     private static func allASCII(_ units: UnsafeMutableBufferPointer<UInt16>, count: Int) -> Bool {
@@ -307,25 +371,32 @@ private nonisolated struct SingleASCIIFind {
         return units[vectorEnd..<count].allSatisfy { $0 <= 127 }
     }
 
-    @inline(__always) private mutating func consume<Unit: FixedWidthInteger>(
-        _ units: UnsafeBufferPointer<Unit>, at start: Int
-    ) {
+    @inline(__always) private func consume<Unit: FixedWidthInteger>(
+        _ units: UnsafeBufferPointer<Unit>, at start: Int, pending: inout Int?,
+        _ visit: (Range<Int>) -> Bool
+    ) -> Bool {
         let mask = Unit(foldingMask), query = Unit(foldedQuery)
-        for local in units.indices {
-            let location = start + local
-            if (units[local] | mask) == query {
-                if pendingStart == nil { pendingStart = location }
-            } else if let first = pendingStart {
-                index.appendContiguousUnitMatches(at: first, count: location - first)
-                pendingStart = nil
-            }
+        var cursor = 0
+        if let first = pending {
+            while cursor < units.count, (units[cursor] | mask) == query { cursor += 1 }
+            guard cursor < units.count else { return true }
+            guard visit(first..<(start + cursor)) else { return false }
+            pending = nil
+            cursor += 1
         }
-    }
-
-    private mutating func finish(at end: Int) -> TextFindMatchIndex? {
-        guard !Task.isCancelled else { return nil }
-        if let first = pendingStart { index.appendContiguousUnitMatches(at: first, count: end - first) }
-        return Task.isCancelled ? nil : index
+        while cursor < units.count {
+            while cursor < units.count, (units[cursor] | mask) != query { cursor += 1 }
+            if cursor == units.count { break }
+            let first = start + cursor
+            repeat { cursor += 1 } while cursor < units.count && (units[cursor] | mask) == query
+            if cursor == units.count {
+                pending = first
+                break
+            }
+            guard visit(first..<(start + cursor)) else { return false }
+            cursor += 1
+        }
+        return true
     }
 }
 
@@ -634,14 +705,15 @@ final class TextFind {
         let searchRange = scope ?? NSRange(location: 0, length: source.length)
         guard (0...source.length).contains(searchRange.location),
               (0...(source.length - searchRange.location)).contains(searchRange.length) else { return nil }
-        if scope == nil, !options.regex, !options.wholeWord, searchRange.length >= SingleASCIIFind.blockSize,
-           let first = query.utf16.first, (32...126).contains(first), query.utf16.count == 1,
-           let matches = SingleASCIIFind.matches(in: text, source: source,
-                                                 query: first, matchCase: options.matchCase) {
-            return matches
+        var cached = TextFindMatchIndex()
+        if let ascii = SingleASCIIFind(in: text, source: source, query: query, options: options, scope: scope),
+           ascii.visitRuns({
+               cached.appendContiguousUnitMatches(at: $0.lowerBound, count: $0.count)
+               return true
+           }) {
+            return Task.isCancelled ? nil : cached
         }
         guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
-        var cached = TextFindMatchIndex()
         var failed = false
         expression.enumerateMatches(in: text, options: [.reportProgress, .reportCompletion, .withTransparentBounds, .withoutAnchoringBounds],
                                     range: searchRange) { match, flags, stop in
@@ -659,10 +731,16 @@ final class TextFind {
     @concurrent private static func replacement(in text: String, query: String, options: TextFindOptions,
                                                 replacement: String, range: NSRange?, scope: NSRange?,
                                                 preserveCase: Bool) async -> Edit? {
-        guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
+        guard !Task.isCancelled else { return nil }
         let source = text as NSString
         let full = scope ?? NSRange(location: 0, length: source.length)
         guard NSMaxRange(full) <= source.length else { return nil }
+        if range == nil, !preserveCase,
+           let ascii = SingleASCIIFind(in: text, source: source, query: query, options: options, scope: scope) {
+            return ascii.replacingAll(with: replacement, maxUTF16Length: FileTab.maxTextBytes)
+                .map { Edit(range: $0.range, text: $0.text) }
+        }
+        guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
         var result = ""
         var offset = 0
         var firstLocation: Int?

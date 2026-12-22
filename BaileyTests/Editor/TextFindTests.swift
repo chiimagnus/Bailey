@@ -364,6 +364,40 @@ final class TextFindTests: XCTestCase {
         }
     }
 
+    func testASCIIReplaceAllKeepsExactBytesAndOneNativeUndo() async throws {
+        let prefix = "opening\r\n"
+        let first = String(repeating: "aA", count: 4_275)
+        let gap = "\r\nmid-line\r\n"
+        let second = String(repeating: "A", count: 8_433)
+        let suffix = "\r\nuntouched"
+        let source = prefix + first + gap + second + suffix
+        try await withEditor(source) { editor, find in
+            find.query = "a"
+            let total = first.utf16.count + second.utf16.count
+            try await settle { find.total == total }
+            find.present(replacing: true)
+            let literal = "🧪e\u{301}$1"
+            find.replacement = literal
+            let expected = prefix + String(repeating: literal, count: first.utf16.count) + gap
+                + String(repeating: literal, count: second.utf16.count) + suffix
+            find.replace(all: true)
+            try await settle { editor.string.utf8.elementsEqual(expected.utf8) }
+            let undo = try XCTUnwrap(editor.undoManager)
+            undo.undo()
+            XCTAssertTrue(editor.string.utf8.elementsEqual(source.utf8))
+            undo.redo()
+            XCTAssertTrue(editor.string.utf8.elementsEqual(expected.utf8))
+            undo.undo()
+            try await settle { find.total == total }
+
+            find.replacement = ""
+            find.replace(all: true)
+            try await settle { editor.string.utf8.elementsEqual((prefix + gap + suffix).utf8) }
+            undo.undo()
+            XCTAssertTrue(editor.string.utf8.elementsEqual(source.utf8))
+        }
+    }
+
     func testDenseMatchesRemainHighlightedAndNavigateBeyondTheOldCacheLimit() async throws {
         let count = 40_001
         let source = String(repeating: "a x\n", count: count)
