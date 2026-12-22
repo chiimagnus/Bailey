@@ -8,10 +8,31 @@ import AppKit
 
 /// One completed native graph crosses the worker boundary exactly once.
 nonisolated final class DiffGlyphDonor {
+    nonisolated struct Styles: Sendable {
+        let ranges: [NSRange]
+        let archive: Data
+
+        init(_ text: NSAttributedString) throws {
+            // Secure-coding still freezes the real AppKit attributes. One sample
+            // per run is enough; the request already borrows the exact row text.
+            var runs: [NSRange] = []
+            let samples = NSMutableAttributedString()
+            text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+                runs.append(range)
+                samples.append(NSAttributedString(string: " ", attributes: attributes))
+            }
+            ranges = runs
+            archive = try NSKeyedArchiver.archivedData(withRootObject: samples, requiringSecureCoding: true)
+        }
+    }
+
     nonisolated struct Request: Sendable {
         let id: UUID
         let offset: Int
-        let archive: Data
+        let text: String
+        let styles: Styles
+
+        var length: Int { styles.ranges.last.map(NSMaxRange) ?? 0 }
     }
 
     let content = NSTextContentStorage()
@@ -46,33 +67,35 @@ nonisolated final class DiffGlyphDonor {
     private static func build(_ source: String, requests: [Request], width: CGFloat, padding: CGFloat)
         -> sending DiffGlyphDonor? {
         let original = source as NSString
-        var pieces: [(Range: NSRange, Text: NSAttributedString)] = []
+        var pieces: [(range: NSRange, runs: [NSRange], samples: NSAttributedString)] = []
         for request in requests {
             guard !Task.isCancelled else { return nil }
-            guard let text = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [
-                NSAttributedString.self, NSMutableAttributedString.self, NSString.self, NSDictionary.self,
-                NSArray.self, NSNumber.self, NSFont.self, NSFontDescriptor.self, NSColor.self,
-                NSParagraphStyle.self, NSMutableParagraphStyle.self, NSTextTab.self, NSValue.self, NSData.self
-            ], from: request.archive) as? NSAttributedString,
-                  text.length > 0, request.offset >= 0, request.offset <= original.length - text.length else { continue }
-            let range = NSRange(location: request.offset, length: text.length)
-            guard original.compare(text.string, options: .literal, range: range) == .orderedSame else { continue }
-            pieces.append((range, text))
+            let length = request.length
+            guard length > 0, request.offset >= 0, request.offset <= original.length - length else { continue }
+            let range = NSRange(location: request.offset, length: length)
+            guard original.compare(request.text, options: .literal, range: range) == .orderedSame,
+                  let samples = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [
+                    NSAttributedString.self, NSMutableAttributedString.self, NSString.self, NSDictionary.self,
+                    NSArray.self, NSNumber.self, NSFont.self, NSFontDescriptor.self, NSColor.self,
+                    NSParagraphStyle.self, NSMutableParagraphStyle.self, NSTextTab.self, NSValue.self, NSData.self
+                  ], from: request.styles.archive) as? NSAttributedString,
+                  samples.length == request.styles.ranges.count else { continue }
+            pieces.append((range, request.styles.ranges, samples))
         }
         guard let first = pieces.first else { return nil }
-        let storage = NSTextStorage(string: source, attributes: first.Text.attributes(at: 0, effectiveRange: nil))
+        let storage = NSTextStorage(string: source, attributes: first.samples.attributes(at: 0, effectiveRange: nil))
         storage.beginEditing()
-        for (range, text) in pieces {
-            text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, local, _ in
-                storage.setAttributes(attributes, range: NSRange(location: range.location + local.location,
-                                                                 length: local.length))
+        for (range, runs, samples) in pieces {
+            for (index, run) in runs.enumerated() {
+                storage.setAttributes(samples.attributes(at: index, effectiveRange: nil),
+                                      range: NSRange(location: range.location + run.location, length: run.length))
             }
         }
         storage.endEditing()
         let result = DiffGlyphDonor(storage: storage, width: width, padding: padding)
         let content = result.content
         let layout = result.layout
-        for (range, _) in pieces {
+        for (range, _, _) in pieces {
             guard !Task.isCancelled else { return nil }
             guard let start = content.location(content.documentRange.location, offsetBy: range.location),
                   let end = content.location(start, offsetBy: range.length) else { continue }
@@ -173,17 +196,17 @@ nonisolated final class DiffDeferredRowFragment: DiffFixedRowFragment {
         let id = UUID()
         var offset: Int
         let text: NSAttributedString
-        let archive: Data
+        let styles: DiffGlyphDonor.Styles
         let padding: CGFloat
         let hasFollowing: Bool
         let slot: DiffGlyphSlot
         var needsLayout = true
         weak var displayed: DiffDeferredRowFragment?
-        init(at offset: Int, text: NSAttributedString, archive: Data, width: CGFloat, padding: CGFloat,
-             rowHeight: CGFloat, hasFollowing: Bool) {
+        init(at offset: Int, text: NSAttributedString, styles: DiffGlyphDonor.Styles,
+             width: CGFloat, padding: CGFloat, rowHeight: CGFloat, hasFollowing: Bool) {
             self.offset = offset
             self.text = text
-            self.archive = archive
+            self.styles = styles
             self.padding = padding
             self.hasFollowing = hasFollowing
             slot = DiffGlyphSlot(width: width, rowHeight: rowHeight)
@@ -244,12 +267,12 @@ nonisolated final class DiffDeferredRowFragment: DiffFixedRowFragment {
         // Freeze this row's style and bytes; do not assemble an entire document
         // per row on the editor thread.
         guard let frozen = attributed.copy() as? NSAttributedString,
-              let archive = try? NSKeyedArchiver.archivedData(withRootObject: frozen, requiringSecureCoding: true)
+              let styles = try? DiffGlyphDonor.Styles(frozen)
         else { return false }
         let previousHeight = entries[offset]?.slot.ready?.fragment.layoutFragmentFrame.height
             ?? entries[offset]?.slot.estimatedHeight ?? (lastEditedHeight?.offset == offset ? lastEditedHeight?.height : nil)
         entries[offset]?.cancel()
-        let entry = Entry(at: offset, text: frozen, archive: archive, width: width, padding: padding, rowHeight: rowHeight,
+        let entry = Entry(at: offset, text: frozen, styles: styles, width: width, padding: padding, rowHeight: rowHeight,
                           hasFollowing: hasFollowing)
         entry.slot.estimatedHeight = previousHeight
         entries[offset] = entry
@@ -304,7 +327,7 @@ nonisolated final class DiffDeferredRowFragment: DiffFixedRowFragment {
         let requests = entries.values.filter {
             $0.slot.width == width && $0.padding == padding && ($0.needsLayout || $0.slot.ready != nil)
         }.sorted { $0.offset < $1.offset }
-         .map { DiffGlyphDonor.Request(id: $0.id, offset: $0.offset, archive: $0.archive) }
+         .map { DiffGlyphDonor.Request(id: $0.id, offset: $0.offset, text: $0.text.string, styles: $0.styles) }
         let source = frozenSource ?? storage.string
         frozenSource = source
         return BatchInputs(source: source, requests: requests, width: width, padding: padding)
