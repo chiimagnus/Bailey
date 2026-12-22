@@ -64,6 +64,9 @@ nonisolated struct TextFindMatchIndex: Sendable {
     }
 
     private static let pageSize = 256
+    // The varint writer never uses 0x80 0x00 for zero. Reserve it for a
+    // completed page where every gap and length is the same one-byte pair.
+    private static let regularPageMarker: UInt8 = 0x80
     private var pages: [Page] = []
     private var bytes: [UInt8] = []
     private var previousEnd = 0
@@ -76,12 +79,27 @@ nonisolated struct TextFindMatchIndex: Sendable {
     mutating func append(_ range: NSRange) {
         precondition(range.location >= previousEnd)
         if count.isMultiple(of: Self.pageSize) {
+            compactCompletedPage()
             pages.append(Page(firstLocation: range.location, previousEnd: previousEnd, offset: bytes.count))
         }
         encode(range.location - previousEnd)
         encode(range.length)
         previousEnd = NSMaxRange(range)
         count += 1
+    }
+
+    private mutating func compactCompletedPage() {
+        let encodedLength = Self.pageSize * 2
+        guard let page = pages.last, bytes.count - page.offset == encodedLength else { return }
+        let uniform = bytes.withUnsafeBufferPointer { buffer in
+            let pairs = buffer.baseAddress! + page.offset
+            return memcmp(pairs, pairs + 2, encodedLength - 2) == 0
+        }
+        guard uniform else { return }
+        let gap = bytes[page.offset]
+        let length = bytes[page.offset + 1]
+        bytes.removeLast(encodedLength)
+        bytes.append(contentsOf: [Self.regularPageMarker, 0, gap, length])
     }
 
     private mutating func encode(_ value: Int) {
@@ -100,6 +118,9 @@ nonisolated struct TextFindMatchIndex: Sendable {
         fileprivate var previousEnd: Int
         fileprivate var remaining: Int
         fileprivate var before = Int.max
+        fileprivate var regularRemaining = 0
+        fileprivate var regularGap = 0
+        fileprivate var regularLength = 0
 
         var isEmpty: Bool {
             var copy = self
@@ -108,8 +129,23 @@ nonisolated struct TextFindMatchIndex: Sendable {
 
         mutating func next() -> NSRange? {
             guard remaining > 0 else { return nil }
-            let start = previousEnd + decode()
-            let length = decode()
+            let gap: Int, length: Int
+            if regularRemaining > 0 {
+                gap = regularGap
+                length = regularLength
+                regularRemaining -= 1
+            } else if bytes[offset] == TextFindMatchIndex.regularPageMarker, bytes[offset + 1] == 0 {
+                gap = Int(bytes[offset + 2])
+                length = Int(bytes[offset + 3])
+                regularGap = gap
+                regularLength = length
+                regularRemaining = TextFindMatchIndex.pageSize - 1
+                offset += 4
+            } else {
+                gap = decode()
+                length = decode()
+            }
+            let start = previousEnd + gap
             previousEnd = start + length
             remaining -= 1
             guard start < before else { remaining = 0; return nil }

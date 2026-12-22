@@ -256,6 +256,58 @@ final class TextFindTests: XCTestCase {
         }
     }
 
+    func testRegularAndVariableFindPagesShareExactViewportAndNavigationCoordinates() {
+        var index = TextFindMatchIndex()
+        var expected: [NSRange] = []
+        var end = 0
+        for position in 0..<1_803 {
+            let gap: Int, length: Int
+            switch position / 256 {
+            case 0, 1, 6: (gap, length) = (1, 2)
+            case 3, 4: (gap, length) = (2, 0)
+            default: (gap, length) = (position % 5 == 0 ? 128 : 4, position % 6)
+            }
+            let range = NSRange(location: end + gap, length: length)
+            index.append(range)
+            expected.append(range)
+            end = NSMaxRange(range)
+        }
+        for position in expected.indices {
+            XCTAssertEqual(index.range(at: position), expected[position])
+        }
+        for boundary in stride(from: 256, to: expected.count, by: 256) {
+            for selected in (boundary - 2) ... min(boundary + 2, expected.count - 1) {
+                let location = expected[selected].location
+                XCTAssertEqual(index.lowerBound(location), selected)
+                let clip = NSRange(location: max(0, location - 2), length: 16)
+                let visible = expected.filter { range in
+                    range.location < NSMaxRange(clip) &&
+                        (range.location >= clip.location || NSMaxRange(range) > clip.location)
+                }
+                XCTAssertEqual(Array(index.intersecting(clip)), visible)
+                let remaining = visible.filter { $0 != expected[selected] }
+                let endpoints = remaining.first.flatMap { first in
+                    remaining.last.map { first.location...($0.location + max(0, $0.length - 1)) }
+                }
+                XCTAssertEqual(index.overviewHitEndpoints(in: clip, excluding: selected), endpoints)
+            }
+        }
+        XCTAssertLessThan(index.storageBytes, expected.count)
+
+        var zeroWidth = TextFindMatchIndex()
+        let empty = NSRange(location: 0, length: 0)
+        let viewport = NSRange(location: 0, length: 1)
+        for _ in 0..<256 { zeroWidth.append(empty) }
+        let snapshot = zeroWidth.intersecting(viewport)
+        for _ in 0..<257 { zeroWidth.append(empty) }
+        XCTAssertEqual(Array(snapshot), Array(repeating: empty, count: 256),
+                       "Compact the builder without changing an existing viewport iterator.")
+        XCTAssertEqual(Array(zeroWidth.intersecting(viewport)), Array(repeating: empty, count: 513))
+        XCTAssertEqual(zeroWidth.lowerBound(0), 0)
+        XCTAssertEqual(zeroWidth.lowerBound(1), 513)
+        XCTAssertEqual(zeroWidth.overviewHitEndpoints(in: viewport, excluding: 256), 0...0)
+    }
+
     func testDenseIndexAtMaximumTextCapacity() {
         let capacity = FileTab.maxTextBytes
         var index = TextFindMatchIndex()
@@ -271,7 +323,7 @@ final class TextFindTests: XCTestCase {
         let everyHit = NSRange(location: 0, length: capacity)
         XCTAssertEqual(index.overviewHitEndpoints(in: everyHit, excluding: 0), 1...(capacity - 1))
         XCTAssertEqual(index.overviewHitEndpoints(in: everyHit, excluding: capacity - 1), 0...(capacity - 2))
-        XCTAssertLessThan(index.storageBytes, capacity * 3)
+        XCTAssertLessThan(index.storageBytes, capacity / 8)
         print("FIND_DENSE_INDEX count=\(index.count) bytes=\(index.storageBytes) elapsed=\(started.duration(to: .now))")
     }
 
