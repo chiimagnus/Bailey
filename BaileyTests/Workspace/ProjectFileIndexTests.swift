@@ -240,9 +240,11 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
         let otherOrder = await CommandPaletteView.rankFiles(in: Array(mixed.reversed()), pattern: "needle")
         XCTAssertEqual(otherOrder.map(\.relativePath), basename.map(\.relativePath))
 
-        let withFallback = [file("needle-directory/other.swift"), file("notes/needle.swift")]
+        let pathOnly = file("needle-directory/other.swift")
+        let basenamePaths = (1...49).map { "Layer\($0)/needle.swift" }
+        let withFallback = basenamePaths.reversed().map { file($0) } + [pathOnly]
         let ranked = await CommandPaletteView.rankFiles(in: withFallback, pattern: "NEEDLE")
-        XCTAssertEqual(ranked.map(\.relativePath), ["notes/needle.swift", "needle-directory/other.swift"])
+        XCTAssertEqual(ranked.map(\.relativePath), basenamePaths + [pathOnly.relativePath])
         let path = await CommandPaletteView.rankFiles(in: mixed, pattern: "module-b/File.swift")
         XCTAssertEqual(path.map(\.relativePath), ["module-b/File.swift"])
         let unicode = await CommandPaletteView.rankFiles(in: mixed, pattern: "工作区")

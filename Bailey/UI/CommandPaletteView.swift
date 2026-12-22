@@ -526,7 +526,7 @@ struct CommandPaletteView: View {
         return matches.map(\.command)
     }
 
-    /// Score immutable file data off the main actor and keep only visible candidates.
+    /// Rank off the main actor, preferring basenames and keeping only visible candidates.
     @concurrent static func rankFiles(
         in files: [ProjectFileIndex.File], pattern: String
     ) async -> [ProjectFileIndex.File] {
@@ -534,9 +534,15 @@ struct CommandPaletteView: View {
         var buffer = fuzzyMatcher.makeBuffer()
         var best: [ScoredProjectFile] = []
         best.reserveCapacity(Self.maxFileResults)
+        var needsPathMatches = true
         for file in files {
             guard !Task.isCancelled else { return [] }
-            guard let score = fileScore(file, query, buffer: &buffer) else {
+            let score: Double
+            if let basename = fuzzyScore(file.name, query, buffer: &buffer) {
+                score = 1 + basename
+            } else if needsPathMatches, let path = fuzzyScore(file.relativePath, query, buffer: &buffer) {
+                score = path
+            } else {
                 continue
             }
             let match = ScoredProjectFile(file: file, score: score)
@@ -549,6 +555,11 @@ struct CommandPaletteView: View {
             best.insert(match, at: index)
             if best.count > Self.maxFileResults {
                 best.removeLast()
+            }
+            // FuzzyMatch scores paths at most 1. A full list above that
+            // bound can never admit a path match for the rest of this query.
+            if needsPathMatches, best.count == Self.maxFileResults, best[Self.maxFileResults - 1].score > 1 {
+                needsPathMatches = false
             }
         }
         return best.map(\.file)
@@ -590,20 +601,6 @@ struct CommandPaletteView: View {
                 project.openFile(file.absolutePath)
             }
         }
-    }
-
-    /// Like editor file pickers, a basename match always outranks a match found
-    /// only in the directory. Directory-qualified queries still fall back to
-    /// scoring the complete project-relative path.
-    private nonisolated static func fileScore(
-        _ file: ProjectFile,
-        _ query: FuzzyQuery,
-        buffer: inout ScoringBuffer
-    ) -> Double? {
-        if let basenameScore = fuzzyScore(file.name, query, buffer: &buffer) {
-            return 1 + basenameScore
-        }
-        return fuzzyScore(file.relativePath, query, buffer: &buffer)
     }
 
     private nonisolated static func insertionIndex(
