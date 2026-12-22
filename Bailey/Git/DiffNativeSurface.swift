@@ -604,6 +604,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         rightPane?.isHidden = !reviewSplit
         divider?.isHidden = editing ? !(canonical || editableSplit) : !reviewSplit
         editPane?.isHidden = !(editing || plain)
+        if let id = diff.display?.id {
+            unifiedPane?.discardStaleReviewRows(keeping: id)
+            rightPane?.discardStaleReviewRows(keeping: id)
+        }
+        if let leftID = (editing ? diff.editableBaseline?.id : nil) ?? diff.display?.id {
+            leftPane?.discardStaleReviewRows(keeping: leftID)
+        }
         let activeIDs = Set([diff.syntaxInput(.old)?.id, diff.syntaxInput(.new)?.id,
                              diff.syntaxInput(.editOld)?.id, rawNavigationInput?.id].compactMap { $0 })
         for id in Array(navigationIndexes.keys) where !activeIDs.contains(id) {

@@ -1570,8 +1570,8 @@ final class NativeDiffTabTests: XCTestCase {
 
     func testSplitAndUnifiedDiffRowTintsAndWordHighlightsReachPixelsInBothThemes() throws {
         let compared = DiffComputation.compute(
-            oldText: "header\nold value\nold name\nfooter\n",
-            newText: "header\nnew value\nnew name\nfooter\n"
+            oldText: "header\u{2028}continued 😀\r\n😀 old value\r\n😀 old name\r\nfooter\n",
+            newText: "header\u{2028}continued 😀\r\n😀 new value\r\n😀 new name\r\nfooter\n"
         )
         for dark in [false, true] {
             let scheme = DiffColorScheme.current(dark: dark)
@@ -1626,8 +1626,17 @@ final class NativeDiffTabTests: XCTestCase {
                 XCTAssertGreaterThan(body.filter { matches($0, background) }.count, 8,
                                      "Unchanged rows keep the theme background")
                 let start = Int((pane.scrollView.frame.minX + 2) * scale)
-                let end = Int((pane.scrollView.frame.minX + 45) * scale)
+                let end = Int((pane.scrollView.frame.minX + 76) * scale)
                 let glyphArea = (start..<end).flatMap { sRGBColumn(bitmap, x: $0) }
+                let rendered = pane.textView.string as NSString
+                let decorations = pane.decorations
+                for (index, row) in decorations.rows.enumerated() where !row.emphasis.isEmpty {
+                    let words = row.emphasis.map {
+                        rendered.substring(with: NSRange(location: decorations.lineStartOffsets[index] + $0.location,
+                                                         length: $0.length))
+                    }
+                    XCTAssertEqual(words, [row.kind == .added ? "new" : "old"])
+                }
                 for emphasis in requiredEmphasis {
                     let color = try XCTUnwrap(emphasis.usingColorSpace(.sRGB))
                     XCTAssertGreaterThan(glyphArea.filter { matches($0, color) }.count, 8,
@@ -10881,7 +10890,111 @@ final class NativeDiffTabTests: XCTestCase {
                     }
                 }
             }
+            if source == .staged {
+                let hidden = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter(\.isHidden)
+                XCTAssertEqual(hidden.count, 2)
+                XCTAssertTrue(hidden.allSatisfy { !$0.decorations.rows.isEmpty },
+                              "A same-revision layout switch must keep its rows warm")
+                let previousID = try XCTUnwrap(diff.display?.id)
+                try Data("tiny replacement\n".utf8).write(to: file)
+                XCTAssertEqual(GitCommandExecution.run(["add", "overview.txt"], in: root.path).status, 0)
+                diff.reload()
+                try await wait { !diff.isLoading && (diff.display?.id).map { $0 != previousID } == true }
+                surface.render()
+                XCTAssertTrue(hidden.allSatisfy { $0.isHidden && $0.decorations.rows.isEmpty },
+                              "Hidden panes must release only the superseded row projection")
+                diff.setDiffStyle(.split)
+                surface.render()
+                for pane in hidden {
+                    XCTAssertFalse(pane.isHidden)
+                    XCTAssertEqual(pane.renderedDisplayID, diff.display?.id)
+                    XCTAssertFalse(pane.decorations.rows.isEmpty)
+                    XCTAssertTrue(pane.superview === surface)
+                }
+                let updated = try XCTUnwrap(hidden.first {
+                    $0.textView.accessibilityIdentifier() == "bailey.diff.readonly-new"
+                })
+                XCTAssertTrue(updated.textView.string.contains("tiny replacement"))
+            }
         }
+    }
+
+    func testDiscardedHiddenReviewRowsCanBeReinstalledForTheSameOwner() throws {
+        let review = DiffComputation.unifiedReview(core: .compute(oldText: "old word\n", newText: "new word\n"))
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let id = UUID()
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let paragraphStyle = DiffTypography.paragraphStyle(for: font)
+        func install() {
+            pane.presentReview(review, id: id, font: font, paragraphStyle: paragraphStyle, color: .labelColor)
+        }
+        install()
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        pane.isHidden = true
+
+        pane.discardStaleReviewRows(keeping: id)
+        XCTAssertEqual(pane.renderedDisplayID, id)
+        XCTAssertEqual(pane.decorations.rows.count, review.rows.count)
+
+        pane.discardStaleReviewRows(keeping: UUID())
+        XCTAssertNil(pane.renderedDisplayID)
+        XCTAssertTrue(pane.decorations.rows.isEmpty)
+        XCTAssertTrue(pane.textView.textStorage === storage)
+
+        install()
+        XCTAssertEqual(pane.renderedDisplayID, id)
+        XCTAssertEqual(pane.decorations.rows.count, review.rows.count)
+        XCTAssertEqual(pane.textView.string, review.text)
+        XCTAssertTrue(pane.textView.textStorage === storage)
+    }
+
+    func testHiddenReviewReloadRetainsLogicalReadingAnchorAfterEarlierReflow() throws {
+        func makeReview(firstLineRepeats: Int) -> DiffSideDocument {
+            let first = String(repeating: "scrolled out header ", count: firstLineRepeats)
+            let rest = (1...160).map { "line \($0)\n" }.joined()
+            return DiffComputation.unifiedReview(core: .compute(oldText: "", newText: first + "\n" + rest))
+        }
+        let original = makeReview(firstLineRepeats: 50)
+        let updated = makeReview(firstLineRepeats: 190)
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 540, height: 250),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = pane
+        window.orderFront(nil)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let style = DiffTypography.paragraphStyle(for: font)
+        func install(_ document: DiffSideDocument, id: UUID) {
+            pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: .labelColor,
+                               wrapLines: true)
+        }
+        install(original, id: UUID())
+        pane.layoutSubtreeIfNeeded()
+        pane.scrollToRow(90)
+        pane.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let before = try XCTUnwrap(pane.firstVisibleRowIndex)
+        XCTAssertGreaterThanOrEqual(before, 88)
+        XCTAssertLessThanOrEqual(before, 91)
+        let previousY = pane.scrollOffset.y
+
+        pane.isHidden = true
+        let replacementID = UUID()
+        pane.discardStaleReviewRows(keeping: replacementID)
+        XCTAssertTrue(pane.decorations.rows.isEmpty)
+        pane.layout()
+        install(updated, id: replacementID)
+        pane.layout()
+        pane.isHidden = false
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        XCTAssertEqual(pane.firstVisibleRowIndex, before,
+                       "The hidden old projection must restore its logical line, not its old pixel offset")
+        XCTAssertGreaterThan(pane.scrollOffset.y, previousY + 15)
+        XCTAssertEqual(pane.textView.string, updated.text)
     }
 
     func testNativeDiffSplitLayoutPreservesPaneIdentity() async throws {

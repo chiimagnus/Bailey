@@ -125,11 +125,11 @@ enum DiffCollapsedRunLabel {
 /// edit-mode line lists while the buffer is live. The line diff runs off-main;
 /// native colors, attributed ghost rows and decorations are built on MainActor.
 struct DiffDecorations {
-    struct Row {
+    nonisolated struct Row {
         var kind: DiffRowKind
         let oldLine: Int?
         let newLine: Int?
-        /// Review spans use document UTF-16; edit spans use source-line-relative UTF-16.
+        /// Word spans use line-relative UTF-16 in both Review and Edit.
         let emphasis: [NSRange]
         let missingNewline: Bool
         /// Present on `.collapsed` separator rows.
@@ -186,7 +186,26 @@ struct DiffDecorations {
         }
     }
 
-    private(set) var rows: [Row]
+    /// Review borrows the existing rows; only the live editor owns mutable rows.
+    nonisolated struct Rows: RandomAccessCollection {
+        fileprivate var editable: [Row] = []
+        fileprivate var review: [DiffRow]?
+        var startIndex: Int { 0 }
+        var endIndex: Int { review?.count ?? editable.count }
+
+        subscript(index: Int) -> Row {
+            guard let review else { return editable[index] }
+            let row = review[index]
+            return Row(kind: row.kind, oldLine: row.oldLine, newLine: row.newLine,
+                       emphasis: row.emphasis, missingNewline: row.missingNewline, collapsed: row.collapsed)
+        }
+
+        fileprivate func kind(at index: Int) -> DiffRowKind {
+            review?[index].kind ?? editable[index].kind
+        }
+    }
+
+    private(set) var rows: Rows
     // Sparse row-kind indexes belong to the same projection as the rows.
     // A local edit shifts their ranges without walking every unchanged row.
     private(set) var addedRows = IndexSet()
@@ -209,16 +228,21 @@ struct DiffDecorations {
     private(set) var maxNewLine: Int
 
     init(rows: [Row], lineStartOffsets: [Int], maxOldLine: Int, maxNewLine: Int) {
-        self.rows = rows
+        self.init(storage: Rows(editable: rows), lineStartOffsets: lineStartOffsets,
+                  maxOldLine: maxOldLine, maxNewLine: maxNewLine)
+    }
+
+    private init(storage: Rows, lineStartOffsets: [Int], maxOldLine: Int, maxNewLine: Int) {
+        rows = storage
         self.lineStartOffsets = lineStartOffsets
         self.maxOldLine = maxOldLine
         self.maxNewLine = maxNewLine
         // Index contiguous runs once when accepting a new comparison.
         var start = 0
         while start < rows.count {
-            let kind = rows[start].kind
+            let kind = storage.kind(at: start)
             var end = start + 1
-            while end < rows.count && rows[end].kind == kind { end += 1 }
+            while end < rows.count && storage.kind(at: end) == kind { end += 1 }
             switch kind {
             case .added: addedRows.insert(integersIn: start..<end)
             case .removed: removedRows.insert(integersIn: start..<end)
@@ -240,7 +264,7 @@ struct DiffDecorations {
         shift(&addedRows)
         shift(&removedRows)
         shift(&collapsedRows)
-        rows.replaceSubrange(range, with: (range.lowerBound..<(range.lowerBound + count)).map {
+        rows.editable.replaceSubrange(range, with: (range.lowerBound..<(range.lowerBound + count)).map {
             Row(kind: .context, oldLine: nil, newLine: $0 + 1, emphasis: [], missingNewline: false)
         })
         maxNewLine = rows.count
@@ -251,8 +275,8 @@ struct DiffDecorations {
         removedRows.remove(row)
         if fold != nil { collapsedRows.insert(row) }
         else { collapsedRows.remove(row) }
-        rows[row].kind = fold == nil ? .context : .collapsed
-        rows[row].collapsed = fold
+        rows.editable[row].kind = fold == nil ? .context : .collapsed
+        rows.editable[row].collapsed = fold
     }
 
     static let empty = DiffDecorations(
@@ -260,31 +284,13 @@ struct DiffDecorations {
     )
 
     static func review(_ document: DiffSideDocument) -> DiffDecorations {
-        var rows: [Row] = []
-        rows.reserveCapacity(document.rows.count)
-        var maxOld = 0
-        var maxNew = 0
-        for (index, row) in document.rows.enumerated() {
-            let start = document.lineStartOffsets[index]
-            rows.append(Row(
-                kind: row.kind,
-                oldLine: row.oldLine,
-                newLine: row.newLine,
-                emphasis: row.emphasis.map {
-                    NSRange(location: start + $0.location, length: $0.length)
-                },
-                missingNewline: row.missingNewline,
-                collapsed: row.collapsed
-            ))
+        var maxOld = 0, maxNew = 0
+        for row in document.rows {
             maxOld = max(maxOld, row.oldLine ?? 0)
             maxNew = max(maxNew, row.newLine ?? 0)
         }
-        return DiffDecorations(
-            rows: rows,
-            lineStartOffsets: document.lineStartOffsets,
-            maxOldLine: maxOld,
-            maxNewLine: maxNew
-        )
+        return DiffDecorations(storage: Rows(review: document.rows), lineStartOffsets: document.lineStartOffsets,
+                               maxOldLine: maxOld, maxNewLine: maxNew)
     }
 
     static func edit(
@@ -1295,7 +1301,8 @@ final class DiffDecorationUnderlayView: NSView {
                     ? scheme.addedEmphasis : scheme.removedEmphasis
                 emphasisColor.setFill()
                 let sourceStart = decorations.lineStartOffsets.isEmpty
-                    ? (textView.liveGitOffset(forLine: row.index) ?? 0) : 0
+                    ? (textView.liveGitOffset(forLine: row.index) ?? 0)
+                    : decorations.lineStartOffsets[row.index]
                 for range in metadata.emphasis {
                     let absolute = NSRange(location: sourceStart + range.location,
                                            length: range.length)
@@ -1928,6 +1935,16 @@ final class DiffCodePaneView: NSView {
         ]
         setReviewDocument(NSAttributedString(string: document.text, attributes: base),
                           decorations: .review(document))
+    }
+
+    /// Keep warm views for current-layout switching, but do not let a hidden
+    /// pane retain the previous accepted projection's borrowed rows.
+    func discardStaleReviewRows(keeping id: UUID) {
+        guard mode == .review, isHidden, let renderedDisplayID, renderedDisplayID != id,
+              !decorations.rows.isEmpty else { return }
+        rememberReviewAnchor()
+        self.renderedDisplayID = nil
+        decorations = .empty
     }
 
     func setReviewSyntax(_ runs: [SyntaxForegroundRun]) {
@@ -2931,7 +2948,7 @@ final class DiffCodePaneView: NSView {
             rebuildNativeProjectedExpansion()
             applyContentHeightOverride()
         }
-        if let target = pendingReviewScroll, bounds.width > 0, bounds.height > 0 {
+        if let target = pendingReviewScroll, !isHidden, bounds.width > 0, bounds.height > 0 {
             pendingReviewScroll = nil
             switch target {
             case .offset(let y):
