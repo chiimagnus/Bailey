@@ -793,6 +793,8 @@ final class WorkspaceWindowModel {
         guard !didCloseWindow else { return }
         application.register(self)
         if self.window !== window {
+            // Keep native geometry and our workspace state, not a full-size window screenshot.
+            window.disableSnapshotRestoration()
             windowCloseObservation = NotificationCenter.default
                 .publisher(for: NSWindow.willCloseNotification, object: window)
                 .sink { [weak self] _ in self?.windowClosed() }
