@@ -140,7 +140,7 @@ final class DiffTab: nonisolated Identifiable {
 
     private(set) var error: String?
     private(set) var hasLoadedContent = false
-    private(set) var isLoading = true
+    private(set) var isLoading = false
     private(set) var isUnmerged = false
     private(set) var isEditable = false
     private(set) var isDirty = false
@@ -313,6 +313,7 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var displayTask: Task<Void, Never>?
     @ObservationIgnored private var displayCoreTask: Task<DiffCore?, Never>?
     @ObservationIgnored private var hasAppeared = false
+    @ObservationIgnored private var defersInitialRead: Bool
     @ObservationIgnored private var revealedOldLines: [Range<Int>] = []
     @ObservationIgnored private var editGeneration: UInt = 0
     @ObservationIgnored private var editTask: Task<Void, Never>?
@@ -346,7 +347,8 @@ final class DiffTab: nonisolated Identifiable {
         backend: WorkspaceBackend,
         workspaceIdentity: String?,
         preferences: DiffViewPreferences = .shared,
-        linkedVersion: FileTab? = nil
+        linkedVersion: FileTab? = nil,
+        deferInitialRead: Bool = false
     ) {
         self.backend = backend
         self.workspaceIdentity = workspaceIdentity
@@ -356,6 +358,7 @@ final class DiffTab: nonisolated Identifiable {
         self.source = source
         self.untracked = untracked
         self.origPath = origPath
+        defersInitialRead = deferInitialRead && linkedVersion == nil
         if FileTab.supportsVersionPreview(path), FilePreviewKind(path: path) == nil {
             showsVersionPreview = true
         }
@@ -371,7 +374,7 @@ final class DiffTab: nonisolated Identifiable {
             } else {
                 showsVersionPreview = true
             }
-        } else {
+        } else if !defersInitialRead {
             reload()
         }
     }
@@ -450,7 +453,7 @@ final class DiffTab: nonisolated Identifiable {
         setReadOnly(false, destination: workspaceIdentity)
         // No-op while the buffer is dirty, so edits made during the outage
         // survive and can now be saved.
-        reload()
+        reloadAfterWorkspaceChange()
     }
 
     private func setReadOnly(_ isReadOnly: Bool, destination: String) {
@@ -559,6 +562,11 @@ final class DiffTab: nonisolated Identifiable {
         isLoading = false
     }
 
+    func reloadAfterWorkspaceChange() {
+        guard !defersInitialRead || hasAppeared else { return }
+        reload()
+    }
+
     func reload(snapshotAttempt: Int = 0) {
         // While the machine is unreachable both sides can only fail to load,
         // and an error would replace the diff the user was reading.
@@ -566,6 +574,7 @@ final class DiffTab: nonisolated Identifiable {
         guard !isRetired, readOnlyReason == nil, !isDirty, !hasQueuedNativeEdit,
               pendingTextPublication == nil, saveFailure.conflict == nil,
               nativeSurface?.hasMarkedText != true else { return }
+        defersInitialRead = false
         // The last accepted snapshot can finish rendering while Git rereads.
         // Only a different accepted snapshot supersedes its projection.
         invalidateReload()
@@ -932,10 +941,10 @@ final class DiffTab: nonisolated Identifiable {
         }
     }
 
-    /// The initial read starts in init; a first view mount must not launch another read.
     func refreshOnAppear() {
-        guard hasAppeared else { hasAppeared = true; return }
-        refreshWhenSelected(preservePendingDisplay: true)
+        let shouldRefresh = hasAppeared || defersInitialRead
+        hasAppeared = true
+        if shouldRefresh { refreshWhenSelected(preservePendingDisplay: true) }
     }
 
     var watchedWorktreePaths: [String] {
@@ -981,7 +990,8 @@ final class DiffTab: nonisolated Identifiable {
             SSHHostWorkspaces.retryConnection(for: workspaceIdentity, path: repoRoot + "/" + path)
             return
         }
-        guard source.isLive, !isLoading, !preservePendingDisplay || displayTask == nil else { return }
+        guard defersInitialRead || source.isLive, !isLoading,
+              !preservePendingDisplay || displayTask == nil else { return }
         reload()
     }
 
@@ -2537,7 +2547,7 @@ struct DiffViewerView: View {
                 } else if let error = diff.error, !diff.hasLoadedContent {
                     placeholder(icon: "exclamationmark.triangle", text: error)
                 } else if !diff.hasChanges && !diff.source.isPlainRevision && !diff.isEditing {
-                    if diff.isLoading {
+                    if diff.isLoading || (!diff.hasLoadedContent && diff.readOnlyReason == nil) {
                         DiffSkeletonView()
                     } else if diff.isUnmerged {
                         placeholder(
