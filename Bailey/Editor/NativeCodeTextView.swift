@@ -1722,22 +1722,46 @@ final class NativeMeasuredLineWidths {
     nonisolated struct Prepared: Sendable {
         let length: Int
         let widths: [CGFloat]
-        let maximum: CGFloat
+        fileprivate let widest: WidestRows
         let widePrefixRows: Set<Int>
         /// Values above this bound mean overflow, never a claimed exact width.
         let measurementLimit: CGFloat
     }
 
+    /// Count equal maxima so editing one widest row need not scan every other row.
+    fileprivate nonisolated struct WidestRows: Sendable {
+        var width: CGFloat = 0
+        var count = 0
+
+        mutating func include(_ candidate: CGFloat, count matching: Int = 1) {
+            guard matching > 0 else { return }
+            if candidate > width { self = Self(width: candidate, count: matching) }
+            else if candidate == width { count += matching }
+        }
+
+        func replacing(_ removed: Int, with inserted: Self) -> Self? {
+            guard count > removed || inserted.width >= width else { return nil }
+            var retained = self
+            retained.count -= removed
+            retained.include(inserted.width, count: inserted.count)
+            return retained
+        }
+
+        mutating func include(_ candidates: some Sequence<CGFloat>) {
+            for candidate in candidates { include(candidate) }
+        }
+    }
+
     private nonisolated struct RowScan: Sendable {
         var widths: [CGFloat] = []
-        var maximum: CGFloat = 0
+        var widest = WidestRows()
         var widePrefixRows: Set<Int> = []
     }
 
     init(font: NSFont, prepared: Prepared) {
         self.font = font
         widths = prepared.widths
-        maximum = prepared.maximum
+        widest = prepared.widest
         widePrefixRows = prepared.widePrefixRows
         self.measurementLimit = prepared.measurementLimit
     }
@@ -1762,7 +1786,7 @@ final class NativeMeasuredLineWidths {
         }
         if workers == 1 {
             guard let result = measureRows(0..<count) else { return nil }
-            return Prepared(length: index.length, widths: result.widths, maximum: result.maximum,
+            return Prepared(length: index.length, widths: result.widths, widest: result.widest,
                             widePrefixRows: result.widePrefixRows, measurementLimit: measurementLimit)
         }
 
@@ -1780,13 +1804,15 @@ final class NativeMeasuredLineWidths {
             }
             guard !Task.isCancelled else { return nil }
             var widths: [CGFloat] = []
+            var widest = WidestRows()
             var widePrefixRows = Set<Int>()
             widths.reserveCapacity(count)
             for part in parts {
                 widths.append(contentsOf: part.widths)
+                widest.include(part.widest.width, count: part.widest.count)
                 widePrefixRows.formUnion(part.widePrefixRows)
             }
-            return Prepared(length: index.length, widths: widths, maximum: parts.map(\.maximum).max() ?? 0,
+            return Prepared(length: index.length, widths: widths, widest: widest,
                             widePrefixRows: widePrefixRows, measurementLimit: measurementLimit)
         }
     }
@@ -1813,7 +1839,7 @@ final class NativeMeasuredLineWidths {
                                 measurementLimit: measurementLimit, provedPrefix: &provedPrefix)
             if provedPrefix { result.widePrefixRows.insert(rows.lowerBound + result.widths.count) }
             result.widths.append(width)
-            result.maximum = max(result.maximum, width)
+            result.widest.include(width)
             return true
         }
         return result
@@ -1821,23 +1847,24 @@ final class NativeMeasuredLineWidths {
     let font: NSFont
     let measurementLimit: CGFloat
     private var widths: [CGFloat]
-    private var excludedMaximum: (ranges: [Range<Int>], width: CGFloat)?
+    private var widest: WidestRows
+    private var excludedMaximum: (ranges: [Range<Int>], widest: WidestRows)?
     private(set) var widePrefixRows: Set<Int>
-    private(set) var maximum: CGFloat = 0
+    var maximum: CGFloat { widest.width }
     var count: Int { widths.count }
 
     func maximum(excluding hidden: [Range<Int>]) -> CGFloat {
         guard !hidden.isEmpty else { return maximum }
-        if let cached = excludedMaximum, cached.ranges == hidden { return cached.width }
+        if let cached = excludedMaximum, cached.ranges == hidden { return cached.widest.width }
         var end = 0
-        var widest: CGFloat = 0
+        var widest = WidestRows()
         for range in hidden {
-            if end < range.lowerBound { widest = max(widest, widths[end..<range.lowerBound].max() ?? 0) }
+            if end < range.lowerBound { widest.include(widths[end..<range.lowerBound]) }
             end = range.upperBound
         }
-        if end < widths.count { widest = max(widest, widths[end...].max() ?? 0) }
+        if end < widths.count { widest.include(widths[end...]) }
         excludedMaximum = (hidden, widest)
-        return widest
+        return widest.width
     }
 
     func rowsExceeding(_ width: CGFloat) -> [Int] {
@@ -1850,7 +1877,7 @@ final class NativeMeasuredLineWidths {
         let prepared = Self.scan(index: index, rows: 0..<index.lineCount, text: text, font: font,
                                  tabInterval: NativeCodeTextView.tabInterval, measurementLimit: measurementLimit)
         widths = prepared.widths
-        maximum = prepared.maximum
+        widest = prepared.widest
         widePrefixRows = prepared.widePrefixRows
         self.measurementLimit = measurementLimit
     }
@@ -1862,8 +1889,8 @@ final class NativeMeasuredLineWidths {
         let updated = Self.scan(index: index, rows: changed.inserted, text: text, font: font,
                                 tabInterval: NativeCodeTextView.tabInterval, measurementLimit: measurementLimit)
         if let cached = excludedMaximum, changed.replaced.count == changed.inserted.count {
-            // Same-row typing can carry the previous visible maximum forward.
-            // Only the actual widest visible line becoming narrower needs a rescan.
+            // The same rows remain visible. Invalidate only if the last
+            // visible row at the previous maximum disappeared.
             func isVisible(_ row: Int) -> Bool {
                 var low = 0, high = cached.ranges.count
                 while low < high {
@@ -1872,18 +1899,27 @@ final class NativeMeasuredLineWidths {
                 }
                 return low == cached.ranges.count || !cached.ranges[low].contains(row)
             }
-            var replacedVisibleMaximum = false
-            var nextVisibleMaximum: CGFloat = 0
+            var removed = 0
+            var inserted = WidestRows()
             for (offset, row) in changed.replaced.enumerated() where isVisible(row) {
-                replacedVisibleMaximum = replacedVisibleMaximum || widths[row] >= cached.width
-                nextVisibleMaximum = max(nextVisibleMaximum, updated.widths[offset])
+                if widths[row] == cached.widest.width { removed += 1 }
+                inserted.include(updated.widths[offset])
             }
-            excludedMaximum = replacedVisibleMaximum && nextVisibleMaximum < cached.width
-                ? nil : (cached.ranges, max(cached.width, nextVisibleMaximum))
+            excludedMaximum = cached.widest.replacing(removed, with: inserted).map { (cached.ranges, $0) }
         } else {
             excludedMaximum = nil
         }
-        let replacedMaximum = widths[changed.replaced].contains(maximum)
+        let next: WidestRows?
+        if changed.replaced.count == widths.count || updated.widest.width > widest.width {
+            next = updated.widest
+        } else {
+            var removed = 0
+            for width in widths[changed.replaced] where width == widest.width {
+                removed += 1
+                if removed == widest.count { break }
+            }
+            next = widest.replacing(removed, with: updated.widest)
+        }
         widths.replaceSubrange(changed.replaced, with: updated.widths)
         if !widePrefixRows.isEmpty {
             let shift = changed.inserted.count - changed.replaced.count
@@ -1893,10 +1929,11 @@ final class NativeMeasuredLineWidths {
             })
         }
         widePrefixRows.formUnion(updated.widePrefixRows)
-        if updated.maximum >= maximum {
-            maximum = updated.maximum
-        } else if replacedMaximum {
-            maximum = widths.max() ?? 0
+        if let next {
+            widest = next
+        } else {
+            widest = WidestRows()
+            widest.include(widths)
         }
     }
 

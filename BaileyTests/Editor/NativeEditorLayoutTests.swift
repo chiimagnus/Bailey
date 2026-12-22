@@ -489,7 +489,8 @@ final class NativeEditorLayoutTests: XCTestCase {
         defer { file.retireContent() }
         let opened = ContinuousClock.now
         try await file.waitForText()
-        let width = try XCTUnwrap(file.preparedLineWidths?.widths.maximum)
+        let prepared = try XCTUnwrap(file.preparedLineWidths)
+        let width = NativeMeasuredLineWidths(font: prepared.font, prepared: prepared.widths).maximum
         let limit = CGFloat(LongLineDisplayWidth.expanded.rawValue)
         XCTAssertGreaterThan(width, limit)
         XCTAssertLessThanOrEqual(width, limit + 1, "Cache an overflow witness, not the exact invisible natural width")
@@ -564,6 +565,100 @@ final class NativeEditorLayoutTests: XCTestCase {
             XCTAssertEqual(widths.maximum, fresh.maximum, accuracy: 0.001)
             XCTAssertEqual(widths.count, fresh.count)
         }
+    }
+
+    func testLineWidthMaximumSurvivesTiesRemovalAndFoldChanges() async throws {
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let source = "longer\r\nlonger\u{2028}medium\nlonger\n"
+        let storage = NSTextStorage(string: source)
+        let buffer = storage.mutableString
+        var index = NativeTextLineIndex(buffer)
+        let descriptor = try NSKeyedArchiver.archivedData(withRootObject: font.fontDescriptor,
+                                                          requiringSecureCoding: true)
+        let measured = await NativeMeasuredLineWidths.prepareAsync(
+            source, index: index, descriptorData: descriptor, fontSize: font.pointSize,
+            tabInterval: NativeCodeTextView.tabInterval, measurementLimit: .greatestFiniteMagnitude
+        )
+        let prepared = try XCTUnwrap(measured)
+        let cached = NativeMeasuredLineWidths(font: font, prepared: prepared)
+        let synchronous = NativeMeasuredLineWidths(index: index, text: buffer, font: font)
+        let currentWidths = [cached, synchronous]
+
+        func compare() {
+            let full = NativeMeasuredLineWidths(index: NativeTextLineIndex(buffer), text: buffer, font: font)
+            for widths in currentWidths {
+                XCTAssertEqual(widths.count, full.count)
+                XCTAssertEqual(widths.maximum, full.maximum)
+                for candidate in [[1..<2], [0..<1, 2..<3], [0..<index.lineCount], [1..<2]] {
+                    let folds = candidate.filter { $0.upperBound <= index.lineCount }
+                    XCTAssertEqual(widths.maximum(excluding: folds), full.maximum(excluding: folds))
+                }
+            }
+        }
+        compare()
+        // Leave a tie, remove the last visible widest row, then remove the hidden one.
+        for (row, contentLength, inserted) in [(0, 6, "a"), (3, 6, "b"), (1, 6, "👋🏽"), (2, 6, "c\r\nwide"), (0, 1, "         ")] {
+            let start = index.offset(atLine: row)
+            let change = NSRange(location: start, length: contentLength)
+            buffer.replaceCharacters(in: change, with: inserted)
+            let changed = index.replace(in: change, replacementLength: inserted.utf16.count, text: buffer)
+            for widths in currentWidths { widths.replace(changed, index: index, text: buffer) }
+            compare()
+        }
+        let whole = NSRange(location: 0, length: index.length)
+        buffer.setString("")
+        let deleted = index.replace(in: whole, replacementLength: 0, text: buffer)
+        for widths in currentWidths { widths.replace(deleted, index: index, text: buffer) }
+        compare()
+    }
+
+    func testReleaseTiedNativeLineWidthsAfterRepeatedTyping() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_LINE_WIDTH_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set BAILEY_LINE_WIDTH_BENCHMARK=1 for the 100,000-row native width probe.")
+        }
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let line = "        a repeated trajectory of identical width"
+        let source = String(repeating: line + "\n", count: 100_000)
+        let storage = NSTextStorage(string: source)
+        let buffer = storage.mutableString
+        var index = NativeTextLineIndex(buffer)
+        let descriptor = try NSKeyedArchiver.archivedData(withRootObject: font.fontDescriptor,
+                                                          requiringSecureCoding: true)
+        let measured = await NativeMeasuredLineWidths.prepareAsync(
+            source, index: index, descriptorData: descriptor, fontSize: font.pointSize,
+            tabInterval: NativeCodeTextView.tabInterval, measurementLimit: .greatestFiniteMagnitude
+        )
+        let widths = NativeMeasuredLineWidths(font: font, prepared: try XCTUnwrap(measured))
+        let folded = [20_000..<40_000, 70_000..<95_000]
+        let expected = CGFloat(line.utf16.count) * font.maximumAdvancement.width
+        XCTAssertEqual(widths.maximum(excluding: folded), expected)
+        var samples = [Double]()
+        func time() -> Double {
+            var stamp = timespec()
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp)
+            return Double(stamp.tv_sec) * 1_000 + Double(stamp.tv_nsec) / 1_000_000
+        }
+        for edit in 0..<33 {
+            let row = 700 + edit * 31
+            let position = index.offset(atLine: row) + 1
+            for (removed, inserted) in [(1, ""), (0, " ")] {
+                let change = NSRange(location: position, length: removed)
+                let clock = time()
+                buffer.replaceCharacters(in: change, with: inserted)
+                let changed = index.replace(in: change, replacementLength: inserted.utf16.count, text: buffer)
+                widths.replace(changed, index: index, text: buffer)
+                let visible = widths.maximum(excluding: folded)
+                if edit >= 3, removed == 1 { samples.append(time() - clock) }
+                XCTAssertEqual(changed.replaced, row..<(row + 1))
+                XCTAssertEqual(changed.inserted, row..<(row + 1))
+                XCTAssertEqual(visible, expected)
+                XCTAssertEqual(widths.maximum, expected)
+            }
+        }
+        XCTAssertEqual(samples.count, 30)
+        XCTAssertEqual(storage.string, source)
+        samples.sort()
+        print("LINE_WIDTH_TIES rows=100000 cpu_p50_ms=\(samples[15]) cpu_p95_ms=\(samples[28]) cpu_max_ms=\(samples[29])")
     }
 
     func testDistantWrappedTargetIsInItsRealSourceSliceAfterRepeatedModeChanges() async throws {
