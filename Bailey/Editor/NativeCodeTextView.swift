@@ -1224,7 +1224,7 @@ class NativeCodeTextView: NSTextView {
         if showsLineNumbers {
             let gutter = gutterView ?? NativeLineNumberGutter(frame: .zero)
             gutter.editor = self
-            gutter.preferredWidth = gutterWidth
+            gutter.preferredWidth = gutterWidth(gutter)
             gutter.backgroundColor = backgroundColor
             gutter.selectedLineHighlightColor = selectedLineHighlightColor
             gutterView = gutter
@@ -1240,12 +1240,9 @@ class NativeCodeTextView: NSTextView {
         font ?? TerminalFont.editor()
     }
 
-    private var gutterWidth: CGFloat {
-        let attributes: [NSAttributedString.Key: Any] = [.font: gutterNumberFont]
-        let digitWidth = (0...9).map { (String($0) as NSString).size(withAttributes: attributes).width }.max() ?? 0
-        let digits = String(lineIndex?.lineCount ?? 1).count
-        return ceil(CGFloat(digits) * digitWidth + 2 * NativeLineNumberGutter.horizontalPadding
-                    + (sourceFolding == nil ? 0 : NativeLineNumberGutter.foldWidth))
+    private func gutterWidth(_ gutter: NativeLineNumberGutter) -> CGFloat {
+        gutter.width(for: gutterNumberFont, digits: String(lineIndex?.lineCount ?? 1).count,
+                     includesFolding: sourceFolding != nil)
     }
 
     private func resetDocumentIndex(_ document: String) {
@@ -1285,7 +1282,7 @@ class NativeCodeTextView: NSTextView {
 
     func updateGutter() {
         guard let gutterView else { return }
-        let width = gutterWidth
+        let width = gutterWidth(gutterView)
         if abs(gutterView.preferredWidth - width) > 0.5 {
             gutterView.preferredWidth = width
             enclosingScrollView?.superview?.needsLayout = true
@@ -2047,7 +2044,22 @@ final class NativeLineNumberGutter: NSView {
     }
 
     private var foldButtons: [Int: FoldButton] = [:]
+    private var digitMetric: (font: NSFont, width: CGFloat)?
     var preferredWidth: CGFloat = 0
+
+    fileprivate func width(for font: NSFont, digits: Int, includesFolding: Bool) -> CGFloat {
+        // The document and viewport can change without changing digit metrics.
+        let digitWidth: CGFloat
+        if let digitMetric, digitMetric.font == font {
+            digitWidth = digitMetric.width
+        } else {
+            let attributes: [NSAttributedString.Key: Any] = [.font: font]
+            digitWidth = (0...9).map { (String($0) as NSString).size(withAttributes: attributes).width }.max() ?? 0
+            digitMetric = (font, digitWidth)
+        }
+        return ceil(CGFloat(digits) * digitWidth + 2 * Self.horizontalPadding
+                    + (includesFolding ? Self.foldWidth : 0))
+    }
     var backgroundColor: NSColor = .textBackgroundColor {
         didSet { if backgroundColor != oldValue { needsDisplay = true } }
     }

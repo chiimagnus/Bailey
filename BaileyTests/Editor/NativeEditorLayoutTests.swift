@@ -1082,6 +1082,31 @@ final class NativeEditorLayoutTests: XCTestCase {
                        "Line numbers must use the editor font, not smaller system mono")
     }
 
+    func testRepeatedNativeGutterGeometryPreservesExactWidthsWhenFontChanges() throws {
+        let (window, _, editor) = mount(String(repeating: "line\n", count: 1_023), width: 520)
+        defer { window.close() }
+        editor.showsLineNumbers = true
+        let gutter = try XCTUnwrap(editor.gutterView)
+        let fonts: [NSFont] = [
+            .monospacedSystemFont(ofSize: 17, weight: .regular),
+            .systemFont(ofSize: 17, weight: .medium),
+            .systemFont(ofSize: 25),
+        ]
+        for font in fonts {
+            editor.font = font
+            editor.updateGutter()
+            let digit = (0...9).map {
+                (String($0) as NSString).size(withAttributes: [.font: font]).width
+            }.max() ?? 0
+            let expected = ceil(digit * 4 + 2 * NativeLineNumberGutter.horizontalPadding)
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            for _ in 0..<2_000 { editor.updateGutter() }
+            let ms = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6
+            print("EDITOR_GUTTER_WIDTH callbacks=2000 cpu_ms=\(ms)")
+            XCTAssertEqual(gutter.preferredWidth, expected)
+        }
+    }
+
     func testGutterTransitionsAcrossDigitBoundariesWithoutShiftingTextUnderIt() throws {
         for wraps in [false, true] {
             let (window, scroll, editor) = mount("initial", width: 340, wraps: wraps)
