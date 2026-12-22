@@ -75,31 +75,9 @@ nonisolated enum DiffLineSplitter {
     /// normalization only drops it from the text of an LF-terminated line.
     static func lines(of text: String, normalizingCRLF: Bool = false) -> Result {
         var ends: [DiffSourceLines.End] = []
-        var offset = 0
-        if text.isContiguousUTF8 {
-            let bytes = text.utf8
-            let end = bytes.endIndex
-            var index = bytes.startIndex
-            while index < end {
-                let byte = bytes[index]
-                if byte == 10 { ends.append(.init(index: index, utf16Offset: offset)) }
-                // Count only each scalar's leading byte; a four-byte scalar
-                // occupies two UTF-16 units, all other scalars occupy one.
-                if byte < 128 || byte >= 192 { offset += byte < 240 ? 1 : 2 }
-                bytes.formIndex(after: &index)
-            }
-        } else {
-            // Live NSTextStorage can provide foreign UTF-16 storage. Do not
-            // transcode it into an owned UTF-8 copy just to find LF.
-            let units = text.utf16
-            let end = units.endIndex
-            var index = units.startIndex
-            while index < end {
-                if units[index] == 10 { ends.append(.init(index: index, utf16Offset: offset)) }
-                offset += 1
-                units.formIndex(after: &index)
-            }
-        }
+        let offset = GitLFScan.scan(text) { index, offset in
+            ends.append(.init(index: index, utf16Offset: offset))
+        }! // A scan without cancellation always finishes.
         let hasTrailingNewline = ends.last?.utf16Offset == offset - 1
         if offset > 0 && !hasTrailingNewline {
             ends.append(.init(index: text.endIndex, utf16Offset: offset))

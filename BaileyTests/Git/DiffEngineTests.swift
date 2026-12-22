@@ -311,7 +311,10 @@ final class DiffEngineTests: DiffEngineFixture {
     func testIndexedGitLinesMatchRawUTF16BoundariesInBothStorageKinds() {
         let pieces = ["\n", "\r", "\r\n", "a", "é", "e\u{301}", "甲", "𝄞", "\u{2028}", "\u{85}", "🧑‍💻", "\0"]
         var state: UInt64 = 374
-        let fixtures = ["", "\n\n", "\r", "\r\n\r", "a\r\nb🚀\u{2028}\r"] + (0..<240).map { count in
+        let chunkBoundaries = [4_094, 4_095, 4_096, 8_191].map {
+            String(repeating: "a", count: $0) + "👩\r\n\u{2028}尾\0\n末\r"
+        }
+        let fixtures = ["", "\n\n", "\r", "\r\n\r", "a\r\nb🚀\u{2028}\r"] + chunkBoundaries + (0..<240).map { count in
             (0..<(count % 47)).map { _ in
                 state = state &* 2_862_933_555_777_941_757 &+ 3_037_000_493
                 return pieces[Int((state >> 32) % UInt64(pieces.count))]

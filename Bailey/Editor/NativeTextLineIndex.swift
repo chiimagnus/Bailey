@@ -2,6 +2,61 @@
 // Source license and author attribution: Bailey/Resources/Licenses/LICENSE-sttextview-source.txt
 import Foundation
 
+/// LF coordinates are shared by Git and Tree-sitter, not TextKit paragraphs.
+nonisolated enum GitLFScan {
+    private static let blockSize = 4_096
+
+    static func scan(_ text: String, isCancelled: (() -> Bool)? = nil,
+                     _ visit: (String.Index, Int) -> Void) -> Int? {
+        if text.isContiguousUTF8 {
+            guard isCancelled?() != true else { return nil }
+            let bytes = text.utf8
+            let end = bytes.endIndex
+            var index = bytes.startIndex
+            var offset = 0
+            while index < end {
+                let stop = bytes.index(index, offsetBy: blockSize, limitedBy: end) ?? end
+                while index < stop {
+                    let byte = bytes[index]
+                    if byte == 10 { visit(index, offset) }
+                    // Count only scalar leaders; a non-BMP scalar is two UTF-16 units.
+                    if byte < 128 || byte >= 192 { offset += byte < 240 ? 1 : 2 }
+                    bytes.formIndex(after: &index)
+                }
+                if isCancelled?() == true { return nil }
+            }
+            return offset
+        }
+
+        // Foreign Swift strings use UTF-16 indices. Read contiguous blocks of
+        // the existing Cocoa backing, resolving a Swift index only at each LF.
+        let source = text as NSString
+        let units = text.utf16
+        let start = units.startIndex
+        let complete = scanUTF16(source, in: 0..<source.length, isCancelled: isCancelled) { offset in
+            visit(units.index(start, offsetBy: offset), offset)
+        }
+        return complete ? source.length : nil
+    }
+
+    @discardableResult
+    static func scanUTF16(_ text: NSString, in range: Range<Int>, isCancelled: (() -> Bool)? = nil,
+                          _ visit: (Int) -> Void) -> Bool {
+        guard isCancelled?() != true else { return false }
+        guard !range.isEmpty else { return true }
+        let capacity = min(blockSize, range.count)
+        return withUnsafeTemporaryAllocation(of: unichar.self, capacity: capacity) { buffer in
+            for start in stride(from: range.lowerBound, to: range.upperBound, by: capacity) {
+                let count = min(capacity, range.upperBound - start)
+                text.getCharacters(buffer.baseAddress!, range: NSRange(location: start, length: count))
+                for index in 0..<count where buffer[index] == 10 { visit(start + index) }
+                if isCancelled?() == true { return false }
+            }
+            return true
+        }
+    }
+}
+
 /// Physical UTF-16 rows in bounded blocks; individual edits do not rebuild the document index.
 nonisolated struct NativeTextLineIndex {
     enum BreakMode { case native, gitLF }
@@ -34,20 +89,14 @@ nonisolated struct NativeTextLineIndex {
     }
 
     static func prepareGitLF(_ text: String, isCancelled: (() -> Bool)? = nil) -> Self? {
-        guard isCancelled?() != true else { return nil }
         var builder = RowBlocks.Builder()
-        var total = 0
         var start = 0
-        for unit in text.utf16 {
-            total += 1
-            if unit == 10 {
-                builder.append(total - start)
-                start = total
-            }
-            if total.isMultiple(of: 4_096), isCancelled?() == true { return nil }
-        }
+        guard let total = GitLFScan.scan(text, isCancelled: isCancelled, { _, offset in
+            let following = offset + 1
+            builder.append(following - start)
+            start = following
+        }) else { return nil }
         builder.append(total - start)
-        guard isCancelled?() != true else { return nil }
         let rows = builder.finish()
         guard isCancelled?() != true else { return nil }
         return Self(gitRows: rows, length: total)
@@ -426,7 +475,7 @@ nonisolated struct NativeTextLineIndex {
         }
         switch breakMode {
         case .gitLF:
-            for offset in start..<end where text.character(at: offset) == 10 {
+            GitLFScan.scanUTF16(text, in: start..<end) { offset in
                 let following = offset + 1
                 if following < end || (includesEnd && following == length) { emit(following) }
             }

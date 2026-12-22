@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SwiftTreeSitter
 import XCTest
 @testable import Bailey
@@ -197,12 +197,16 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
     func testPreparedParserCoordinatesAreExactAndCancellable() throws {
         let text = "中文👩🏽‍💻\r\na\rb\u{2028}e\u{301}\u{2029}\n"
             + String(repeating: "x\r\n", count: 10_000)
-        var checkpoints = 0
-        XCTAssertNil(NativeTextLineIndex.prepareGitLF(text, isCancelled: {
-            checkpoints += 1
-            return checkpoints == 3
-        }))
-        XCTAssertEqual(checkpoints, 3, "Cancellation after starting the scan must not publish a partial index")
+        let longParagraph = NSTextStorage(string: String(repeating: "中文👩🏽‍💻", count: 5_000))
+        XCTAssertFalse(longParagraph.string.isContiguousUTF8)
+        for source in [text, longParagraph.string] {
+            var checkpoints = 0
+            XCTAssertNil(NativeTextLineIndex.prepareGitLF(source, isCancelled: {
+                checkpoints += 1
+                return checkpoints == 3
+            }))
+            XCTAssertEqual(checkpoints, 3, "Cancellation must not publish a partial index, even without LF")
+        }
         let prepared = try XCTUnwrap(NativeTextLineIndex.prepareGitLF(text))
         var index = prepared
         var row = 0, column = 0
