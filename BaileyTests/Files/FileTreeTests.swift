@@ -1381,6 +1381,79 @@ final class FileTreeTests: FileTreeFixture {
         }
     }
 
+    func testNativeFilesSmallScrollsReuseMountedRowsWithoutGaps() async throws {
+        try createEmptyFiles(in: fixture, count: 600) { String(format: "row-%03d.swift", $0) }
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([fixture])
+        manager.showPanel(.files)
+        let project = try XCTUnwrap(manager.selectedProject)
+        let synced = await project.syncFiles(isCurrent: { true })
+        XCTAssertNotNil(synced)
+        project.filesRootExpanded = true
+        XCTAssertEqual(project.fileTree.items.count, 600)
+
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let height = TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: AppSettings.shared.panelFontSize)))
+        let host = NSHostingView(rootView: ProjectFilesPanel(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -1000, y: -1000, width: 380, height: height * 32),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        try await waitForCondition("The Files viewport must lay out its real scroll document") {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host).contains {
+                ($0 as? NSScrollView)?.documentView.map { $0.frame.height > height * 590 } ?? false
+            }
+        }
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }
+            .first { ($0.documentView?.frame.height ?? 0) > height * 590 })
+        let document = try XCTUnwrap(scroll.documentView)
+
+        func scrollAndReadRows(_ topRow: CGFloat) async throws -> Set<Int> {
+            let offset = 4 + topRow * height
+            let clip = scroll.contentView
+            clip.scroll(to: CGPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(clip)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+            host.layoutSubtreeIfNeeded()
+            let visible = scroll.documentVisibleRect
+            XCTAssertEqual(visible.minY, offset, accuracy: 1)
+            let mounted = Set(descendants(document).compactMap { descendant -> Int? in
+                guard let row = descendant as? FileTreeNativeDragView, row.beginDrag != nil,
+                      !row.isHiddenOrHasHiddenAncestor, row.bounds.height > 0 else { return nil }
+                return Int(floor((row.convert(row.bounds, to: document).midY - 4) / height))
+            })
+            let firstVisible = max(1, Int(ceil((visible.minY - 4) / height)))
+            let fullyVisible = firstVisible..<Int(floor((visible.maxY - 4) / height))
+            XCTAssertTrue(fullyVisible.allSatisfy(mounted.contains), "Missing visible row at scroll offset \(offset)")
+            return mounted
+        }
+
+        var previous = try await scrollAndReadRows(80.25)
+        var changes = 0
+        let positions = Array(81...110) + Array((80..<110).reversed())
+        for row in positions {
+            let mounted = try await scrollAndReadRows(CGFloat(row) + 0.25)
+            if mounted != previous { changes += 1 }
+            previous = mounted
+        }
+        print("FILES_NATIVE_SCROLL steps=\(positions.count) mount_range_changes=\(changes)")
+        XCTAssertLessThanOrEqual(changes, positions.count / 2,
+                                 "Native single-row scrolling must not update the mounted range on every step")
+        _ = try await scrollAndReadRows(480.25)
+        _ = try await scrollAndReadRows(25.25)
+        XCTAssertTrue(scroll.documentView === document)
+        XCTAssertTrue(project.fileTree.selectedPaths.isEmpty)
+        XCTAssertTrue(project.tabs.isEmpty)
+    }
+
     func testNativeExplorerViewportPagingUsesRootAndFileRows() async throws {
         let root = fixture.appendingPathComponent("paging")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
