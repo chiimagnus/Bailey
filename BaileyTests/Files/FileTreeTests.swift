@@ -5578,6 +5578,35 @@ final class FileTreeCacheTests: FileTreeFixture {
         }
     }
 
+    func testTreeTraversalKeepsBatchOrderAndCompactReadBeforePendingSiblings() {
+        func directory(_ name: String, _ path: String, draft: Bool = false) -> TreeDisplayModel.Row {
+            .init(name: name, path: path, isDirectory: true, isDraft: draft)
+        }
+        let root = "/top"
+        var traversal = TreeDisplayModel.Traversal(root: root) { $0 == "/top/a/inner" }
+        XCTAssertEqual(traversal.nextDirectory(), root)
+        traversal.receive([
+            directory("", "/top/\u{1}draft", draft: true), directory("a", "/top/a"),
+            directory("b", "/top/b"), directory("c", "/top/c"),
+        ])
+        XCTAssertEqual(traversal.pendingDirectories, ["/top/c", "/top/b", "/top/a"])
+        XCTAssertEqual(traversal.nextDirectory(), "/top/a")
+        traversal.receive([directory("inner", "/top/a/inner")])
+        XCTAssertEqual(traversal.pendingDirectories, ["/top/c", "/top/b", "/top/a/inner"])
+        XCTAssertEqual(traversal.nextDirectory(), "/top/a/inner")
+        traversal.receive([.init(name: "note.txt", path: "/top/a/inner/note.txt", isDirectory: false)])
+        XCTAssertEqual(traversal.nextDirectory(), "/top/b")
+        traversal.receive(nil)
+        XCTAssertEqual(traversal.nextDirectory(), "/top/c")
+        traversal.receive([])
+        XCTAssertNil(traversal.nextDirectory())
+        XCTAssertEqual(traversal.rows.map(\.depth), [0, 0, 1, 0, 0])
+        XCTAssertEqual(traversal.rows.map(\.path), [
+            "/top/\u{1}draft", "/top/a/inner", "/top/a/inner/note.txt", "/top/b", "/top/c",
+        ])
+        XCTAssertEqual(traversal.rows[1].compactPrefix.map(\.path), ["/top/a"])
+    }
+
     func testSharedTreePreservesExistingFileRowIdentityAndCompaction() {
         let files = [
             TreeDisplayModel.Row(name: "one", path: "root/folder/one", isDirectory: false),

@@ -235,7 +235,8 @@ final class FileTreeModel {
                 children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,
                                      isSymlink: entry.isSymlink))
             }
-            self.children = TreeDisplayModel.sortedChildren(children)
+            TreeDisplayModel.sortChildren(&children)
+            self.children = children
         }
 
         var singleDirectoryChild: Item? {
