@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import Bailey
@@ -217,6 +218,46 @@ final class DiffEngineTests: DiffEngineFixture {
         }
         elapsed.sort()
         print("AUDIT_DIFF_INTRA_BLOCK pairs=180 medianMs=\(elapsed[3]) worstMs=\(elapsed[6])")
+    }
+
+
+    @MainActor
+    func testIndexedGitLinesMatchRawUTF16BoundariesInBothStorageKinds() {
+        let pieces = ["\n", "\r", "\r\n", "a", "é", "e\u{301}", "甲", "𝄞", "\u{2028}", "\u{85}", "🧑‍💻", "\0"]
+        var state: UInt64 = 374
+        let fixtures = ["", "\n\n", "\r", "\r\n\r", "a\r\nb🚀\u{2028}\r"] + (0..<240).map { count in
+            (0..<(count % 47)).map { _ in
+                state = state &* 2_862_933_555_777_941_757 &+ 3_037_000_493
+                return pieces[Int((state >> 32) % UInt64(pieces.count))]
+            }.joined()
+        }
+        for original in fixtures {
+            let storage = NSTextStorage(string: original)
+            for text in [original, storage.string] {
+                let units = Array(text.utf16)
+                var start = 0
+                var ranges: [Range<Int>] = []
+                for (end, unit) in units.enumerated() where unit == 10 {
+                    ranges.append(start..<end)
+                    start = end + 1
+                }
+                if start < units.count { ranges.append(start..<units.count) }
+                for normalize in [false, true] {
+                    let (rows, trailing) = DiffLineSplitter.lines(of: text, normalizingCRLF: normalize)
+                    XCTAssertEqual(trailing, units.last == 10)
+                    XCTAssertEqual(rows.count, ranges.count)
+                    for (index, range) in ranges.enumerated().reversed() {
+                        guard index < rows.count else { continue }
+                        var expected = units[range]
+                        if normalize, range.upperBound < units.count, expected.last == 13 {
+                            expected = expected.dropLast()
+                        }
+                        XCTAssertEqual(Array(rows[index].text.utf16), Array(expected))
+                        XCTAssertEqual(rows[index].utf16Range, NSRange(range))
+                    }
+                }
+            }
+        }
     }
 
     func testLargeUTF8GitLineSplitterRetainsScalarAndUTF16Ranges() {
@@ -930,7 +971,7 @@ final class DiffEngineCorrectnessTests: DiffEngineFixture {
                     newIndexes.append(contentsOf: start..<(start + count))
                 }
             }
-            func originalBytes(_ lines: [DiffSourceLine], _ indexes: [Int], _ trailing: Bool) -> Data {
+            func originalBytes(_ lines: DiffSourceLines, _ indexes: [Int], _ trailing: Bool) -> Data {
                 var result = Data()
                 for i in indexes {
                     result.append(contentsOf: lines[i].text.utf8)
