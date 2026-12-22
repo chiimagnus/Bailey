@@ -204,11 +204,22 @@ final class TerminalContainerView: NSView {
             name: NSWindow.didBecomeKeyNotification,
             object: nil
         )
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSWindow.didChangeOcclusionStateNotification,
+            object: nil
+        )
         if let window {
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(windowDidBecomeKey(_:)),
                 name: NSWindow.didBecomeKeyNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowOcclusionDidChange(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification,
                 object: window
             )
             if needsSurfaceActivation {
@@ -224,18 +235,29 @@ final class TerminalContainerView: NSView {
         needsLayout = true
     }
 
+    private var mountedSurface: (window: NSWindow, terminal: BaileyTerminalView)? {
+        guard let window, let terminal, terminal.superview === self, terminal.window === window else { return nil }
+        return (window, terminal)
+    }
+
     override func layout() {
         super.layout()
-        guard needsSurfaceActivation,
-              window != nil,
+        guard needsSurfaceActivation, let (window, terminal) = mountedSurface,
               bounds.width > 0, bounds.height > 0,
-              let terminal,
-              terminal.superview === self,
-              terminal.window != nil,
               terminal.bounds.width > 0, terminal.bounds.height > 0
         else { return }
         needsSurfaceActivation = false
-        terminal.setSurfaceVisible(true)
+        terminal.setSurfaceVisible(window.occlusionState.contains(.visible))
+    }
+
+    @objc private func windowOcclusionDidChange(_ notification: Notification) {
+        guard let (window, terminal) = mountedSurface, notification.object as? NSWindow === window else { return }
+        if window.occlusionState.contains(.visible) {
+            activateSurfaceAfterLayout()
+        } else {
+            // A hidden window may not lay out again until it returns.
+            terminal.setSurfaceVisible(false)
+        }
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
