@@ -814,7 +814,8 @@ final class DiffTab: nonisolated Identifiable {
                     root: root, oldOID: oldOID, oldIsLFS: git.oldIsLFS,
                     old: git.old, worktree: new,
                     oldEncoding: git.oldEncoding, newEncoding: newEncoding,
-                    worktreeBytes: worktreeBytes, override: chosenEncoding, backend: backend
+                    worktreeBytes: worktreeBytes, worktreeWasDecoded: sourceVersion != nil,
+                    override: chosenEncoding, backend: backend
                 )
                 if let content = projected.content {
                     baseline = content.old
@@ -2339,7 +2340,7 @@ final class DiffTab: nonisolated Identifiable {
         source: Source, oldPath: String, path: String, worktreePath: String,
         oldFromIndex: Bool, root: String, oldOID: String, oldIsLFS: Bool, old: String,
         worktree: String, oldEncoding: TextFileEncoding?, newEncoding: TextFileEncoding,
-        worktreeBytes: Data?, override: TextFileEncoding?, backend: WorkspaceBackend
+        worktreeBytes: Data?, worktreeWasDecoded: Bool, override: TextFileEncoding?, backend: WorkspaceBackend
     ) async -> (content: GitWorktreeComparison.Content?, core: DiffCore?,
                 error: String?, outdated: Bool) {
         let pointerOnly = worktreeBytes.flatMap { lfsPointer(in: $0) } != nil
@@ -2359,6 +2360,11 @@ final class DiffTab: nonisolated Identifiable {
         }
         guard let bytes = worktreeBytes else {
             return (.init(old: old, new: worktree, editBaseline: nil), nil, nil, false)
+        }
+        let filePath = (root as NSString).appendingPathComponent(worktreePath)
+        func confirmWorktreeBytes() async -> (error: String?, outdated: Bool) {
+            await revalidateWorktreeBytes(bytes, initialWasDecoded: worktreeWasDecoded, path: filePath,
+                                          backend: backend, override: override)
         }
         let currentUsesLFS: Bool
         if oldIsLFS {
@@ -2385,11 +2391,10 @@ final class DiffTab: nonisolated Identifiable {
             // Git's patch describes a pointer instead of the actual media.
             // Never run a clean filter on LFS worktree bytes just to render Diff.
             if pointerOnly { return (nil, nil, checkoutError, false) }
-            let current = await readWorktreeFile(
-                root: root, path: worktreePath, backend: backend, override: override
-            )
-            if let error = current.error { return (nil, nil, error, false) }
-            guard current.bytes == bytes else { return (nil, nil, nil, true) }
+            let current = await confirmWorktreeBytes()
+            if current.error != nil || current.outdated {
+                return (nil, nil, current.error, current.outdated)
+            }
             let location: GitLocation
             switch source {
             case .worktree:
@@ -2424,11 +2429,10 @@ final class DiffTab: nonisolated Identifiable {
             guard newOID == oldOID else {
                 return (.init(old: old, new: worktree, editBaseline: nil), nil, nil, false)
             }
-            let current = await readWorktreeFile(
-                root: root, path: worktreePath, backend: backend, override: override
-            )
-            if let error = current.error { return (nil, nil, error, false) }
-            guard current.bytes == bytes else { return (nil, nil, nil, true) }
+            let current = await confirmWorktreeBytes()
+            if current.error != nil || current.outdated {
+                return (nil, nil, current.error, current.outdated)
+            }
             return (.init(old: worktree, new: worktree, editBaseline: nil), nil, nil, false)
         }
         let patch = await GitCommandExecution.runData(
@@ -2451,22 +2455,16 @@ final class DiffTab: nonisolated Identifiable {
             // when a clean filter discards or rewrites their bytes. The filter
             // itself may have replaced the worktree during hash-object/diff.
             // Confirm the editable source, not just the canonical Git patch.
-            let current = await readWorktreeFile(
-                root: root, path: worktreePath, backend: backend, override: override
-            )
-            if let error = current.error { return (nil, nil, error, false) }
-            guard current.bytes == bytes else {
-                return (nil, nil, nil, true)
+            let current = await confirmWorktreeBytes()
+            if current.error != nil || current.outdated {
+                return (nil, nil, current.error, current.outdated)
             }
             guard !Task.isCancelled else { return (nil, nil, nil, false) }
             return (content, content.verifiedCore(), nil, false)
         }
         // Git diff reads a live file. A different index OID or file content
         // means the patch does not describe the snapshot we already loaded.
-        let refreshed = await readWorktreeFile(
-            root: root, path: worktreePath, backend: backend, override: override
-        )
-        let worktreeMoved = refreshed.error == nil && refreshed.bytes != bytes
+        let worktreeMoved = await confirmWorktreeBytes().outdated
         let indexLine = DiffLineSplitter.lines(of: text).lines
             .first(where: { $0.text.hasPrefix("index ") })?.text
         let patchIDs = indexLine?.dropFirst(6).split(separator: " ").first?
@@ -2483,36 +2481,75 @@ final class DiffTab: nonisolated Identifiable {
     ) async -> (text: String, error: String?, encoding: TextFileEncoding?,
                 bytes: Data?, version: WorkspaceFileVersion?) {
         let filePath = (root as NSString).appendingPathComponent(path)
-        let symlink = (try? await backend.readSymlinkDestination(path: filePath)) ?? nil
-        if let symlink {
-            guard symlink.utf8.count <= maxBytes else {
-                return ("", String(localized: "File is too large to diff", table: "Git"), nil, nil, nil)
-            }
-            return (symlink, nil, .utf8, Data(symlink.utf8), nil)
-        }
-        do {
-            let data = try await backend.read(path: filePath, maxBytes: maxBytes)
+        switch await rawWorktreeFile(path: filePath, backend: backend) {
+        case .file(let data):
             switch await TextFileEncoding.decode(data, path: filePath, backend: backend, override: override) {
             case .success(let document):
-                return (document.text, nil, document.encoding, data,
-                        WorkspaceFileVersion(data: data))
+                return (document.text, nil, document.encoding, data, WorkspaceFileVersion(data: data))
             case .failure(let failure):
                 return ("", failure.message, nil, nil, nil)
             }
-        } catch WorkspaceError.tooLarge {
-            return ("", String(localized: "File is too large to diff", table: "Git"), nil, nil, nil)
-        } catch WorkspaceError.notFound {
-            // Deleted from the worktree: an empty "after" side is the diff.
+        case .link(let destination):
+            return (destination, nil, .utf8, Data(destination.utf8), nil)
+        case .absent:
             return ("", nil, .utf8, Data(), nil)
+        case .failure(let message):
+            return ("", message, nil, nil, nil)
+        }
+    }
+
+    private nonisolated static func revalidateWorktreeBytes(
+        _ initial: Data, initialWasDecoded: Bool, path: String, backend: WorkspaceBackend, override: TextFileEncoding?
+    ) async -> (error: String?, outdated: Bool) {
+        switch await rawWorktreeFile(path: path, backend: backend) {
+        case .file(let current):
+            let changed = current != initial
+            // Link targets and missing sides never pass through the file decoder.
+            if !changed, initialWasDecoded { return (nil, false) }
+            if case .failure(let failure) = await TextFileEncoding.decode(
+                current, path: path, backend: backend, override: override
+            ) {
+                return (failure.message, false)
+            }
+            return (nil, changed)
+        case .link(let destination):
+            return (nil, Data(destination.utf8) != initial)
+        case .absent:
+            return (nil, !initial.isEmpty)
+        case .failure(let message):
+            return (message, false)
+        }
+    }
+
+    private enum RawWorktreeFile: Sendable {
+        case file(Data)
+        case link(String)
+        case absent
+        case failure(String)
+    }
+
+    private nonisolated static func rawWorktreeFile(
+        path: String, backend: WorkspaceBackend
+    ) async -> RawWorktreeFile {
+        lazy var tooLarge = String(localized: "File is too large to diff", table: "Git")
+        if let destination = try? await backend.readSymlinkDestination(path: path) {
+            return destination.utf8.count <= maxBytes ? .link(destination) : .failure(tooLarge)
+        }
+        do {
+            return .file(try await backend.read(path: path, maxBytes: maxBytes))
+        } catch WorkspaceError.tooLarge {
+            return .failure(tooLarge)
+        } catch WorkspaceError.notFound {
+            return .absent
         } catch {
             // Git can report deletion when a new directory occupies the old file path.
-            if let stat = try? await backend.stat(path: filePath), stat.isDirectory {
-                return ("", nil, .utf8, Data(), nil)
+            if let stat = try? await backend.stat(path: path), stat.isDirectory {
+                return .absent
             }
-            return ("", String(
+            return .failure(String(
                 localized: "Unable to read file: \(error.localizedDescription)", table: "Git",
                 comment: "Diff error followed by a system-provided error description."
-            ), nil, nil, nil)
+            ))
         }
     }
 }

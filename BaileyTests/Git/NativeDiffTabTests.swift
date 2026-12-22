@@ -226,6 +226,7 @@ private actor StagedTransitionBackend: WorkspaceBackend {
 /// Use real Git and files with the platform metadata a test needs to control.
 private struct LocalDiffGitBackend: WorkspaceBackend {
     var windowsCodePage = false
+    var codePageLookup: @Sendable () -> Void = {}
     var statAvailable: @Sendable (String) -> Bool = { _ in true }
 
     func list(directory: String) async throws -> [WorkspaceEntry] {
@@ -267,6 +268,7 @@ private struct LocalDiffGitBackend: WorkspaceBackend {
         stdin: Data?, timeout: TimeInterval?
     ) async throws -> WorkspaceRunResult {
         if windowsCodePage, argv.first == "powershell.exe" {
+            codePageLookup()
             return .init(status: 0, stdout: Data("936\n".utf8), stderr: Data())
         }
         let executable = argv.first == "git" ? ["/usr/bin/git"] + argv.dropFirst() : argv
@@ -7487,7 +7489,10 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(GitCommandExecution.run(["add", "abaqus.rpy"], in: directory.path).status, 0)
         try XCTUnwrap(TextFileEncoding.gbk.encoded(worktreeText)).write(to: path)
 
-        let backend = LocalDiffGitBackend(windowsCodePage: true)
+        let codePageLookups = OSAllocatedUnfairLock(initialState: 0)
+        let backend = LocalDiffGitBackend(windowsCodePage: true, codePageLookup: {
+            codePageLookups.withLock { $0 += 1 }
+        })
         let staged = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .staged,
             untracked: false, origPath: nil, backend: backend,
@@ -7501,6 +7506,8 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(staged.hasChanges)
         XCTAssertFalse(staged.isEditing)
         try await wait { staged.display != nil }
+        let afterStaged = codePageLookups.withLock { $0 }
+        XCTAssertEqual(afterStaged, 2)
 
         let worktree = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .worktree,
@@ -7514,6 +7521,8 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(worktree.fileEncoding, .gbk)
         XCTAssertTrue(worktree.hasChanges)
         try await wait { worktree.display != nil }
+        XCTAssertEqual(codePageLookups.withLock { $0 } - afterStaged, 2,
+                       "Only the two newly read text versions need an encoding lookup.")
         try replaceNativeDiffText(worktree, with: worktreeText + "# 新增一行\n")
         await worktree.save()
         XCTAssertNil(worktree.saveError)
@@ -10222,6 +10231,107 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(tab.newContent, "second raw\n",
                            "A matching canonical Git OID cannot validate older raw worktree bytes")
         }
+    }
+
+    func testInvalidWorktreeReplacementDuringGitCleanKeepsAcceptedEditor() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("filtered.txt")
+        let script = root.appendingPathComponent("clean-binary-once.sh")
+        let marker = root.appendingPathComponent(".git/clean-binary-ran")
+        try Data("original\n".utf8).write(to: file)
+        try Data("filtered.txt filter=rewrite diff\n".utf8)
+            .write(to: root.appendingPathComponent(".gitattributes"))
+        for args in [["add", "."], ["commit", "-qm", "baseline"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        try Data("accepted raw\n".utf8).write(to: file)
+        let tab = DiffTab(repoRoot: root.path, path: "filtered.txt", source: .worktree,
+                          untracked: false, origPath: nil,
+                          backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                          preferences: try isolatedPreferences())
+        defer { tab.retireContent() }
+        try await wait { !tab.isLoading && tab.display != nil }
+        XCTAssertNil(tab.error)
+        let surface = tab.mountNativeSurface()
+        surface.render()
+        let accepted = try XCTUnwrap(tab.display?.id)
+        let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+            $0.textView.accessibilityIdentifier() == "bailey.diff.worktree"
+        })
+        XCTAssertEqual(pane.textView.string, "accepted raw\n")
+
+        try Data("""
+        #!/bin/sh
+        if [ ! -e '\(marker.path)' ]; then
+            : > '\(marker.path)'
+            printf '\\000\\000\\001\\377\\376\\000\\000' > '\(file.path)'
+        fi
+        printf 'canonical text\\n'
+        """.utf8).write(to: script)
+        let configured = GitCommandExecution.run(
+            ["config", "filter.rewrite.clean", "sh '\(script.path)'"], in: root.path
+        )
+        XCTAssertEqual(configured.status, 0, configured.stderr)
+        try Data("provisional raw\n".utf8).write(to: file)
+        tab.reload()
+        try await wait { !tab.isLoading && tab.error != nil }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertEqual(try Data(contentsOf: file), Data([0, 0, 1, 255, 254, 0, 0]))
+        XCTAssertEqual(tab.error, TextFileEncoding.DecodeFailure.binary.message)
+        surface.render()
+        XCTAssertEqual(tab.display?.id, accepted, "The failed reread must not publish the provisional snapshot.")
+        XCTAssertEqual(pane.textView.string, "accepted raw\n")
+        XCTAssertFalse(pane.textView.isEditable)
+    }
+
+    func testWorktreeLinkReplacedWithIdenticalFileBytesStillValidatesEncoding() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("filtered.txt")
+        let script = root.appendingPathComponent("clean-replace-link-once.sh")
+        let marker = root.appendingPathComponent(".git/clean-replaced-link")
+        let encoding = "bailey-unknown-test-encoding"
+        let contents = "# coding: \(encoding)"
+        try Data("original\n".utf8).write(to: file)
+        try Data("filtered.txt filter=rewrite diff\n".utf8)
+            .write(to: root.appendingPathComponent(".gitattributes"))
+        for args in [["add", "."], ["commit", "-qm", "baseline"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: contents)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), contents)
+        try Data("""
+        #!/bin/sh
+        set -e
+        if [ ! -e '\(marker.path)' ]; then
+            /bin/rm -- '\(file.path)'
+            printf '%s' '\(contents)' > '\(file.path)'
+            : > '\(marker.path)'
+        fi
+        /bin/cat
+        """.utf8).write(to: script)
+        let configured = GitCommandExecution.run(
+            ["config", "filter.rewrite.clean", "sh '\(script.path)'"], in: root.path
+        )
+        XCTAssertEqual(configured.status, 0, configured.stderr)
+
+        let tab = DiffTab(repoRoot: root.path, path: "filtered.txt", source: .worktree,
+                          untracked: false, origPath: nil,
+                          backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                          preferences: try isolatedPreferences())
+        defer { tab.retireContent() }
+        try await wait { !tab.isLoading }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertThrowsError(try FileManager.default.destinationOfSymbolicLink(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: file), Data(contents.utf8))
+        XCTAssertEqual(tab.error, TextFileEncoding.DecodeFailure.unsupportedEncoding(encoding).message)
+        XCTAssertFalse(tab.isEditableNow)
+        XCTAssertNil(tab.display)
     }
 
     func testAuthorizedWindowsSSHLegacyMBCSFileAndStagedDiffKeepCP936Bytes() async throws {
