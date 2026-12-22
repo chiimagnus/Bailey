@@ -204,6 +204,35 @@ final class GitDiffHunkTests: XCTestCase {
         }
     }
 
+    func testRestoreEndingDoesNotMatchDifferentBytesOrMixedSeparators() async {
+        let native = String(repeating: "e\u{301} 日本語 👩🏽‍💻\r\n", count: 1_200)
+        let normalized = String(repeating: "e\u{301} 日本語 👩🏽‍💻\n", count: 1_200)
+        let cases: [(String, String, String?)] = [
+            ("", "", "\n"),
+            ("a\rb\r\n", "a\rb\r\n", "\n"),
+            ("\r\n\r\n", "\n\n", "\r\n"),
+            ("a\r\nb", "a\nb", "\r\n"),
+            ("a\r\nb\nc", "a\nb\nc", nil),
+            ("a\r\nb\r", "a\nb", nil),
+            ("a\r\r\nb", "a\r\nb", nil),
+            ("a\r\nb", "a\nb\n", nil),
+            ("a\r\nb", "a\n", nil),
+            ("a\r\nb", "", nil),
+            ("", "\n", nil),
+            ("a\r\né", "a\ne\u{301}", nil),
+            (native + "EOF", normalized + "EOF", "\r\n"),
+            (native + "\nEOF", normalized + "\nEOF", nil),
+        ]
+        for (raw, canonical, ending) in cases {
+            for cocoa in [false, true] {
+                let original = cocoa ? NSTextStorage(string: raw).string : raw
+                let normalized = cocoa ? NSTextStorage(string: canonical).string : canonical
+                let result = await GitDiffHunk.restoreEnding(raw: original, canonical: normalized)
+                XCTAssertEqual(result, ending, "length: \(raw.utf16.count), Cocoa: \(cocoa)")
+            }
+        }
+    }
+
     func testOldRequestAndCompetingIndexAreRejectedWithoutMatchingAnotherBlock() async throws {
         let original = "repeat\nold\nrepeat\nseparator\nrepeat\nold\nrepeat\n"
         let working = "repeat\nnew\nrepeat\nseparator\nrepeat\nold\nrepeat\n"
