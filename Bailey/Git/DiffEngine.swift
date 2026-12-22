@@ -37,13 +37,14 @@ nonisolated struct DiffSourceLines: RandomAccessCollection {
         return NSRange(location: start, length: ends[position].utf16Offset - start)
     }
 
-    /// Borrow a contiguous range together with its original LF terminators.
+    /// Borrow consecutive original rows, including internal LF terminators.
     /// DiffCore's review receives raw rows, not the CRLF-normalized marker index.
-    fileprivate func rawSpan(_ range: Range<Int>) -> Substring {
+    fileprivate func rawSpan(_ range: Range<Int>, includingFinalLF: Bool = true) -> Substring {
         let start = range.lowerBound == 0
             ? source.startIndex : source.utf8.index(after: ends[range.lowerBound - 1].index)
         let end = ends[range.upperBound - 1].index
-        return source[start..<(end == source.endIndex ? end : source.utf8.index(after: end))]
+        let limit = includingFinalLF && end != source.endIndex ? source.utf8.index(after: end) : end
+        return source[start..<limit]
     }
 
     fileprivate var endsWithLF: Bool {
@@ -151,8 +152,24 @@ nonisolated enum GitWorktreeComparison {
         var newCursor = 0
         var oldRemaining = 0
         var newRemaining = 0
-        var projected = oldLines.map(\.text)
-        var canonical: [Substring] = []
+        // Untouched ranges already belong to the originals. Only patch rows
+        // need individual storage until a canonical document is requested.
+        enum CanonicalRun {
+            case unchanged(oldStart: Int, rawStart: Int, count: Int)
+            case hunk(Range<Int>)
+        }
+        var runs: [CanonicalRun] = []
+        var hunkRows: [Substring] = []
+
+        func appendHunk(_ row: Substring) {
+            let next = hunkRows.count
+            hunkRows.append(row)
+            if case .hunk(let run) = runs.last {
+                runs[runs.count - 1] = .hunk(run.lowerBound..<hunkRows.count)
+            } else {
+                runs.append(.hunk(next..<hunkRows.count))
+            }
+        }
         var lastChangedOldEnd = 0
         var newTrailing = oldTrailing
         var operations = DiffEngine.OpsBuilder()
@@ -174,11 +191,8 @@ nonisolated enum GitWorktreeComparison {
                   oldEnd - oldCursor == newEnd - newCursor else { return false }
             operations.equal(oldStart: oldCursor, newStart: newCursor,
                              count: oldEnd - oldCursor)
-            for offset in 0..<(oldEnd - oldCursor) {
-                canonical.append(oldLines[oldCursor + offset].text)
-                if newCursor + offset < rawLines.count {
-                    projected[oldCursor + offset] = rawLines[newCursor + offset].text
-                }
+            if oldEnd > oldCursor {
+                runs.append(.unchanged(oldStart: oldCursor, rawStart: newCursor, count: oldEnd - oldCursor))
             }
             oldCursor = oldEnd
             newCursor = newEnd
@@ -224,7 +238,7 @@ nonisolated enum GitWorktreeComparison {
                 case "+":
                     guard newRemaining > 0 else { return nil }
                     operations.insert(newStart: newCursor, count: 1)
-                    canonical.append(content)
+                    appendHunk(content)
                     newCursor += 1
                     newRemaining -= 1
                 default:
@@ -232,7 +246,7 @@ nonisolated enum GitWorktreeComparison {
                           oldCursor < oldLines.count,
                           oldLines[oldCursor].text == content else { return nil }
                     operations.equal(oldStart: oldCursor, newStart: newCursor, count: 1)
-                    canonical.append(content)
+                    appendHunk(content)
                     oldCursor += 1
                     newCursor += 1
                     oldRemaining -= 1
@@ -260,27 +274,94 @@ nonisolated enum GitWorktreeComparison {
 
         // Patch rows already carry LF boundaries. A final empty row without
         // its own terminator becomes the preceding LF, not a second row.
-        let emptyTail = !newTrailing && canonical.last?.isEmpty == true
-        let cleanedTrailing = !canonical.isEmpty && (newTrailing || (emptyTail && canonical.count > 1))
-        let cleanedCount = canonical.count - (emptyTail ? 1 : 0)
-        var normalizesCRLF = false
-        let rawMatchesGit = rawTrailing == cleanedTrailing && rawLines.count == cleanedCount
-            && zip(rawLines, canonical).allSatisfy { raw, cleaned in
-                if DiffEngine.haveSameUTF8(raw.text, cleaned) { return true }
-                if raw.text.last == "\r", DiffEngine.haveSameUTF8(raw.text.dropLast(), cleaned) {
+        let lastRow: Substring? = switch runs.last {
+        case .unchanged(let start, _, let count): oldLines[start + count - 1].text
+        case .hunk(let range): hunkRows[range.upperBound - 1]
+        case nil: nil
+        }
+        let emptyTail = !newTrailing && lastRow?.isEmpty == true
+        let cleanedTrailing = lastRow != nil && (newTrailing || (emptyTail && newCursor > 1))
+        let cleanedCount = newCursor - (emptyTail ? 1 : 0)
+
+        func rawMatchesCanonical(normalizesCRLF: inout Bool) -> Bool {
+            guard rawTrailing == cleanedTrailing, rawLines.count == cleanedCount else { return false }
+            var cursor = 0
+            func rowMatches(_ canonical: Substring) -> Bool {
+                guard cursor < cleanedCount else { return true }
+                let raw = rawLines[cursor].text
+                cursor += 1
+                if DiffEngine.haveSameUTF8(raw, canonical) { return true }
+                if raw.last == "\r", DiffEngine.haveSameUTF8(raw.dropLast(), canonical) {
                     normalizesCRLF = true
                     return true
                 }
                 return false
             }
-        func canonicalText() -> String {
-            canonical.joined(separator: "\n") + (!canonical.isEmpty && newTrailing ? "\n" : "")
+            for run in runs {
+                switch run {
+                case .unchanged(let oldStart, _, let count):
+                    let matching = min(cleanedCount - cursor, count)
+                    let oldRange = oldStart..<(oldStart + matching)
+                    let rawRange = cursor..<(cursor + matching)
+                    if matching > 0,
+                       DiffEngine.haveSameUTF8(oldLines.rawSpan(oldRange, includingFinalLF: false),
+                                               rawLines.rawSpan(rawRange, includingFinalLF: false)) {
+                        cursor += matching
+                    } else {
+                        for index in oldStart..<(oldStart + matching) {
+                            guard rowMatches(oldLines[index].text) else { return false }
+                        }
+                    }
+                case .hunk(let range):
+                    for index in range {
+                        guard rowMatches(hunkRows[index]) else { return false }
+                    }
+                }
+            }
+            return true
         }
-        if rawMatchesGit {
+
+        func canonicalText() -> String {
+            var pieces: [Substring] = []
+            for run in runs {
+                switch run {
+                case .unchanged(let start, _, let count):
+                    pieces.append(oldLines.rawSpan(start..<(start + count), includingFinalLF: false))
+                case .hunk(let range):
+                    pieces.append(contentsOf: hunkRows[range])
+                }
+            }
+            if newTrailing, !pieces.isEmpty { pieces.append("") }
+            return pieces.joined(separator: "\n")
+        }
+
+        func projectOriginal(trailing: Bool) -> String {
+            var pieces: [Substring] = []
+            var cursor = 0
+            func appendOriginal(until end: Int) {
+                guard end > cursor else { return }
+                pieces.append(oldLines.rawSpan(cursor..<end, includingFinalLF: false))
+                cursor = end
+            }
+            for case .unchanged(let oldStart, let rawStart, let count) in runs {
+                let rawCount = min(count, max(0, rawLines.count - rawStart))
+                guard rawCount > 0 else { continue }
+                appendOriginal(until: oldStart)
+                pieces.append(rawLines.rawSpan(rawStart..<(rawStart + rawCount), includingFinalLF: false))
+                cursor = oldStart + rawCount
+            }
+            appendOriginal(until: oldLines.count)
+            if trailing { pieces.append("") }
+            return pieces.joined(separator: "\n")
+        }
+
+        var normalizesCRLF = false
+        if rawMatchesCanonical(normalizesCRLF: &normalizesCRLF) {
             let projectedTrailing = lastChangedOldEnd < oldLines.count ? rawTrailing : oldTrailing
-            let projectedOld = projected.joined(separator: "\n") + (projectedTrailing ? "\n" : "")
+            let knownOriginal = !normalizesCRLF && projectedTrailing == oldTrailing
+            let projectedOld = knownOriginal ? old : projectOriginal(trailing: projectedTrailing)
             if !DiffEngine.haveSameUTF8(projectedOld, worktree) {
-                let reuseOriginal = DiffEngine.haveSameUTF8(projectedOld, old)
+                let reuseOriginal = knownOriginal || DiffEngine.haveSameUTF8(projectedOld, old)
                 return Content(
                     old: reuseOriginal ? old : projectedOld, new: worktree, editBaseline: nil,
                     canonicalNew: (normalizesCRLF ? canonicalText() : worktree, newOID),

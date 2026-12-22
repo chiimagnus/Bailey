@@ -827,6 +827,50 @@ final class DiffEngineCorrectnessTests: DiffEngineFixture {
         XCTAssertEqual(old, "alpha\nold\nlast\n", "Original stored blob must stay untouched")
     }
 
+    @MainActor
+    func testVerifiedProjectionKeepsMixedCRLFAndExactRangesAcrossSeparateHunks() throws {
+        let prefix = String(repeating: "keep 👋 ", count: 2_000)
+        let interior = "甲\u{2028}e\u{301}"
+        let original = "\(prefix)\ncontext\nold A\n\(interior)\n\nold B\n尾"
+        let worktree = "\(prefix)\r\ncontext\r\nnew A\r\n\(interior)\r\n\r\nnew B\n尾"
+        let projectedOld = "\(prefix)\r\ncontext\nold A\n\(interior)\r\n\r\nold B\n尾"
+        let canonical = "\(prefix)\ncontext\nnew A\n\(interior)\n\nnew B\n尾"
+        let oldID = String(repeating: "a", count: 40)
+        let newID = String(repeating: "b", count: 40)
+        let patch = """
+        diff --git a/sample b/sample
+        index \(oldID)..\(newID) 100644
+        --- a/sample
+        +++ b/sample
+        @@ -2,2 +2,2 @@
+         context
+        -old A
+        +new A
+        @@ -6 +6 @@
+        -old B
+        +new B
+        """
+        let oldStorage = NSTextStorage(string: original), rawStorage = NSTextStorage(string: worktree)
+        XCTAssertFalse(rawStorage.string.isContiguousUTF8)
+        for (old, raw) in [(original, worktree), (oldStorage.string, rawStorage.string)] {
+            let result = try XCTUnwrap(GitWorktreeComparison.resolve(
+                old: old, worktree: raw, patch: patch, oldOID: oldID, newOID: newID
+            ))
+            XCTAssertTrue(result.old.utf8.elementsEqual(projectedOld.utf8))
+            XCTAssertTrue(result.new.utf8.elementsEqual(worktree.utf8))
+            XCTAssertTrue(try XCTUnwrap(result.canonicalNew).text.utf8.elementsEqual(canonical.utf8))
+            XCTAssertNil(result.editBaseline)
+            let verified = try XCTUnwrap(result.verifiedCore())
+            XCTAssertEqual(verified.ops, [
+                .equal(oldStart: 0, newStart: 0, count: 2),
+                .delete(oldStart: 2, count: 1), .insert(newStart: 2, count: 1),
+                .equal(oldStart: 3, newStart: 3, count: 2),
+                .delete(oldStart: 5, count: 1), .insert(newStart: 5, count: 1),
+                .equal(oldStart: 6, newStart: 6, count: 1),
+            ])
+        }
+    }
+
     func testGitProjectionKeepsNonTextChangesAndCleanFilterEquivalence() throws {
         let old = "first\nsecond\n"
         let checkout = "first\r\nsecond\r\n"
