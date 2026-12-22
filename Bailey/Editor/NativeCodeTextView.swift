@@ -1293,6 +1293,13 @@ class NativeCodeTextView: NSTextView {
         gutterView.needsDisplay = true
     }
 
+    /// Capture text and physical coordinates together on the editor's actor.
+    /// A later edit copies only the touched row blocks and their measurements.
+    func sourceFoldInput() -> (text: String, lines: NativeTextLineIndex)? {
+        guard let storage = textStorage, let lineIndex, lineIndex.length == storage.length else { return nil }
+        return (storage.string, lineIndex)
+    }
+
     /// The existing native index describes physical lines, including their
     /// terminators, independently of wrapping, truncation or viewport layout.
     func nativeLineRange(containingUTF16 offset: Int) -> NSRange? {
@@ -1490,8 +1497,11 @@ class NativeCodeTextView: NSTextView {
         guard repaired.location != NSNotFound, repaired.location >= 0,
               repaired.length >= max(0, delta), NSMaxRange(repaired) <= storage.length else {
             resetDocumentIndex(storage.string)
+            sourceFolding?.invalidateUnlocatedEdit()
             if syntaxCoordinator != nil || syntaxPreparation != nil {
                 installSyntaxHighlighting(syntaxConfiguration)
+            } else {
+                sourceFolding?.refresh()
             }
             updateGutter()
             findOwner?.documentChanged(in: self)

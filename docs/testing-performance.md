@@ -185,7 +185,7 @@ CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractio
 - **性能与坐标**：`NativeEditorLayoutTests`、`TextCoordinateCorrectnessTests` 与 `TextCoordinateIndexTests` 覆盖 382／1,000／10,000／100,000 行，
   折行两态、文首／中／末各 30 次编辑，以及至少 17 次交错远跳；
   检查滚动条、长行横滚、Unicode 命中及撤销后的真实字节；行索引另核对大段粘贴、删除跨块和 Git LF 快照隔离。
-  `SourceFoldingTests` 另核对大量同层单行节点之后的折叠边界，包含 CRLF、单独 CR 和 Unicode。
+  `SourceFoldingTests` 核对大量同层单行节点后的折叠边界，以及编辑或切换语法后旧任务不会发布，涵盖 CRLF、单独 CR 和 Unicode。
 - **十万行真实工作区闭环**：
   `NativePaneRetentionIntegrationTests` 在真实原生工作区验证十万行的首／中／末定位、编辑、
   Undo／Redo、保存和关闭后的对象释放；

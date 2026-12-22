@@ -72,6 +72,10 @@ nonisolated struct NativeTextLineIndex {
         rows.walk(range ?? 0..<lineCount) { start, end, _ in visit(start, end) }
     }
 
+    func forEachLineRangeReversed(_ visit: (Int, Int, Int) -> Bool) {
+        rows.walkBack(from: length, visit)
+    }
+
     func nativeOnlyLineEndOffsets() -> [Int] {
         guard hasNativeOnlySeparators else { return [] }
         var result: [Int] = []
@@ -262,6 +266,18 @@ nonisolated struct NativeTextLineIndex {
                 remaining -= take
                 if remaining == 0 { return }
                 base += block.length
+            }
+        }
+
+        func walkBack(from length: Int, _ visit: (Int, Int, Int) -> Bool) {
+            var end = length, row = count
+            for block in blocks.reversed() {
+                for local in block.ends.indices.reversed() {
+                    row -= 1
+                    let start = end - Block.offset(block.line(at: local))
+                    guard visit(row, start, end) else { return }
+                    end = start
+                }
             }
         }
 

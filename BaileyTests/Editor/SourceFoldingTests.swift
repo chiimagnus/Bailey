@@ -56,6 +56,54 @@ final class SourceFoldingTests: XCTestCase {
         XCTAssertTrue(content.hiddenRanges.isEmpty)
         XCTAssertEqual(Data(buffer.string.utf8), Data(original.utf8))
     }
+    func testSupersededNativeFoldUsesOneCurrentTextAndCoordinateSnapshot() async throws {
+        let storage = NSTextStorage(string: "root\r\n  stale\r\nend\r\n")
+        let content = SourceContentStorage()
+        content.install(storage, paragraphs: [])
+        let editor = NativeCodeTextView(contentStorage: content)
+        defer { editor.retireNativeDocument() }
+        editor.updateSyntaxHighlighting(for: "plain.txt")
+        let folding = try XCTUnwrap(editor.sourceFolding)
+        let latest = "🌱\r\nroot\r\n \tchild\r\nend\r\n"
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: latest)
+        let text = latest as NSString
+        let header = text.range(of: "root").location
+        let child = text.range(of: " \tchild").location
+        let end = text.range(of: "end").location
+        let expected = [SourceFoldRegion(header: header, hidden: child..<end)]
+        await waitUntil { folding.regions == expected }
+        XCTAssertEqual(folding.regions, expected)
+        XCTAssertEqual(Data(storage.string.utf8), Data(latest.utf8))
+    }
+
+    func testChangingProviderCannotPublishOldFoldsWhileCoordinatesArePending() async throws {
+        let source = "{\r\n  \"open\": 1\r\n"
+        let content = SourceContentStorage()
+        content.install(NSTextStorage(string: source), paragraphs: [])
+        let editor = NativeCodeTextView(contentStorage: content)
+        defer { editor.retireNativeDocument() }
+        editor.updateSyntaxHighlighting(for: "plain.txt")
+        let folding = try XCTUnwrap(editor.sourceFolding)
+        XCTAssertTrue(folding.regions.isEmpty)
+
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var preparation = SyntaxSourcePreparation(language: .bundled(.json), text: source)
+        preparation.coordinates = .pending(Task {
+            for await _ in gate.stream { return NativeTextLineIndex(gitLF: source) }
+            return nil
+        })
+        editor.updateSyntaxHighlighting(for: "pending.json", preparation: preparation)
+        // The plain provider can finish immediately but the JSON provider is
+        // still waiting for its coordinates. No old plan may fill this gap.
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(editor.syntaxCoordinator)
+        XCTAssertTrue(folding.regions.isEmpty)
+        gate.continuation.yield(())
+        await waitUntil { editor.syntaxCoordinator != nil }
+        XCTAssertTrue(folding.regions.isEmpty)
+    }
+
     func testAcceptedJSONSyntaxIgnoresStringBracesAndKeepsClosingDelimitersVisible() async throws {
         let source = "{\n\"text\": \"[not a fold] \\\" }\",\n\"values\": [\n1,\n{\n\"name\": \"中👋\"\n}\n]\n}\n"
         let parser = SyntaxSourcePreparation(language: .bundled(.json), text: source).root

@@ -11,10 +11,12 @@ nonisolated struct SourceFoldRegion: Equatable, Sendable {
 }
 
 nonisolated enum SourceFolding {
-    static func regions(in source: String, tree: Tree? = nil, offSide: Bool = false, language: SyntaxLanguage? = nil) -> [SourceFoldRegion] {
+    static func regions(in source: String, lines: NativeTextLineIndex? = nil, tree: Tree? = nil,
+                        offSide: Bool = false, language: SyntaxLanguage? = nil) -> [SourceFoldRegion] {
+        guard !Task.isCancelled else { return [] }
         let text = source as NSString
-        let index = NativeTextLineIndex(text)
-        guard index.lineCount > 1, !Task.isCancelled else { return [] }
+        let index = lines ?? NativeTextLineIndex(text)
+        guard index.lineCount > 1 else { return [] }
         let root = tree?.rootNode
         let isJSON = language == .bundled(.json)
         // An accepted JSON tree is the sole provider; do not build and discard
@@ -80,31 +82,26 @@ nonisolated enum SourceFolding {
     /// Without an accepted JSON tree, it also supplies the temporary fallback.
     private static func indentationRanges(in text: NSString, index: NativeTextLineIndex,
                                           offSide: Bool) -> [Int: Int] {
-        var indent = [Int]()
-        index.forEachLineRange { start, end in
-            var width = 0
-            var cursor = start
-            while cursor < end {
-                let ch = text.character(at: cursor)
-                if ch == 32 { width += 1 }
-                else if ch == 9 { width += 4 - width % 4 }
-                else { break }
-                cursor += 1
-            }
-            let blank = cursor == end || [10, 13, 12, 0x85, 0x2028, 0x2029].contains(text.character(at: cursor))
-            indent.append(blank ? -1 : width)
-            return !Task.isCancelled
-        }
-        guard !Task.isCancelled, indent.count > 1 else { return [:] }
         var ranges = [Int: Int]()
         struct Previous { var indent: Int; var endAbove: Int }
-        var previous = [Previous(indent: -1, endAbove: indent.count)]
-        for line in indent.indices.reversed() {
-            guard !Task.isCancelled else { return [:] }
-            let level = indent[line]
+        var previous = [Previous(indent: -1, endAbove: index.lineCount)]
+        index.forEachLineRangeReversed { line, start, end in
+            guard !Task.isCancelled else { return false }
+            var at = start, level = 0
+            scan: while at < end {
+                switch text.character(at: at) {
+                case 32: level += 1
+                case 9: level += 4 - level % 4
+                case 10, 13, 12, 0x85, 0x2028, 0x2029: level = -1; break scan
+                default: break scan
+                }
+                at += 1
+                if (at - start).isMultiple(of: 4_096), Task.isCancelled { return false }
+            }
+            if at == end { level = -1 }
             if level < 0 {
                 if offSide { previous[previous.count - 1].endAbove = line }
-                continue
+                return true
             }
             if previous.last!.indent > level {
                 repeat { previous.removeLast() } while previous.last!.indent > level
@@ -116,7 +113,8 @@ nonisolated enum SourceFolding {
             } else {
                 previous.append(Previous(indent: level, endAbove: line))
             }
+            return true
         }
-        return ranges
+        return Task.isCancelled ? [:] : ranges
     }
 }
