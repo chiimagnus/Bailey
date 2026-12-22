@@ -191,8 +191,13 @@ nonisolated enum TreeDisplayModel {
             case .root:
                 rootReadable = children != nil
                 if let children {
-                    rows.reserveCapacity(children.count)
-                    enqueue(children, depth: 0)
+                    // A normalized flat listing is already its complete projection.
+                    if children.allSatisfy({ !$0.isDirectory && $0.depth == 0 && !$0.isExpanded }) {
+                        rows = children
+                    } else {
+                        rows.reserveCapacity(children.count)
+                        enqueue(children, depth: 0)
+                    }
                 }
             case .row(var row, let compactDepth):
                 if (directoryDepthLimit.map({ compactDepth < $0 }) ?? true),

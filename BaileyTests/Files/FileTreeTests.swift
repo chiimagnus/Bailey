@@ -5613,6 +5613,46 @@ final class FileTreeCacheTests: FileTreeFixture {
         }
     }
 
+    func testFlatRootRetainsLeafMetadataAndDoesNotShareMutations() {
+        let root = "/root"
+        let draft = TreeDisplayModel.Row(name: "", path: root + "/draft", isDirectory: false, isDraft: true)
+        let alias = TreeDisplayModel.Row(name: "alias", path: root + "/alias", isDirectory: false,
+                                         isSymlink: true, status: .renamed, namespace: "changes:")
+        var listing = [draft, alias]
+        var flat = TreeDisplayModel.Traversal(root: root, inspectDirectory: { _ in
+            XCTFail("Leaf rows are not directories")
+            return false
+        }) { _ in
+            XCTFail("Leaf rows are not expandable")
+            return false
+        }
+        XCTAssertEqual(flat.nextDirectory(), root)
+        flat.receive(listing)
+        listing[1].status = .deleted
+        XCTAssertNil(flat.nextDirectory())
+        XCTAssertTrue(flat.rootReadable)
+        XCTAssertEqual(flat.rows, [draft, alias])
+
+        listing[1].depth = 9
+        listing[1].isExpanded = true
+        var unnormalized = TreeDisplayModel.Traversal(root: root) { _ in true }
+        XCTAssertEqual(unnormalized.nextDirectory(), root)
+        unnormalized.receive(listing)
+        XCTAssertNil(unnormalized.nextDirectory())
+        XCTAssertEqual(unnormalized.rows.map(\.depth), [0, 0])
+        XCTAssertEqual(unnormalized.rows.map(\.isExpanded), [false, false])
+        XCTAssertEqual(unnormalized.rows.last?.status, .deleted)
+
+        for supplied in [Optional<[TreeDisplayModel.Row]>.none, []] {
+            var empty = TreeDisplayModel.Traversal(root: root) { _ in true }
+            XCTAssertEqual(empty.nextDirectory(), root)
+            empty.receive(supplied)
+            XCTAssertNil(empty.nextDirectory())
+            XCTAssertEqual(empty.rootReadable, supplied != nil)
+            XCTAssertTrue(empty.rows.isEmpty)
+        }
+    }
+
     func testTreeTraversalKeepsBatchOrderAndCompactReadBeforePendingSiblings() {
         func directory(_ name: String, _ path: String, draft: Bool = false) -> TreeDisplayModel.Row {
             .init(name: name, path: path, isDirectory: true, isDraft: draft)
