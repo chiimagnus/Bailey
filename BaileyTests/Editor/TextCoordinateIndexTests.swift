@@ -365,6 +365,41 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
         }
     }
 
+    func testCrossBlockPasteAndDeleteKeepNativeAndBorrowedLFCoordinatesIndependent() throws {
+        let original = String(repeating: "开头👋\r\n", count: 620)
+        let storage = NSMutableString(string: original)
+        var native = NativeTextLineIndex(storage)
+        var lf = try XCTUnwrap(native.sharingGitLF())
+        let frozen = native
+        for (first, count, replacement) in [
+            (73, 0, String(repeating: "a\u{85}b\u{2028}c\u{2029}尾\r\n", count: 190)),
+            (27, 593, "中间👋\r\n"),
+            (1, 59, String(repeating: "restore\n", count: 149)),
+            (0, 110, ""),
+        ] {
+            let start = native.offset(atLine: first)
+            let end = native.offset(atLine: first + count)
+            let range = NSRange(location: start, length: end - start)
+            storage.replaceCharacters(in: range, with: replacement)
+            native.replace(in: range, replacementLength: replacement.utf16.count, text: storage)
+            lf.replace(in: range, replacementLength: replacement.utf16.count, text: storage)
+
+            var expected = [0], location = 0
+            while location < storage.length {
+                var end = 0, body = 0
+                storage.getLineStart(nil, end: &end, contentsEnd: &body,
+                                     for: NSRange(location: location, length: 0))
+                if end > body { expected.append(end) }
+                location = end
+            }
+            XCTAssertEqual((0..<native.lineCount).map(native.offset(atLine:)), expected)
+            XCTAssertEqual((0..<lf.lineCount).map(lf.offset(atLine:)), fullLFStarts(storage))
+            XCTAssertEqual(native.row(at: storage.length), expected.count - 1)
+            XCTAssertEqual(frozen.offset(atLine: 533), 533 * "开头👋\r\n".utf16.count)
+            XCTAssertEqual(frozen.lineCount, 621)
+        }
+    }
+
     func testNativeHundredThousandLineEditsMatchFreshIndex() throws {
         let source = NSMutableString(string: String(repeating: "a\r\nb\u{2028}c\u{2029}d\n", count: 25_000))
         var index = NativeTextLineIndex(source)
