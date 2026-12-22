@@ -88,6 +88,27 @@ nonisolated struct TextFindMatchIndex: Sendable {
         count += 1
     }
 
+    mutating func appendContiguousUnitMatches(at offset: Int, count runCount: Int) {
+        precondition(offset >= previousEnd)
+        var location = offset
+        var remaining = runCount
+        while remaining > 0 {
+            if remaining >= Self.pageSize, count.isMultiple(of: Self.pageSize), location == previousEnd {
+                compactCompletedPage()
+                pages.append(Page(firstLocation: location, previousEnd: previousEnd, offset: bytes.count))
+                bytes.append(contentsOf: [Self.regularPageMarker, 0, 0, 1])
+                count += Self.pageSize
+                location += Self.pageSize
+                previousEnd = location
+                remaining -= Self.pageSize
+            } else {
+                append(NSRange(location: location, length: 1))
+                location += 1
+                remaining -= 1
+            }
+        }
+    }
+
     private mutating func compactCompletedPage() {
         let encodedLength = Self.pageSize * 2
         guard let page = pages.last, bytes.count - page.offset == encodedLength else { return }
@@ -217,6 +238,94 @@ nonisolated struct TextFindMatchIndex: Sendable {
         if last == active { last -= 1 }
         guard first <= last, let start = self.range(at: first), let end = self.range(at: last) else { return nil }
         return start.location...(end.location + max(0, end.length - 1))
+    }
+}
+
+/// One printable literal in proven ASCII storage. ICU still owns every
+/// search that needs Unicode folding, word boundaries or a regex.
+private nonisolated struct SingleASCIIFind {
+    static let blockSize = 8_192
+    private let foldingMask: UInt16
+    private let foldedQuery: UInt16
+    private var index = TextFindMatchIndex()
+    private var pendingStart: Int?
+
+    private init(unit: UInt16, matchCase: Bool) {
+        let lower = unit | 32
+        foldingMask = !matchCase && (97...122).contains(lower) ? 32 : 0
+        foldedQuery = unit | foldingMask
+    }
+
+    static func matches(in text: String, source: NSString,
+                        query: UInt16, matchCase: Bool) -> TextFindMatchIndex? {
+        let end = source.length
+        if let result = text.utf8.withContiguousStorageIfAvailable({ bytes -> TextFindMatchIndex? in
+            // Every non-ASCII scalar is wider in UTF-8 than in UTF-16.
+            guard bytes.count == source.length else { return nil }
+            var search = Self(unit: query, matchCase: matchCase)
+            for start in stride(from: 0, to: end, by: blockSize) {
+                guard !Task.isCancelled else { return nil }
+                let block = UnsafeBufferPointer(rebasing: bytes[start..<min(end, start + blockSize)])
+                search.consume(block, at: start)
+            }
+            return search.finish(at: end)
+        }) { return result }
+
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: blockSize) { units in
+            // Prove ASCII before building any results. A late non-ASCII scalar
+            // must still take the original ICU path without a partial index.
+            func isASCIIBlock(at start: Int) -> Bool {
+                let count = min(blockSize, source.length - start)
+                source.getCharacters(units.baseAddress!, range: NSRange(location: start, length: count))
+                return allASCII(units, count: count)
+            }
+            let lastBlock = (source.length - 1) / blockSize * blockSize
+            guard !Task.isCancelled, isASCIIBlock(at: lastBlock) else { return nil }
+            for start in stride(from: 0, to: lastBlock, by: blockSize) {
+                guard !Task.isCancelled, isASCIIBlock(at: start) else { return nil }
+            }
+            var search = Self(unit: query, matchCase: matchCase)
+            for start in stride(from: 0, to: end, by: blockSize) {
+                guard !Task.isCancelled else { return nil }
+                let count = min(blockSize, end - start)
+                source.getCharacters(units.baseAddress!, range: NSRange(location: start, length: count))
+                let block = UnsafeBufferPointer(start: units.baseAddress, count: count)
+                search.consume(block, at: start)
+            }
+            return search.finish(at: end)
+        }
+    }
+
+    private static func allASCII(_ units: UnsafeMutableBufferPointer<UInt16>, count: Int) -> Bool {
+        let bytes = UnsafeRawBufferPointer(start: units.baseAddress, count: count * 2)
+        let vectorEnd = count & ~15
+        var bits = SIMD16<UInt16>(repeating: 0)
+        for offset in stride(from: 0, to: vectorEnd, by: 16) {
+            bits |= bytes.loadUnaligned(fromByteOffset: offset * 2, as: SIMD16<UInt16>.self)
+        }
+        guard (bits & SIMD16<UInt16>(repeating: 0xff80)).max() == 0 else { return false }
+        return units[vectorEnd..<count].allSatisfy { $0 <= 127 }
+    }
+
+    @inline(__always) private mutating func consume<Unit: FixedWidthInteger>(
+        _ units: UnsafeBufferPointer<Unit>, at start: Int
+    ) {
+        let mask = Unit(foldingMask), query = Unit(foldedQuery)
+        for local in units.indices {
+            let location = start + local
+            if (units[local] | mask) == query {
+                if pendingStart == nil { pendingStart = location }
+            } else if let first = pendingStart {
+                index.appendContiguousUnitMatches(at: first, count: location - first)
+                pendingStart = nil
+            }
+        }
+    }
+
+    private mutating func finish(at end: Int) -> TextFindMatchIndex? {
+        guard !Task.isCancelled else { return nil }
+        if let first = pendingStart { index.appendContiguousUnitMatches(at: first, count: end - first) }
+        return Task.isCancelled ? nil : index
     }
 }
 
@@ -520,11 +629,19 @@ final class TextFind {
 
     @concurrent private static func matches(in text: String, query: String, options: TextFindOptions,
                                             scope: NSRange?) async -> TextFindMatchIndex? {
-        guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
+        guard !Task.isCancelled else { return nil }
         let source = text as NSString
-        var cached = TextFindMatchIndex()
         let searchRange = scope ?? NSRange(location: 0, length: source.length)
-        guard NSMaxRange(searchRange) <= source.length else { return nil }
+        guard (0...source.length).contains(searchRange.location),
+              (0...(source.length - searchRange.location)).contains(searchRange.length) else { return nil }
+        if scope == nil, !options.regex, !options.wholeWord, searchRange.length >= SingleASCIIFind.blockSize,
+           let first = query.utf16.first, (32...126).contains(first), query.utf16.count == 1,
+           let matches = SingleASCIIFind.matches(in: text, source: source,
+                                                 query: first, matchCase: options.matchCase) {
+            return matches
+        }
+        guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
+        var cached = TextFindMatchIndex()
         var failed = false
         expression.enumerateMatches(in: text, options: [.reportProgress, .reportCompletion, .withTransparentBounds, .withoutAnchoringBounds],
                                     range: searchRange) { match, flags, stop in

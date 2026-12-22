@@ -327,6 +327,43 @@ final class TextFindTests: XCTestCase {
         print("FIND_DENSE_INDEX count=\(index.count) bytes=\(index.storageBytes) elapsed=\(started.duration(to: .now))")
     }
 
+    func testLongSingleLiteralSearchPreservesScopeCaseAndICUFallback() async throws {
+        let source = String(repeating: "a A .\n", count: 4_096)
+        try await withEditor(source) { editor, find in
+            find.query = "a"
+            try await settle { find.total == 8_192 }
+            let selection = NSRange(location: 6_000, length: 12_000)
+            editor.setSelectedRange(selection)
+            try await settle { find.selectionCandidate == selection }
+            find.toggleSelectionScope()
+            try await settle { find.total == 4_000 }
+            XCTAssertEqual(find.scope, selection)
+            find.options.matchCase = true
+            try await settle { find.total == 2_000 }
+            XCTAssertEqual(Array(find.visibleMatches(in: NSRange(location: 5_999, length: 6))),
+                           [NSRange(location: 6_000, length: 1)])
+            find.toggleSelectionScope()
+            try await settle { find.total == 4_096 }
+            find.query = "."
+            try await settle { find.total == 4_096 && find.currentMatch?.location.isMultiple(of: 6) == false }
+            find.options.regex = true
+            try await settle { find.total == 20_480 }
+            XCTAssertEqual(editor.string, source)
+        }
+
+        let mixed = String(repeating: "xxxx x\n", count: 2_500) + "k K K"
+        let kelvin = (mixed as NSString).range(of: "K", options: .literal)
+        try await withEditor(mixed) { editor, find in
+            find.query = "k"
+            try await settle { find.total == 3 }
+            XCTAssertEqual(Array(find.visibleMatches(in: kelvin)), [kelvin])
+            find.options.matchCase = true
+            try await settle { find.total == 1 }
+            XCTAssertTrue(find.visibleMatches(in: kelvin).isEmpty)
+            XCTAssertTrue(editor.string.utf8.elementsEqual(mixed.utf8))
+        }
+    }
+
     func testDenseMatchesRemainHighlightedAndNavigateBeyondTheOldCacheLimit() async throws {
         let count = 40_001
         let source = String(repeating: "a x\n", count: count)
