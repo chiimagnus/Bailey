@@ -1693,7 +1693,7 @@ final class NativeDiffTabTests: XCTestCase {
                     pane.setEditBufferText(current)
                     pane.setEditingFolds([], baseDecorations: .edit(
                         state: comparison.editState, lineCount: core.newLines.count, ghostBlocks: [
-                            .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "old value")])
+                            .fixture(anchorLine: 0, firstOldLine: 1, lines: ["old value"])
                         ]), revision: 1)
                 }
                 pane.layoutSubtreeIfNeeded()
@@ -1772,10 +1772,6 @@ final class NativeDiffTabTests: XCTestCase {
         let current = "survivor\n"
         let core = DiffCore.compute(oldText: old, newText: current)
         let state = DiffComputation.editing(core: core, revealedLines: nil, split: false).state
-        let ghostLines = (0..<500).map { NSAttributedString(string: "removed line \($0)") }
-        let trailingLines = (0..<500).map {
-            NSAttributedString(string: "trailing removed line \($0)")
-        }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(
             contentRect: NSRect(x: -920, y: -920, width: 680, height: 300),
@@ -1791,10 +1787,7 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditBufferText(current)
         pane.decorations = .edit(
             state: state, lineCount: 1,
-            ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: ghostLines),
-                .init(anchorLine: 1, firstOldLine: 502, lines: trailingLines),
-            ]
+            ghostBlocks: DiffDecorations.GhostBlock.fixture(state.ghosts, original: old)
         )
         pane.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -2026,8 +2019,8 @@ final class NativeDiffTabTests: XCTestCase {
                                                             direction: .both))
         }
         let ghosts = stride(from: 10, to: count, by: 200).map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor,
-                                       lines: [NSAttributedString(string: "deleted \(anchor)")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor,
+                                       lines: ["deleted \(anchor)"])
         }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 800, height: 330),
@@ -2063,7 +2056,7 @@ final class NativeDiffTabTests: XCTestCase {
                 $0 + ($1.range.upperBound <= target ? $1.range.count - 1 : 0)
             }
             let deleted = ghosts.reduce(0) {
-                $0 + ($1.anchorLine <= target ? $1.lines.count : 0)
+                $0 + ($1.anchorLine <= target ? $1.lineCount : 0)
             }
             let start = CFAbsoluteTimeGetCurrent()
             pane.setVerticalScrollOffset(CGFloat(target - hidden + deleted) * rowHeight)
@@ -2092,8 +2085,8 @@ final class NativeDiffTabTests: XCTestCase {
                                                      direction: .both))
         }
         let ghosts = stride(from: 10, to: count, by: 200).map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor,
-                                       lines: [NSAttributedString(string: "deleted \(anchor)")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor,
+                                       lines: ["deleted \(anchor)"])
         }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 800, height: 330),
@@ -2168,15 +2161,7 @@ final class NativeDiffTabTests: XCTestCase {
         let folds = DiffEditFold.sourceFolds(in: computation.unified,
                                              lineCount: core.newLines.count)
         let offsets = core.newLines.map(\.utf16Range.location)
-        let originalText = original as NSString
-        let ghosts = computation.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map {
-                    NSAttributedString(string: originalText.substring(with: $0.sourceRange))
-                }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(computation.editState.ghosts, original: original)
         XCTAssertGreaterThan(folds.count, 50)
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 800, height: 330),
@@ -2199,7 +2184,7 @@ final class NativeDiffTabTests: XCTestCase {
         let visibleSourceRows = core.newLines.count - folds.reduce(0) {
             $0 + max(0, $1.range.count - 1)
         }
-        let expected = CGFloat(visibleSourceRows + ghosts.reduce(0) { $0 + $1.lines.count })
+        let expected = CGFloat(visibleSourceRows + ghosts.reduce(0) { $0 + $1.lineCount })
             * rowHeight
         pane.layoutSubtreeIfNeeded()
         // Verify a fresh native viewport without warming its paragraph cache
@@ -2209,7 +2194,7 @@ final class NativeDiffTabTests: XCTestCase {
             $0 + max(0, $1.range.count - 1)
         }
         let ghostsBeforeFirst = ghosts.filter { $0.anchorLine <= firstSourceRow }.reduce(0) {
-            $0 + $1.lines.count
+            $0 + $1.lineCount
         }
         pane.setVerticalScrollOffset(CGFloat(firstSourceRow - foldedBeforeFirst + ghostsBeforeFirst)
                                      * rowHeight)
@@ -2244,7 +2229,7 @@ final class NativeDiffTabTests: XCTestCase {
                 $0 + max(0, $1.range.count - 1)
             }
             let deleted = ghosts.filter { $0.anchorLine <= sourceRow }.reduce(0) {
-                $0 + $1.lines.count
+                $0 + $1.lineCount
             }
             let y = CGFloat(sourceRow - hidden + deleted) * rowHeight
             pane.setVerticalScrollOffset(y)
@@ -2309,7 +2294,7 @@ final class NativeDiffTabTests: XCTestCase {
         let expandedRows = core.newLines.count - expandedFolds.reduce(0) {
             $0 + max(0, $1.range.count - 1)
         }
-        let expandedHeight = CGFloat(expandedRows + ghosts.reduce(0) { $0 + $1.lines.count })
+        let expandedHeight = CGFloat(expandedRows + ghosts.reduce(0) { $0 + $1.lineCount })
             * rowHeight
         XCTAssertEqual(try XCTUnwrap(pane.textView.overrideContentHeight),
                        expandedHeight, accuracy: rowHeight,
@@ -2883,12 +2868,12 @@ final class NativeDiffTabTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: gitLines.count,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1,
-                      lines: [NSAttributedString(string: "leading deletion")]),
-                .init(anchorLine: 1, firstOldLine: 2,
-                      lines: [NSAttributedString(string: "middle deletion")]),
-                .init(anchorLine: 2, firstOldLine: 3,
-                      lines: [NSAttributedString(string: "end deletion")])
+                .fixture(anchorLine: 0, firstOldLine: 1,
+                      lines: ["leading deletion"]),
+                .fixture(anchorLine: 1, firstOldLine: 2,
+                      lines: ["middle deletion"]),
+                .fixture(anchorLine: 2, firstOldLine: 3,
+                      lines: ["end deletion"])
             ]
         )
         let started = CFAbsoluteTimeGetCurrent()
@@ -2940,8 +2925,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditingFolds(folds, baseDecorations: .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: gitCount,
-            ghostBlocks: ghostAnchors.map { .init(anchorLine: $0, firstOldLine: $0 + 1,
-                lines: [NSAttributedString(string: "deleted")]) }), revision: 1)
+            ghostBlocks: ghostAnchors.map { .fixture(anchorLine: $0, firstOldLine: $0 + 1,
+                lines: ["deleted"]) }), revision: 1)
         let started = CFAbsoluteTimeGetCurrent()
         pane.layoutSubtreeIfNeeded()
         let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1_000
@@ -2991,10 +2976,10 @@ final class NativeDiffTabTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: lineCount,
             ghostBlocks: [
-                .init(anchorLine: 20, firstOldLine: 20,
-                      lines: [NSAttributedString(string: "one deletion")]),
-                .init(anchorLine: lineCount, firstOldLine: lineCount,
-                      lines: [NSAttributedString(string: "end deletion")])
+                .fixture(anchorLine: 20, firstOldLine: 20,
+                      lines: ["one deletion"]),
+                .fixture(anchorLine: lineCount, firstOldLine: lineCount,
+                      lines: ["end deletion"])
             ]
         )
         let started = CFAbsoluteTimeGetCurrent()
@@ -3065,8 +3050,8 @@ final class NativeDiffTabTests: XCTestCase {
                 baselineRange: range, direction: .both))
         }
         let ghosts = [0, 85, 1_250, gitCount].map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor + 1,
-                                       lines: [NSAttributedString(string: "deleted")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                                       lines: ["deleted"])
         }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 720, height: 300),
@@ -3168,8 +3153,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditBufferText(source)
         let lines = DiffLineSplitter.lines(of: source).lines
         let ghosts = ghostAnchors.map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor + 1,
-                                       lines: [NSAttributedString(string: "deleted")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                                       lines: ["deleted"])
         }
         pane.setEditingFolds(folds, baseDecorations: .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
@@ -3481,15 +3466,7 @@ final class NativeDiffTabTests: XCTestCase {
         let folds = DiffEditFold.sourceFolds(in: presentation.unified,
                                               lineCount: core.newLines.count)
         let starts = core.newLines.map(\.utf16Range.location)
-        let oldText = original as NSString
-        let ghosts = presentation.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map {
-                    NSAttributedString(string: oldText.substring(with: $0.sourceRange))
-                }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(presentation.editState.ghosts, original: original)
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 360),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -4302,13 +4279,7 @@ final class NativeDiffTabTests: XCTestCase {
         let folds = DiffEditFold.sourceFolds(in: compared.unified,
                                               lineCount: core.newLines.count)
         XCTAssertFalse(folds.isEmpty)
-        let previous = before as NSString
-        let ghostBlocks = compared.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map { NSAttributedString(string: previous.substring(with: $0.sourceRange)) }
-            )
-        }
+        let ghostBlocks = DiffDecorations.GhostBlock.fixture(compared.editState.ghosts, original: before)
 
         func foldedOverlay(dark: Bool, editable: Bool) throws -> NSBitmapImageRep {
             let window = NSWindow(
@@ -5140,7 +5111,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(
             originalRows,
             tab.editDecorations.rows.count
-                + tab.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count },
+                + tab.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lineCount },
             "An empty editor already owns one real cursor row; Split must not add a fourth row"
         )
         XCTAssertEqual(try Data(contentsOf: path), Data())
@@ -5168,13 +5139,12 @@ final class NativeDiffTabTests: XCTestCase {
             pane.applyTypography(font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font),
                                  textColor: foreground)
             pane.setEditBufferText(current)
+            let ghostSource = DiffDecorations.GhostBlock.Source(
+                id: UUID(), text: old as NSString, foreground: foreground, emphasis: scheme.removedEmphasis
+            )
             pane.decorations = .edit(
                 state: state, lineCount: starts.count,
-                ghostBlocks: state.ghosts.map { block in
-                    .removed(block, source: old as NSString,
-                             base: [.font: font, .foregroundColor: foreground],
-                             emphasisColor: scheme.removedEmphasis)
-                }
+                ghostBlocks: state.ghosts.map { .removed($0, source: ghostSource) }
             )
             XCTAssertEqual(state.ghosts.first?.lines.count, 1)
             XCTAssertFalse(state.addedEmphasis.isEmpty)
@@ -5238,8 +5208,8 @@ final class NativeDiffTabTests: XCTestCase {
 
         func applyGhost(anchor: Int?, count: Int) {
             let ghosts: [DiffDecorations.GhostBlock] = anchor.map { anchor in
-                [.init(anchorLine: anchor, firstOldLine: anchor + 1,
-                       lines: (0..<count).map { NSAttributedString(string: "deleted \($0)") })]
+                [.fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                       lines: (0..<count).map { "deleted \($0)" })]
             } ?? []
             pane.decorations = .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
@@ -5301,8 +5271,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: offsets.count,
-            ghostBlocks: [.init(anchorLine: 12, firstOldLine: 12,
-                                lines: (0..<8).map { NSAttributedString(string: "deleted \($0)") })]
+            ghostBlocks: [.fixture(anchorLine: 12, firstOldLine: 12,
+                                lines: (0..<8).map { "deleted \($0)" })]
         )
         pane.layoutSubtreeIfNeeded()
         let content = pane.textView.nativeContentManager
@@ -5392,14 +5362,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(block.lines.count, 18)
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let style = DiffTypography.paragraphStyle(for: font)
-        let oldText = before as NSString
-        let ghost = DiffDecorations.GhostBlock(
-            anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-            lines: block.lines.map {
-                NSAttributedString(string: oldText.substring(with: $0.sourceRange),
-                                   attributes: [.font: font, .paragraphStyle: style])
-            }
-        )
+        let ghost = try XCTUnwrap(DiffDecorations.GhostBlock.fixture([block], original: before).first)
         let empty = DiffDecorations.edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: core.newLines.count, ghostBlocks: []
@@ -5496,10 +5459,8 @@ final class NativeDiffTabTests: XCTestCase {
         let base = DiffDecorations.edit(
             state: state, lineCount: offsets.count,
             ghostBlocks: [
-                .init(anchorLine: removed.anchorLine, firstOldLine: removed.firstOldLine,
-                      lines: [NSAttributedString(string: "line 250", attributes: [
-                        .font: font, .foregroundColor: NSColor.textColor,
-                      ])]),
+                .fixture(anchorLine: removed.anchorLine, firstOldLine: removed.firstOldLine,
+                         lines: ["line 250"]),
             ]
         )
         pane.setEditingFolds(folds, baseDecorations: base, revision: 1)
@@ -5553,8 +5514,8 @@ final class NativeDiffTabTests: XCTestCase {
             folds,
             baseDecorations: .edit(state: state,
                                    lineCount: starts.count, ghostBlocks: [
-                .init(anchorLine: 400, firstOldLine: 401,
-                      lines: (0..<500).map { NSAttributedString(string: "deleted \($0)") }),
+                .fixture(anchorLine: 400, firstOldLine: 401,
+                      lines: (0..<500).map { "deleted \($0)" }),
             ]),
             revision: 1
         )
@@ -5602,9 +5563,7 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditBufferText(current)
         pane.decorations = .edit(
             state: state, lineCount: starts.count,
-            ghostBlocks: [.init(anchorLine: 1, firstOldLine: 2, lines: [
-                NSAttributedString(string: "removed")
-            ])]
+            ghostBlocks: [.fixture(anchorLine: 1, firstOldLine: 2, lines: ["removed"])]
         )
         pane.layoutSubtreeIfNeeded()
 
@@ -5656,8 +5615,8 @@ final class NativeDiffTabTests: XCTestCase {
         let state = DiffComputation.editing(core: core, revealedLines: nil, split: false).state
         let starts = DiffLineSplitter.lines(of: full).lines.map(\.utf16Range.location)
         pane.decorations = .edit(state: state, lineCount: starts.count,
-        ghostBlocks: [.init(anchorLine: 1, firstOldLine: 2,
-                            lines: [NSAttributedString(string: "removed")])])
+        ghostBlocks: [.fixture(anchorLine: 1, firstOldLine: 2,
+                            lines: ["removed"])])
         pane.layoutSubtreeIfNeeded()
         let editor = pane.textView
         XCTAssertEqual(editor.frame.width, 12_288, accuracy: 1)
@@ -5779,7 +5738,7 @@ final class NativeDiffTabTests: XCTestCase {
             state: state,
             lineCount: split.count,
             ghostBlocks: [
-                .init(anchorLine: 1, firstOldLine: 1, lines: [NSAttributedString(string: "deleted")])
+                .fixture(anchorLine: 1, firstOldLine: 1, lines: ["deleted"])
             ]
         )
         pane.layoutSubtreeIfNeeded()
@@ -5855,14 +5814,11 @@ final class NativeDiffTabTests: XCTestCase {
         pane.decorations = .edit(
             state: state, lineCount: 0,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: [
-                    NSAttributedString(string: "deleted one"),
-                    NSAttributedString(string: "deleted two"),
-                ])
+                .fixture(anchorLine: 0, firstOldLine: 1, lines: ["deleted one", "deleted two"])
             ]
         )
         XCTAssertEqual(pane.decorations.rows.count, 1, "Empty editable buffer keeps its virtual row")
-        XCTAssertEqual(pane.decorations.ghostsByAnchor[1]?.lines.count, 2,
+        XCTAssertEqual(pane.decorations.ghostsByAnchor[1]?.lineCount, 2,
                        "Deletions from an empty buffer belong after its virtual row")
         XCTAssertGreaterThanOrEqual(
             pane.textView.overrideContentHeight ?? 0,
@@ -5900,7 +5856,7 @@ final class NativeDiffTabTests: XCTestCase {
             state: state,
             lineCount: split.lines.count,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "deleted")])
+                .fixture(anchorLine: 0, firstOldLine: 1, lines: ["deleted"])
             ]
         )
         let attributed = try XCTUnwrap(pane.textView.textStorage)
@@ -5918,8 +5874,8 @@ final class NativeDiffTabTests: XCTestCase {
             state: state,
             lineCount: split.lines.count,
             ghostBlocks: [
-                .init(anchorLine: split.lines.count, firstOldLine: 1,
-                      lines: [NSAttributedString(string: "deleted")])
+                .fixture(anchorLine: split.lines.count, firstOldLine: 1,
+                      lines: ["deleted"])
             ]
         )
         let endAttributes = try XCTUnwrap(pane.textView.textStorage)
@@ -8858,13 +8814,7 @@ final class NativeDiffTabTests: XCTestCase {
         let reviewed = DiffDecorations.review(projection.unified)
         let state = projection.editState
         let offsets = core.newLines.map(\.utf16Range.location)
-        let source = old as NSString
-        let ghosts = state.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map { NSAttributedString(string: source.substring(with: $0.sourceRange)) }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(state.ghosts, original: old)
         let editable = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 380),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -8887,7 +8837,7 @@ final class NativeDiffTabTests: XCTestCase {
                        editRows.compactMap { $0.kind == .added ? $0.newLine : nil })
         XCTAssertEqual(reviewed.rows.compactMap { $0.kind == .removed ? $0.oldLine : nil },
                        ghosts.flatMap { block in
-                           (0..<block.lines.count).map { block.firstOldLine + $0 }
+                           (0..<block.lineCount).map { block.firstOldLine + $0 }
                        })
         XCTAssertEqual(reviewed.rows.compactMap { $0.collapsed?.hiddenLines },
                        editRows.compactMap { $0.collapsed?.hiddenLines })
@@ -9831,7 +9781,7 @@ final class NativeDiffTabTests: XCTestCase {
                 && normal.editedNewContent == edited
         }
         XCTAssertEqual(normal.editDecorations.rows.filter { $0.kind == .added }.count, 1)
-        XCTAssertEqual(normal.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count }, 1)
+        XCTAssertEqual(normal.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lineCount }, 1)
         await normal.save()
         XCTAssertNil(normal.saveError)
         XCTAssertEqual(try Data(contentsOf: ordinary), Data(edited.utf8))
@@ -10578,7 +10528,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait { self.findNativeTextView(in: host, editable: true) != nil }
         let editor = try XCTUnwrap(findNativeTextView(in: host, editable: true))
         XCTAssertEqual(Data(editor.string.utf8), Data(new.utf8))
-        try await wait { diff.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count } == 1 }
+        try await wait { diff.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lineCount } == 1 }
         let surface = try XCTUnwrap(diff.nativeSurface)
         diff.setDiffStyle(.split)
         try await wait {
@@ -10694,13 +10644,7 @@ final class NativeDiffTabTests: XCTestCase {
         let projection = DiffComputation.build(core: core, revealedLines: [])
         let offsets = core.newLines.map(\.utf16Range.location)
         let folds = DiffEditFold.sourceFolds(in: projection.unified, lineCount: offsets.count)
-        let oldText = old as NSString
-        let ghosts = projection.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map { NSAttributedString(string: oldText.substring(with: $0.sourceRange)) }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(projection.editState.ghosts, original: old)
         XCTAssertTrue(ghosts.contains { $0.anchorLine == 0 },
                       "The AX regression must include a genuine leading deletion")
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)

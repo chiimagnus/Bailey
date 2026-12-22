@@ -1200,7 +1200,7 @@ nonisolated struct DiffEditFold: Equatable {
 /// to the new-file line it precedes. Mirrors Pierre's editable diffs, where
 /// the buffer holds only the new file and deletions are render-layer rows.
 nonisolated struct DiffEditGhostBlock {
-    struct Line {
+    struct Line: Equatable {
         /// The line's content range in the *old* file (UTF-16, no terminator).
         let sourceRange: NSRange
         /// Word-level changed spans, relative to the line's own content.

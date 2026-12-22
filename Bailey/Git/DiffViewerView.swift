@@ -1168,18 +1168,16 @@ final class DiffTab: nonisolated Identifiable {
         guard !isRetired else { return }
         editGeneration &+= 1
         let generation = editGeneration
-        let before = editComparisonOld ?? comparisonOld
+        let originalInput = syntaxInput(.editOld)
+        let before = originalInput?.text ?? ""
         let revealedLines = revealedOldLines
         let prepareSplit = isEditing && preferences.diffStyle == .split
             && editComparisonOld == nil
         let matchingReviewSnapshot = !isDirty && editComparisonOld == nil
         let inFlightCore = matchingReviewSnapshot ? displayCoreTask : nil
         let cachedCore = matchingReviewSnapshot ? display?.core : nil
-        let font = TerminalFont.editor()
-        let style = DiffTypography.paragraphStyle(for: font)
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let theme = Theme.terminal(dark: dark)
-        let color = theme.foregroundNSColor
+        let color = Theme.terminal(dark: dark).foregroundNSColor
         let emphasis = DiffColorScheme.current(dark: dark).removedEmphasis
         editTask?.cancel()
         editTask = Task { [weak self] in
@@ -1190,8 +1188,8 @@ final class DiffTab: nonisolated Identifiable {
                       current.editGeneration == generation else { return }
                 after = current.editedNewContent
             }
-            // Pure edit-line diff remains in the background; AppKit ghost
-            // attributed strings and view decorations remain on MainActor.
+            // Background diff prepares source ranges. The native pane only
+            // attaches text attributes for rendered or measured ghost lines.
             let prepared: DiffComputation.Editing? =
                 await Self.runBackgroundDiffWork {
                     let core: DiffCore
@@ -1214,9 +1212,6 @@ final class DiffTab: nonisolated Identifiable {
             guard let prepared, let self, !Task.isCancelled,
                   self.editGeneration == generation else { return }
             let lineCount = prepared.lineCount
-            let base: [NSAttributedString.Key: Any] = [
-                .font: font, .foregroundColor: color, .paragraphStyle: style,
-            ]
             let ghosts: [DiffDecorations.GhostBlock]
             if let split = prepared.split {
                 var missing = split.padding
@@ -1224,20 +1219,17 @@ final class DiffTab: nonisolated Identifiable {
                     // The empty TextKit buffer already supplies the first filler row.
                     missing[1] = count - 1
                 }
-                let empty = NSAttributedString(string: "")
                 ghosts = missing.sorted(by: { $0.key < $1.key }).map { anchor, count in
-                    DiffDecorations.GhostBlock(
-                        anchorLine: anchor, firstOldLine: 0,
-                        lines: Array(repeating: empty, count: count), kind: .filler
-                    )
+                    .filler(anchorLine: anchor, count: count)
                 }
                 self.editableBaseline = DiffEditableBaseline(document: split.left)
             } else {
-                let source = before as NSString
-                ghosts = prepared.state.ghosts.map { block in
-                    DiffDecorations.GhostBlock.removed(
-                        block, source: source, base: base, emphasisColor: emphasis
-                    )
+                if let originalInput, !prepared.state.ghosts.isEmpty {
+                    let source = DiffDecorations.GhostBlock.Source(id: originalInput.id, text: before as NSString,
+                                                                  foreground: color, emphasis: emphasis)
+                    ghosts = prepared.state.ghosts.map { .removed($0, source: source) }
+                } else {
+                    ghosts = []
                 }
                 self.editableBaseline = nil
             }

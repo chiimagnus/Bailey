@@ -31,12 +31,15 @@ enum DiffTypography {
     /// Measurement and painting of immutable deletion projections use identical
     /// font, tab stops, line spacing and wrapping/truncation policy.
     static func ghostLine(_ line: NSAttributedString, in textView: DiffTextView) -> NSMutableAttributedString {
-        let font = textView.font ?? TerminalFont.editor()
-        let style = textView.defaultParagraphStyle ?? paragraphStyle(for: font)
         let result = NSMutableAttributedString(attributedString: line)
-        result.addAttributes([.font: font, .paragraphStyle: style],
+        result.addAttributes(ghostLayoutAttributes(in: textView),
                              range: NSRange(location: 0, length: result.length))
         return result
+    }
+
+    static func ghostLayoutAttributes(in textView: DiffTextView) -> [NSAttributedString.Key: Any] {
+        let font = textView.font ?? TerminalFont.editor()
+        return [.font: font, .paragraphStyle: textView.defaultParagraphStyle ?? paragraphStyle(for: font)]
     }
 
     static let ghostDrawingOptions: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
@@ -140,49 +143,94 @@ struct DiffDecorations {
     /// anchor paragraph. Word emphasis belongs to this projection; syntax
     /// foreground is projected separately from the old source on demand.
     struct GhostBlock: Equatable {
-        /// Buffer paragraph index the block precedes; `rows.count` means the
-        /// block sits after the last line (a deletion at end-of-file).
-        let anchorLine: Int
-        /// 1-based old-file number of the first ghost line.
-        let firstOldLine: Int
-        let lines: [NSAttributedString]
-        let sourceRanges: [NSRange]
-        let kind: DiffRowKind
+        /// One accepted original shared by all deletion blocks. The syntax
+        /// source ID changes only when the captured bytes or grammar path do.
+        nonisolated final class Source: Equatable {
+            let id: UUID
+            let text: NSString
+            let foreground: NSColor
+            let emphasis: NSColor
 
-        init(anchorLine: Int, firstOldLine: Int, lines: [NSAttributedString],
-             kind: DiffRowKind = .removed, sourceRanges: [NSRange] = []) {
-            self.anchorLine = anchorLine
-            self.firstOldLine = firstOldLine
-            self.lines = lines
-            self.sourceRanges = sourceRanges
-            self.kind = kind
+            init(id: UUID, text: NSString, foreground: NSColor, emphasis: NSColor) {
+                self.id = id
+                self.text = text
+                self.foreground = foreground
+                self.emphasis = emphasis
+            }
+
+            static func == (lhs: Source, rhs: Source) -> Bool {
+                lhs === rhs || (lhs.id == rhs.id && lhs.foreground == rhs.foreground && lhs.emphasis == rhs.emphasis)
+            }
         }
 
-        static func removed(_ block: DiffEditGhostBlock, source: NSString,
-                            base: [NSAttributedString.Key: Any], emphasisColor: NSColor) -> Self {
-            // Git's LF ranges include CR in CRLF. The virtual slot already
-            // represents that terminator; only internal hard breaks add rows.
-            let ranges = block.lines.map { line -> NSRange in
-                let range = line.sourceRange
-                let end = NSMaxRange(range)
-                if range.length > 0, end < source.length,
-                   source.character(at: end - 1) == 13, source.character(at: end) == 10 {
-                    return NSRange(location: range.location, length: range.length - 1)
-                }
-                return range
+        private enum Content: Equatable {
+            case removed(Source, [DiffEditGhostBlock.Line])
+            case filler(Int)
+        }
+
+        /// Buffer paragraph index the block precedes, or EOF.
+        var anchorLine: Int
+        let firstOldLine: Int
+        private let content: Content
+
+        var kind: DiffRowKind {
+            if case .removed = content { .removed } else { .filler }
+        }
+
+        var lineCount: Int {
+            switch content {
+            case .removed(_, let lines): lines.count
+            case .filler(let count): count
             }
-            let lines = zip(block.lines, ranges).map { sourceLine, range in
-                let text = NSMutableAttributedString(string: source.substring(with: range), attributes: base)
-                for range in sourceLine.emphasis {
-                    let clipped = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
-                    if clipped.length > 0 {
-                        text.addAttribute(.backgroundColor, value: emphasisColor, range: clipped)
-                    }
-                }
-                return text as NSAttributedString
+        }
+
+        static func filler(anchorLine: Int, count: Int) -> Self {
+            Self(anchorLine: anchorLine, firstOldLine: 0, content: .filler(count))
+        }
+
+        static func removed(_ block: DiffEditGhostBlock, source: Source) -> Self {
+            Self(anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
+                 content: .removed(source, block.lines))
+        }
+
+        private static func clippedRange(_ range: NSRange, in source: NSString) -> NSRange {
+            // The ghost slot replaces Git's LF terminator and its preceding
+            // CR, but a bare CR at EOF is still part of the row.
+            let end = NSMaxRange(range)
+            if range.length > 0, end < source.length,
+               source.character(at: end - 1) == 13, source.character(at: end) == 10 {
+                return NSRange(location: range.location, length: range.length - 1)
             }
-            return Self(anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                        lines: lines, sourceRanges: ranges)
+            return range
+        }
+
+        func sourceRange(at index: Int) -> NSRange? {
+            guard case .removed(let source, let lines) = content else { return nil }
+            return Self.clippedRange(lines[index].sourceRange, in: source.text)
+        }
+
+        func widthSource() -> String {
+            guard case .removed(let source, let lines) = content else { return "" }
+            return lines.map { source.text.substring(with: Self.clippedRange($0.sourceRange, in: source.text)) }
+                .joined(separator: "\n")
+        }
+
+        func plainLine(at index: Int) -> String? {
+            guard case .removed(let source, let lines) = content else { return nil }
+            return source.text.substring(with: Self.clippedRange(lines[index].sourceRange, in: source.text))
+        }
+
+        func attributedLine(at index: Int) -> NSAttributedString? {
+            guard case .removed(let source, let lines) = content else { return nil }
+            let range = Self.clippedRange(lines[index].sourceRange, in: source.text)
+            let text = NSMutableAttributedString(string: source.text.substring(with: range),
+                                                 attributes: [.foregroundColor: source.foreground])
+            let bounds = NSRange(location: 0, length: text.length)
+            for mark in lines[index].emphasis {
+                let clipped = NSIntersectionRange(mark, bounds)
+                if clipped.length > 0 { text.addAttribute(.backgroundColor, value: source.emphasis, range: clipped) }
+            }
+            return text
         }
     }
 
@@ -315,13 +363,12 @@ struct DiffDecorations {
         }
         var ghostsByAnchor: [Int: GhostBlock] = [:]
         var maxOld = 0
-        for block in ghostBlocks {
+        for var block in ghostBlocks {
             // A deleted-to-empty file has one virtual editable row, but
             // no source line to anchor its EOF ghosts above.
-            let anchor = lineCount == 0 ? rowCount : block.anchorLine
-            ghostsByAnchor[anchor] = GhostBlock(anchorLine: anchor, firstOldLine: block.firstOldLine,
-                                               lines: block.lines, kind: block.kind, sourceRanges: block.sourceRanges)
-            maxOld = max(maxOld, block.firstOldLine + block.lines.count - 1)
+            if lineCount == 0 { block.anchorLine = rowCount }
+            ghostsByAnchor[block.anchorLine] = block
+            maxOld = max(maxOld, block.firstOldLine + block.lineCount - 1)
         }
         var decorations = DiffDecorations(
             rows: rows,
@@ -353,7 +400,7 @@ struct DiffDecorations {
             positionedGhosts.append(PositionedGhost(
                 startRow: start, visibleStartRow: start - hidden - partial, block: block
             ))
-            precedingGhosts += block.lines.count
+            precedingGhosts += block.lineCount
         }
     }
 
@@ -1172,7 +1219,7 @@ private enum DiffGhostGeometry {
         func visibleLines(in bounds: CGRect) -> Range<Int> {
             guard rowHeight > 0 else { return 0..<0 }
             func boundary(_ value: CGFloat, after: Bool) -> Int {
-                var low = 0, high = block.lines.count
+                var low = 0, high = block.lineCount
                 while low < high {
                     let middle = (low + high) / 2
                     if y(at: middle + (after ? 1 : 0)) <= value { low = middle + 1 }
@@ -1181,7 +1228,7 @@ private enum DiffGhostGeometry {
                 return low
             }
             let first = boundary(bounds.minY, after: true)
-            let end = min(block.lines.count, boundary(bounds.maxY, after: false))
+            let end = min(block.lineCount, boundary(bounds.maxY, after: false))
             return first < end ? first..<end : 0..<0
         }
     }
@@ -1200,7 +1247,7 @@ private enum DiffGhostGeometry {
             textView.ghostStartY?(ghost) ?? 0
         }
         func height(_ ghost: DiffDecorations.PositionedGhost) -> CGFloat {
-            CGFloat(expansion.count(in: ghost.visibleStartRow..<(ghost.visibleStartRow + ghost.block.lines.count))) * rowHeight
+            CGFloat(expansion.count(in: ghost.visibleStartRow..<(ghost.visibleStartRow + ghost.block.lineCount))) * rowHeight
         }
         // Both the gutter and underlay query this on every scroll frame.
         // Skip blocks ending before the viewport instead of walking the file.
@@ -1233,8 +1280,14 @@ private enum DiffGhostGeometry {
 final class DiffDecorationUnderlayView: NSView {
     weak var textView: DiffTextView?
     weak var clipView: NSClipView?
+    // Keep only bases from the last drawn viewport. Horizontal scrolling
+    // must not re-materialize a whole very long deleted line on every frame.
+    private var visibleGhostBases: [Int: NSAttributedString] = [:]
     var decorations: DiffDecorations = .empty {
-        didSet { needsDisplay = true }
+        didSet {
+            visibleGhostBases.removeAll(keepingCapacity: true)
+            needsDisplay = true
+        }
     }
     override var isFlipped: Bool { true }
 
@@ -1326,17 +1379,20 @@ final class DiffDecorationUnderlayView: NSView {
         }
         let textX = textView.textContainerOrigin.x + (textView.textContainer?.lineFragmentPadding ?? 0)
             - clipView.bounds.minX
+        var nextGhostBases: [Int: NSAttributedString] = [:]
         for ghost in DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clipView,
                                                      decorations: decorations) {
-            drawGhostBlock(ghost, textX: textX, scheme: scheme)
+            drawGhostBlock(ghost, textX: textX, scheme: scheme, keeping: &nextGhostBases)
         }
+        visibleGhostBases = nextGhostBases
     }
 
     var ghostForeground: [Int: [SyntaxForegroundRun]] = [:] {
         didSet { if ghostForeground != oldValue { needsDisplay = true } }
     }
 
-    private func drawGhostBlock(_ ghost: DiffGhostGeometry.VisibleBlock, textX: CGFloat, scheme: DiffColorScheme) {
+    private func drawGhostBlock(_ ghost: DiffGhostGeometry.VisibleBlock, textX: CGFloat, scheme: DiffColorScheme,
+                                keeping bases: inout [Int: NSAttributedString]) {
         guard let textView, let container = textView.textContainer else { return }
         let width = max(1, container.size.width - 2 * container.lineFragmentPadding)
         let block = ghost.block
@@ -1348,7 +1404,10 @@ final class DiffDecorationUnderlayView: NSView {
             if block.kind == .filler {
                 drawFillerStripes(in: rect, color: scheme.fillerStripe)
             } else {
-                let line = DiffTypography.ghostLine(block.lines[index], in: textView)
+                let position = ghost.projectedStart + index
+                guard let base = visibleGhostBases[position] ?? block.attributedLine(at: index) else { continue }
+                bases[position] = base
+                let line = DiffTypography.ghostLine(base, in: textView)
                 for run in ghostForeground[block.firstOldLine + index] ?? [] where NSMaxRange(run.range) <= line.length {
                     if let color = run.color {
                         line.addAttribute(.foregroundColor, value: color, range: run.range)
@@ -1963,10 +2022,8 @@ final class DiffCodePaneView: NSView {
         return DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clip, decorations: decorations)
             .flatMap { ghost in
                 ghost.visibleLines(in: bounds).compactMap { index in
-                    guard ghost.block.kind == .removed,
-                          ghost.block.sourceRanges.indices.contains(index),
-                          ghost.block.sourceRanges[index].length > 0 else { return nil }
-                    return (ghost.block.firstOldLine + index, ghost.block.sourceRanges[index])
+                    guard let range = ghost.block.sourceRange(at: index), range.length > 0 else { return nil }
+                    return (ghost.block.firstOldLine + index, range)
                 }
             }
     }
@@ -2080,7 +2137,7 @@ final class DiffCodePaneView: NSView {
         }
         guard low > 0 else { return visibleRow }
         let last = ghosts[low - 1]
-        return visibleRow + last.startRow - last.block.anchorLine + last.block.lines.count
+        return visibleRow + last.startRow - last.block.anchorLine + last.block.lineCount
     }
 
     private var usesNativeParagraphFixedLayout: Bool {
@@ -2239,7 +2296,7 @@ final class DiffCodePaneView: NSView {
         ghostLayoutKey = nil
         ghostWidthMeasurements = decorations.positionedGhosts.compactMap { ghost in
             guard ghost.block.kind == .removed else { return nil }
-            let source = ghost.block.lines.map(\.string).joined(separator: "\n")
+            let source = ghost.block.widthSource()
             let content = source as NSString
             let native = NativeTextLineIndex(content)
             let git = NativeTextLineIndex(gitLF: source)
@@ -2268,8 +2325,12 @@ final class DiffCodePaneView: NSView {
                     candidates.insert(measurement.gitIndex.row(at: measurement.nativeIndex.offset(atLine: nativeRow)))
                 }
             }
-            for index in candidates where ghost.block.lines.indices.contains(index) {
-                let attributed = DiffTypography.ghostLine(ghost.block.lines[index], in: textView)
+            guard !candidates.isEmpty else { continue }
+            let attributes = DiffTypography.ghostLayoutAttributes(in: textView)
+            for index in candidates where (0..<ghost.block.lineCount).contains(index) {
+                guard let line = ghost.block.plainLine(at: index) else { continue }
+                // Foreground and word tint do not affect line geometry.
+                let attributed = NSAttributedString(string: line, attributes: attributes)
                 let height = attributed.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                     options: DiffTypography.ghostDrawingOptions).height
                 let extra = max(0, Int(ceil((height - 0.5) / rowHeight)) - 1)
@@ -2291,7 +2352,7 @@ final class DiffCodePaneView: NSView {
         let projected = displayRow(forSourceRow: sourceRow)
         var rows = alignmentPadding[projected] ?? 0
         if mode == .edit, let ghost = decorations.ghostsByAnchor[sourceRow + 1] {
-            rows += textView.virtualRowExpansion.count(in: (projected + 1)..<(projected + 1 + ghost.lines.count))
+            rows += textView.virtualRowExpansion.count(in: (projected + 1)..<(projected + 1 + ghost.lineCount))
         }
         return rows
     }
@@ -2308,12 +2369,12 @@ final class DiffCodePaneView: NSView {
             }
             let visibleSourceRow = gitRow - textView.hiddenSourceRows(before: gitRow)
             let precedingGhosts = displayRow(forSourceRow: gitRow) - visibleSourceRow
-            let leading = decorations.ghostsByAnchor[0]?.lines.count ?? 0
+            let leading = decorations.ghostsByAnchor[0]?.lineCount ?? 0
             return nativeRow - textView.hiddenNativeParagraphs(beforeUTF16: offset)
                 + wrappedRows + precedingGhosts - leading + padding
         }
         // Leading deletion ghosts are represented by the native text inset.
-        let leading = mode == .edit ? (decorations.ghostsByAnchor[0]?.lines.count ?? 0) : 0
+        let leading = mode == .edit ? (decorations.ghostsByAnchor[0]?.lineCount ?? 0) : 0
         return projected - leading + padding
     }
 
@@ -2446,12 +2507,10 @@ final class DiffCodePaneView: NSView {
             }
         }
         updated.ghostsByAnchor.removeAll(keepingCapacity: true)
-        for (anchor, block) in previous.ghostsByAnchor {
+        for (anchor, var block) in previous.ghostsByAnchor {
             guard anchor < live.firstLine || anchor >= firstUnaffected else { continue }
-            let nextAnchor = anchor >= firstUnaffected ? anchor + live.lineDelta : anchor
-            updated.ghostsByAnchor[nextAnchor] = DiffDecorations.GhostBlock(
-                anchorLine: nextAnchor, firstOldLine: block.firstOldLine,
-                lines: block.lines, kind: block.kind, sourceRanges: block.sourceRanges)
+            block.anchorLine = anchor >= firstUnaffected ? anchor + live.lineDelta : anchor
+            updated.ghostsByAnchor[block.anchorLine] = block
         }
         updated.positionGhosts(for: textView.editingFolds)
         if live.foldsChanged {
@@ -2467,7 +2526,7 @@ final class DiffCodePaneView: NSView {
     /// source text. Paragraph attributes remain untouched for Undo and syntax.
     private func applyGhostSpacing() {
         guard rowHeight > 0 else { return }
-        let wanted = decorations.ghostsByAnchor.mapValues { $0.lines.count }
+        let wanted = decorations.ghostsByAnchor.mapValues(\.lineCount)
         let leadingHeight = CGFloat(wanted[0] ?? 0) * rowHeight
         guard wanted != appliedGhostCounts
             || abs(textView.textContainerInset.height - leadingHeight) > 0.5 else { return }
@@ -3243,7 +3302,7 @@ final class DiffCodePaneView: NSView {
             || usesPlainSourceFixedLayout {
             let length = textView.textStorage?.length ?? 0
             let ghostRows = mode == .edit ? decorations.ghostsByAnchor.values.reduce(0) {
-                $0 + $1.lines.count
+                $0 + $1.lineCount
             } : 0
             height = needsCompleteDocumentLayout && usesSparseWrappedLayout
                 ? nativeContentHeight
@@ -3256,14 +3315,14 @@ final class DiffCodePaneView: NSView {
         } else if mode == .edit {
             let empty = textView.nativeContentManager.documentRange.isEmpty
             if empty, let ghosts = decorations.ghostsByAnchor[decorations.rows.count] {
-                height = CGFloat(ghosts.lines.count + 1) * rowHeight
+                height = CGFloat(ghosts.lineCount + 1) * rowHeight
             } else if !empty, !textView.wrapsLines, !textView.hasNativeNonLFSeparators,
                       max(1, textView.liveGitSourceLineCount ?? 0) == decorations.rows.count {
                 let hidden = textView.editingFolds.reduce(0) {
                     $0 + max(0, $1.range.count - 1)
                 }
                 let removed = decorations.ghostsByAnchor.values.reduce(0) {
-                    $0 + $1.lines.count
+                    $0 + $1.lineCount
                 }
                 height = CGFloat(max(1, decorations.rows.count - hidden) + removed) * rowHeight
             } else {
@@ -3404,7 +3463,7 @@ final class DiffCodePaneView: NSView {
 
     private func ghostHeight(_ ghost: DiffDecorations.PositionedGhost) -> CGFloat {
         let start = ghost.visibleStartRow
-        return CGFloat(textView.virtualRowExpansion.count(in: start..<(start + ghost.block.lines.count))) * rowHeight
+        return CGFloat(textView.virtualRowExpansion.count(in: start..<(start + ghost.block.lineCount))) * rowHeight
     }
 
     private func ghostStartY(for ghost: DiffDecorations.PositionedGhost) -> CGFloat {

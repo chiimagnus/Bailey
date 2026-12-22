@@ -385,8 +385,8 @@ final class EditorOverviewRulerTests: XCTestCase {
         pane.applyTypography(font: font, paragraphStyle: paragraph, textColor: .textColor)
         pane.setEditBufferText("one\ntwo\nthree")
         let blocks = [(0, 2), (1, 3), (3, 4)].map { anchor, count in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: 1,
-                lines: (0..<count).map { NSAttributedString(string: "deleted \($0)") })
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: 1,
+                lines: (0..<count).map { "deleted \($0)" })
         }
         pane.setEditingFolds([], baseDecorations: .edit(
             state: DiffEditState(addedLines: [1], addedEmphasis: [:], ghosts: []),

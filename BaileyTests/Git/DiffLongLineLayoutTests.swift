@@ -306,7 +306,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: 1,
             ghostBlocks: [
-                .init(anchorLine: 1, firstOldLine: 2, lines: [NSAttributedString(string: "removed EOF row")])
+                .fixture(anchorLine: 1, firstOldLine: 2, lines: ["removed EOF row"])
             ])
         pane.layoutSubtreeIfNeeded()
         pane.textView.nativeLayoutManager.textViewportLayoutController.layoutViewport()
@@ -516,8 +516,8 @@ final class DiffLongLineLayoutTests: XCTestCase {
         let folded = try XCTUnwrap(textView.overrideContentHeight)
         XCTAssertEqual(folded, height - CGFloat(tallerFontCount) * rowHeight, accuracy: 1)
         pane.setEditingFolds([fold], baseDecorations: decorations([
-            .init(anchorLine: lines.count, firstOldLine: lines.count + 1,
-                  lines: [NSAttributedString(string: "removed EOF row")])
+            .fixture(anchorLine: lines.count, firstOldLine: lines.count + 1,
+                  lines: ["removed EOF row"])
         ]), revision: 3)
         pane.layoutSubtreeIfNeeded()
         XCTAssertEqual(try XCTUnwrap(textView.overrideContentHeight), folded + rowHeight, accuracy: 1)
@@ -538,8 +538,8 @@ final class DiffLongLineLayoutTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: lines.count,
             ghostBlocks: [0, 3, 4, lines.count].map { anchor in
-                .init(anchorLine: anchor, firstOldLine: anchor + 1,
-                      lines: [NSAttributedString(string: "deleted row \(anchor)")])
+                .fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                      lines: ["deleted row \(anchor)"])
             })
         let view = pane.textView
         let height = DiffTypography.paragraphStyle(for: try XCTUnwrap(view.font)).maximumLineHeight
@@ -594,8 +594,8 @@ final class DiffLongLineLayoutTests: XCTestCase {
                 let (pane, window) = makePane(width: .showAll)
                 defer { pane.retireNativeDocument(); window.close() }
                 let ghosts: [DiffDecorations.GhostBlock] = [0, followingGitRow, lines.count].map { anchor in
-                    .init(anchorLine: anchor, firstOldLine: anchor + 1,
-                          lines: [NSAttributedString(string: "deleted row \(anchor)")])
+                    .fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                          lines: ["deleted row \(anchor)"])
                 }
                 let decorations = DiffDecorations.edit(
                     state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
@@ -665,9 +665,9 @@ final class DiffLongLineLayoutTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: 2,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "old first")]),
-                .init(anchorLine: 1, firstOldLine: 3, lines: [NSAttributedString(string: "old middle")]),
-                .init(anchorLine: 2, firstOldLine: 5, lines: [NSAttributedString(string: "old last")])
+                .fixture(anchorLine: 0, firstOldLine: 1, lines: ["old first"]),
+                .fixture(anchorLine: 1, firstOldLine: 3, lines: ["old middle"]),
+                .fixture(anchorLine: 2, firstOldLine: 5, lines: ["old last"])
             ])
         pane.layoutSubtreeIfNeeded()
         let initialHeight = pane.textView.frame.height

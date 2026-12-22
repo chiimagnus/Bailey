@@ -42,7 +42,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
                                  lineCount: rows.count,
                                  ghostBlocks: [0, 2, rows.count].map {
-            .init(anchorLine: $0, firstOldLine: $0 + 1, lines: [NSAttributedString(string: "deleted")])
+            .fixture(anchorLine: $0, firstOldLine: $0 + 1, lines: ["deleted"])
         })
         view.setFixedLayoutRowHeight(style.maximumLineHeight)
         pane.layoutSubtreeIfNeeded()
@@ -179,7 +179,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         let rows = DiffLineSplitter.lines(of: text).lines
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
                     lineCount: rows.count, ghostBlocks: [
-                        .init(anchorLine: 0, firstOldLine: 1, lines: [.init(string: "<main>before</main>")])
+                        .fixture(anchorLine: 0, firstOldLine: 1, lines: ["<main>before</main>"])
                     ])
         view.setFixedLayoutRowHeight(style.maximumLineHeight)
         window.orderFront(nil)
