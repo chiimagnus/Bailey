@@ -364,18 +364,22 @@ nonisolated enum ProjectFileIndex {
         }
     }
 
-    /// Enumerating relative paths avoids the /var versus /private/var alias
-    /// mismatch that would otherwise silently discard every plain-directory file.
+    /// Prefetch file kinds during enumeration instead of re-querying every path.
     private static func enumeratedProjectFiles(
         in root: String, excluding rules: FilesExcludeGlob, exceptionsOnly: Bool = false
     ) -> [File] {
-        guard let enumerator = FileManager.default.enumerator(atPath: root) else { return [] }
+        // Resolve a symlink at the project root, but keep returned paths relative
+        // to the original spelling and let the walker skip symlink descendants.
+        let directoryURL = URL(fileURLWithPath: root, isDirectory: true).resolvingSymlinksInPath()
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: directoryURL, includingPropertiesForKeys: Array(keys), options: .producesRelativePathURLs
+        ) else { return [] }
         var files: [File] = []
-        while let relative = enumerator.nextObject() as? String {
+        while let file = enumerator.nextObject() as? URL {
             if Task.isCancelled { break }
-            let absolute = (root as NSString).appendingPathComponent(relative)
-            guard let values = try? URL(fileURLWithPath: absolute)
-                .resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey]) else { continue }
+            guard let values = try? file.resourceValues(forKeys: keys) else { continue }
+            let relative = file.relativePath
             let directory = values.isDirectory == true
             guard shouldVisit(relative, directory: directory, rules: rules,
                               exceptionsOnly: exceptionsOnly, ignoreCase: true) else {
@@ -383,8 +387,8 @@ nonisolated enum ProjectFileIndex {
                 continue
             }
             guard values.isRegularFile == true else { continue }
-            files.append(File(name: (relative as NSString).lastPathComponent,
-                              relativePath: relative, absolutePath: absolute))
+            files.append(File(name: file.lastPathComponent, relativePath: relative,
+                              absolutePath: (root as NSString).appendingPathComponent(relative)))
         }
         return files
     }

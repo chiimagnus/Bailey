@@ -633,6 +633,29 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
         XCTAssertTrue(result.files.isEmpty)
     }
 
+    func testPlainIndexPreservesSymlinkedRootAndDoesNotFollowChildSymlinks() throws {
+        let directory = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("Real project")
+        let alias = directory.appendingPathComponent("Project alias")
+        let relative = "Bundle.app/Contents/子目录 #?%/谱\n%2F.swift"
+        try write("data", relative, in: root)
+        try write("outside", "neighbor/outside.swift", in: directory)
+        let manager = FileManager.default
+        try manager.createSymbolicLink(at: alias, withDestinationURL: root)
+        try manager.createSymbolicLink(at: root.appendingPathComponent("linked directory"),
+                                       withDestinationURL: directory.appendingPathComponent("neighbor"))
+        try manager.createSymbolicLink(at: root.appendingPathComponent("linked file"),
+                                       withDestinationURL: root.appendingPathComponent(relative))
+        try manager.createSymbolicLink(at: root.appendingPathComponent("missing"),
+                                       withDestinationURL: root.appendingPathComponent("not there"))
+
+        let files = ProjectFileIndex.load(in: alias.path)
+        XCTAssertEqual(files.map(\.relativePath), [relative])
+        XCTAssertEqual(files.first?.name, "谱\n%2F.swift")
+        XCTAssertEqual(files.first?.absolutePath, alias.appendingPathComponent(relative).path)
+    }
+
     func testPlainDirectoryFallbackSkipsVCSMetadataAndHonorsCancellation() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
