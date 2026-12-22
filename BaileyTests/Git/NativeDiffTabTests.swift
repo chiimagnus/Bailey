@@ -7580,6 +7580,102 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertFalse(diff.canSaveWithEncoding, "Staged bytes are read-only")
     }
 
+    func testCompactWorktreeFindReplacesTheOriginalLongLineTailAndSavesExactBytes() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "minified.html"
+        let file = root.appendingPathComponent(name)
+        let originalMarker = "BAILEY_RAW_LONG_LINE_TAIL"
+        let replacement = "BAILEY_SAVED_TAIL_尾🎼"
+        let chunk = #"<span data-k="10">ASCII 日本語 👩🏽‍💻 é שלום</span>"# + "\t"
+        let longLine = String(repeating: chunk, count: ((5 << 20) - 1_024) / chunk.utf8.count)
+        let head = "<html>\r\n" + longLine + "<!--"
+        let tail = "-->\r\n</html>" // Keep the original CRLF and missing final LF.
+        let changed = head + originalMarker + tail
+        let original = head + originalMarker + "-->\r\n<p>gone in worktree</p>\r\n</html>"
+        let changedBytes = Data(changed.utf8)
+        let expected = head + replacement + tail
+        XCTAssertGreaterThan(changedBytes.count, 4 << 20)
+        XCTAssertLessThan(original.utf8.count, 5 << 20)
+        try Data("minified.html -text -filter -working-tree-encoding\n".utf8)
+            .write(to: root.appendingPathComponent(".gitattributes"))
+        try Data(original.utf8).write(to: file)
+        for arguments in [["add", ".gitattributes", name], ["commit", "-qm", "baseline"]] {
+            XCTAssertEqual(GitCommandExecution.run(arguments, in: root.path).status, 0)
+        }
+        let indexedBlob = GitCommandExecution.run(["rev-parse", ":\(name)"], in: root.path)
+        XCTAssertEqual(indexedBlob.status, 0)
+        try changedBytes.write(to: file, options: .atomic)
+
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .split
+        let diff = DiffTab(repoRoot: root.path, path: name, source: .worktree,
+                           untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil, preferences: preferences)
+        defer { diff.retireContent() }
+        diff.autoSaveSuspendedForClose = true
+        try await wait({ diff.canPresentNativeContent && diff.editableBaseline != nil }, timeout: 20)
+        XCTAssertTrue(diff.isEditing && diff.isEditableNow)
+        let window = NSWindow(contentRect: NSRect(x: -920, y: -920, width: 800, height: 390),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let surface = DiffNativeSurface(diff: diff)
+        diff.nativeSurface = surface
+        window.contentView = surface
+        surface.render()
+        let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        XCTAssertEqual(panes.count, 2)
+        let editor = try XCTUnwrap(panes.first(where: { $0.textView.isEditable })?.textView)
+        let baselinePane = try XCTUnwrap(panes.first(where: { !$0.textView.isEditable }))
+        let baseline = baselinePane.textView
+        let viewport = baseline.nativeLayoutManager.textViewportLayoutController
+        XCTAssertNil(viewport.viewportRange)
+        XCTAssertNil(baselinePane.firstVisibleRowIndex)
+        XCTAssertNil(viewport.viewportRange, "Reading an anchor must not lay out the old projection")
+        let font = TerminalFont.editor()
+        let paragraph = DiffTypography.paragraphStyle(for: font)
+        for pane in panes {
+            pane.applyTypography(font: font, paragraphStyle: paragraph,
+                                 textColor: pane.textView.textColor ?? .textColor,
+                                 longLineDisplayWidth: .compact)
+        }
+        surface.layoutSubtreeIfNeeded()
+        XCTAssertTrue(editor.truncatesLongLines)
+        XCTAssertTrue(window.makeFirstResponder(baseline))
+
+        surface.presentFind(replacing: true)
+        let find = diff.textFind
+        XCTAssertTrue(find.target === editor && find.isPresented && find.showsReplace)
+        find.query = originalMarker
+        let requiredRange = (changed as NSString).range(of: originalMarker)
+        XCTAssertGreaterThan(requiredRange.location, 16_384)
+        try await wait({ find.total == 1 && find.currentMatch == requiredRange }, timeout: 12)
+        XCTAssertEqual(editor.selectedRange(), requiredRange)
+        find.replacement = replacement
+        find.replace(all: true)
+        try await wait({ diff.isDirty }, timeout: 12)
+        XCTAssertTrue(editor.truncatesLongLines)
+        XCTAssertEqual(Data(editor.string.utf8), Data(expected.utf8))
+        XCTAssertEqual(try Data(contentsOf: file), changedBytes)
+        await diff.save()
+        XCTAssertNil(diff.saveError)
+        XCTAssertFalse(diff.isDirty)
+        XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
+        let indexAfterSave = GitCommandExecution.run(["rev-parse", ":\(name)"], in: root.path)
+        XCTAssertEqual(indexAfterSave.status, 0)
+        XCTAssertEqual(indexAfterSave.stdout, indexedBlob.stdout)
+
+        find.dismiss()
+        diff.setDiffStyle(.unified)
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        let visible = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        XCTAssertEqual(visible.count, 1)
+        XCTAssertTrue(visible.first?.textView === editor)
+        XCTAssertEqual(Data(editor.string.utf8), Data(expected.utf8))
+    }
+
     func testTextContainingGitBinaryPatchWordsOpensAndSavesInWorktreeDiff() async throws {
         let directory = try repository()
         defer { try? FileManager.default.removeItem(at: directory) }

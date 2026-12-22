@@ -1118,12 +1118,12 @@ enum DiffRowGeometry {
 
 
     static func visibleRows(
-        textView: DiffTextView, decorations: DiffDecorations
+        textView: DiffTextView, decorations: DiffDecorations, layoutIfNeeded: Bool = true
     ) -> [DiffVisibleRow] {
         let layoutManager = textView.nativeLayoutManager
         let contentManager = textView.nativeContentManager
         let viewport = layoutManager.textViewportLayoutController
-        if viewport.viewportRange == nil { viewport.layoutViewport() }
+        if layoutIfNeeded, viewport.viewportRange == nil { viewport.layoutViewport() }
         guard let viewportRange = viewport.viewportRange else { return [] }
 
         let byOffsets = !decorations.lineStartOffsets.isEmpty
@@ -2113,7 +2113,7 @@ final class DiffCodePaneView: NSView {
         guard mode == .review, pendingReviewScroll == nil,
               rowHeight > 0, !decorations.rows.isEmpty else { return }
         let y = scrollOffset.y
-        for row in DiffRowGeometry.visibleRows(textView: textView, decorations: decorations)
+        for row in DiffRowGeometry.visibleRows(textView: textView, decorations: decorations, layoutIfNeeded: false)
         where row.frame.maxY > y + 1 && row.index < decorations.rows.count {
             let source = decorations.rows[row.index]
             if source.oldLine != nil || source.newLine != nil {
@@ -3419,10 +3419,9 @@ final class DiffCodePaneView: NSView {
         applyContentHeightOverride()
     }
 
-    /// First visible row index, for restoring position across folded/full
-    /// presentations and document reloads.
+    /// A reading anchor only exists in the already realized viewport.
     var firstVisibleRowIndex: Int? {
-        DiffRowGeometry.visibleRows(textView: textView, decorations: decorations)
+        DiffRowGeometry.visibleRows(textView: textView, decorations: decorations, layoutIfNeeded: false)
             .first(where: { $0.frame.maxY > scrollView.contentView.bounds.minY + 1 })?
             .index
     }
