@@ -32,6 +32,25 @@ nonisolated struct DiffSourceLines: RandomAccessCollection {
     var startIndex: Int { ends.startIndex }
     var endIndex: Int { ends.endIndex }
 
+    fileprivate func rawRange(at position: Int) -> NSRange {
+        let start = position == 0 ? 0 : ends[position - 1].utf16Offset + 1
+        return NSRange(location: start, length: ends[position].utf16Offset - start)
+    }
+
+    /// Borrow a contiguous range together with its original LF terminators.
+    /// DiffCore's review receives raw rows, not the CRLF-normalized marker index.
+    fileprivate func rawSpan(_ range: Range<Int>) -> Substring {
+        let start = range.lowerBound == 0
+            ? source.startIndex : source.utf8.index(after: ends[range.lowerBound - 1].index)
+        let end = ends[range.upperBound - 1].index
+        return source[start..<(end == source.endIndex ? end : source.utf8.index(after: end))]
+    }
+
+    fileprivate var endsWithLF: Bool {
+        guard let last = ends.last else { return false }
+        return last.index != source.endIndex
+    }
+
     subscript(position: Int) -> DiffSourceLine {
         let end = ends[position]
         let start: End
@@ -1419,9 +1438,9 @@ nonisolated struct DiffComputation {
             oldMissingNewline: core.oldMissingNewline,
             newMissingNewline: core.newMissingNewline,
             revealedLines: revealedLines,
-            appendRight: { right.append($0, text: $1) }
+            appendRight: { right.append($0) }
         )
-        return DiffComputation(unified: unified, splitLeft: left, splitRight: right.document())
+        return DiffComputation(unified: unified, splitLeft: left, splitRight: right.document(old: core.oldLines, new: core.newLines))
     }
 
     /// The editable native document already holds the entire new source.
@@ -1660,26 +1679,55 @@ nonisolated struct DiffComputation {
     }
 
     private struct DocumentBuilder {
-        private var parts: [Substring] = []
         private(set) var rows: [DiffRow] = []
         private(set) var lineStartOffsets: [Int] = []
         private var utf16Length = 0
 
-        mutating func append(_ row: DiffRow, text: Substring) {
+        mutating func append(_ row: DiffRow) {
             lineStartOffsets.append(utf16Length)
             rows.append(row)
-            parts.append(text)
-            utf16Length += text.utf16.count + 1
+            utf16Length += row.sourceRange.length + 1
         }
 
-        func document() -> DiffSideDocument {
-            var rendered = parts.joined(separator: "\n")
-            if !parts.isEmpty { rendered.append("\n") }
-            return DiffSideDocument(
-                text: rendered,
-                rows: rows,
-                lineStartOffsets: lineStartOffsets
-            )
+        func document(old: DiffSourceLines, new: DiffSourceLines) -> DiffSideDocument {
+            func coordinate(_ row: DiffRow) -> Int? {
+                switch row.source {
+                case .old: row.oldLine
+                case .new: row.newLine
+                case .none: nil
+                }
+            }
+            func output(_ text: String) -> DiffSideDocument {
+                return .init(text: text, rows: rows, lineStartOffsets: lineStartOffsets)
+            }
+            // Adjacent rows from the same raw source can share one slice.
+            // Only a separator, filler or source-line gap starts a new part.
+            var parts: [Substring] = []
+            var index = 0
+            while index < rows.count {
+                let row = rows[index]
+                var end = index + 1
+                if let firstLine = coordinate(row) {
+                    while end < rows.count, rows[end].source == row.source,
+                          coordinate(rows[end]) == firstLine + end - index {
+                        end += 1
+                    }
+                    let lines = row.source == .old ? old : new
+                    let range = (firstLine - 1)..<(firstLine - 1 + end - index)
+                    let reachesEOF = range.upperBound == lines.count
+                    if index == 0, end == rows.count, range.lowerBound == 0, reachesEOF,
+                       lines.endsWithLF {
+                        return output(lines.source)
+                    }
+                    parts.append(lines.rawSpan(range))
+                    if reachesEOF && !lines.endsWithLF { parts.append("\n") }
+                } else {
+                    while end < rows.count, rows[end].source == .none { end += 1 }
+                    parts.append(String(repeating: "\n", count: end - index)[...])
+                }
+                index = end
+            }
+            return output(parts.joined())
         }
     }
 
@@ -1709,11 +1757,10 @@ nonisolated struct DiffComputation {
                                     oldLine: oldStart + offset + 1,
                                     newLine: newIndex + 1,
                                     source: .new,
-                                    sourceRange: newLines[newIndex].utf16Range,
+                                    sourceRange: newLines.rawRange(at: newIndex),
                                     emphasis: [],
                                     missingNewline: false
-                                ),
-                                text: newLines[newIndex].text
+                                )
                             )
                         }
                     case .fold(let hidden, let direction):
@@ -1721,8 +1768,7 @@ nonisolated struct DiffComputation {
                             collapsedRow(
                                 baselineRange: (oldStart + hidden.lowerBound)..<(oldStart + hidden.upperBound),
                                 direction: direction
-                            ),
-                            text: ""
+                            )
                         )
                     }
                 }
@@ -1734,11 +1780,10 @@ nonisolated struct DiffComputation {
                             oldLine: oldIndex + 1,
                             newLine: nil,
                             source: .old,
-                            sourceRange: oldLines[oldIndex].utf16Range,
+                            sourceRange: oldLines.rawRange(at: oldIndex),
                             emphasis: block.oldEmphasis[oldIndex] ?? [],
                             missingNewline: oldMissingNewline && oldIndex == oldLines.count - 1
-                        ),
-                        text: oldLines[oldIndex].text
+                        )
                     )
                 }
                 for newIndex in block.inserts {
@@ -1748,22 +1793,21 @@ nonisolated struct DiffComputation {
                             oldLine: nil,
                             newLine: newIndex + 1,
                             source: .new,
-                            sourceRange: newLines[newIndex].utf16Range,
+                            sourceRange: newLines.rawRange(at: newIndex),
                             emphasis: block.newEmphasis[newIndex] ?? [],
                             missingNewline: newMissingNewline && newIndex == newLines.count - 1
-                        ),
-                        text: newLines[newIndex].text
+                        )
                     )
                 }
             }
         }
-        return builder.document()
+        return builder.document(old: oldLines, new: newLines)
     }
 
     private static func buildSplitLeft(
         blocks: DiffBlocks, oldLines: DiffSourceLines, newLines: DiffSourceLines,
         oldMissingNewline: Bool, newMissingNewline: Bool,
-        revealedLines: [Range<Int>]?, appendRight: ((DiffRow, Substring) -> Void)?
+        revealedLines: [Range<Int>]?, appendRight: ((DiffRow) -> Void)?
     ) -> DiffSideDocument {
         var left = DocumentBuilder()
 
@@ -1796,11 +1840,10 @@ nonisolated struct DiffComputation {
                                     oldLine: oldIndex + 1,
                                     newLine: newIndex + 1,
                                     source: .old,
-                                    sourceRange: oldLines[oldIndex].utf16Range,
+                                    sourceRange: oldLines.rawRange(at: oldIndex),
                                     emphasis: [],
                                     missingNewline: false
-                                ),
-                                text: oldLines[oldIndex].text
+                                )
                             )
                             appendRight?(
                                 DiffRow(
@@ -1808,11 +1851,10 @@ nonisolated struct DiffComputation {
                                     oldLine: oldIndex + 1,
                                     newLine: newIndex + 1,
                                     source: .new,
-                                    sourceRange: newLines[newIndex].utf16Range,
+                                    sourceRange: newLines.rawRange(at: newIndex),
                                     emphasis: [],
                                     missingNewline: false
-                                ),
-                                newLines[newIndex].text
+                                )
                             )
                         }
                     case .fold(let hidden, let direction):
@@ -1821,8 +1863,8 @@ nonisolated struct DiffComputation {
                             baselineRange: (oldStart + hidden.lowerBound)..<(oldStart + hidden.upperBound),
                             direction: direction
                         )
-                        left.append(separator, text: "")
-                        appendRight?(separator, "")
+                        left.append(separator)
+                        appendRight?(separator)
                     }
                 }
             case .block(let block):
@@ -1836,14 +1878,13 @@ nonisolated struct DiffComputation {
                                 oldLine: oldIndex + 1,
                                 newLine: nil,
                                 source: .old,
-                                sourceRange: oldLines[oldIndex].utf16Range,
+                                sourceRange: oldLines.rawRange(at: oldIndex),
                                 emphasis: block.oldEmphasis[oldIndex] ?? [],
                                 missingNewline: oldMissingNewline && oldIndex == oldLines.count - 1
-                            ),
-                            text: oldLines[oldIndex].text
+                            )
                         )
                     } else {
-                        left.append(filler(), text: "")
+                        left.append(filler())
                     }
                     if rowOffset < block.inserts.count {
                         let newIndex = block.inserts[rowOffset]
@@ -1853,18 +1894,17 @@ nonisolated struct DiffComputation {
                                 oldLine: nil,
                                 newLine: newIndex + 1,
                                 source: .new,
-                                sourceRange: newLines[newIndex].utf16Range,
+                                sourceRange: newLines.rawRange(at: newIndex),
                                 emphasis: block.newEmphasis[newIndex] ?? [],
                                 missingNewline: newMissingNewline && newIndex == newLines.count - 1
-                            ),
-                            newLines[newIndex].text
+                            )
                         )
                     } else {
-                        appendRight?(filler(), "")
+                        appendRight?(filler())
                     }
                 }
             }
         }
-        return left.document()
+        return left.document(old: oldLines, new: newLines)
     }
 }

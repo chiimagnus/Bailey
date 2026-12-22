@@ -22,6 +22,66 @@ class DiffEngineFixture: XCTestCase {
 }
 
 final class DiffEngineTests: DiffEngineFixture {
+    func testReviewRendersBorrowedSourceRunsWithExactBytesAndOffsets() throws {
+        let common = (1...45).map { "同一行 \($0) 🎼\r\n" }
+        let before = common[..<22].joined() + "老🐈\u{2028}e\u{301}\r\n\r\n"
+        let after = common[22...].joined()
+        let pairs = [
+            ("", ""), ("", "新增🎹\r\n\n尾巴"), ("删除\r\n行\r", ""),
+            ("same\r\nlast\r\n", "same\r\nlast\r"),
+            ("café\r\n尾\u{2028}行", "cafe\u{301}\r\n尾\u{2028}行"),
+            (before + "older\r\n" + after, before + "new\n变化\r\n" + after),
+            (common.joined(), common.joined()),
+        ]
+
+        for (old, new) in pairs {
+            for materialized in [true, false] {
+                let oldStore = NSTextStorage(string: old)
+                let newStore = NSTextStorage(string: new)
+                let core = DiffCore.compute(oldText: materialized ? old : oldStore.string,
+                                            newText: materialized ? new : newStore.string)
+                let rawBefore = old as NSString
+                let rawAfter = new as NSString
+                func check(_ projection: DiffSideDocument) {
+                    var expected = ""
+                    var cursor = 0
+                    XCTAssertEqual(projection.lineStartOffsets.count, projection.rows.count)
+                    for (index, row) in projection.rows.enumerated() {
+                        let slice: String
+                        switch row.source {
+                        case .old: slice = rawBefore.substring(with: row.sourceRange)
+                        case .new: slice = rawAfter.substring(with: row.sourceRange)
+                        case .none:
+                            XCTAssertTrue(row.kind == .collapsed || row.kind == .filler)
+                            slice = ""
+                        }
+                        XCTAssertEqual(projection.lineStartOffsets[index], cursor)
+                        XCTAssertEqual(DiffSideDocument.rowIndex(in: projection.lineStartOffsets, at: cursor), index)
+                        expected += slice + "\n"
+                        cursor += slice.utf16.count + 1
+                    }
+                    XCTAssertTrue(projection.text.utf8.elementsEqual(expected.utf8),
+                                  "Projection must preserve exact CR/LF and canonically distinct Unicode bytes")
+                }
+                let layouts: [[Range<Int>]?] = [nil, [], [4..<11, 25..<36]]
+                for revealed in layouts {
+                    let result = DiffComputation.review(core: core, revealedLines: revealed)
+                    check(result.unified)
+                    check(result.splitLeft)
+                    check(result.splitRight)
+                    check(DiffComputation.unifiedReview(core: core, revealedLines: revealed))
+                    let editing = DiffComputation.editing(core: core, revealedLines: revealed, split: true)
+                    check(try XCTUnwrap(editing.split).left)
+                }
+                if old.utf8.elementsEqual(new.utf8) {
+                    let unfolded = DiffComputation.review(core: core, revealedLines: nil)
+                    XCTAssertTrue(unfolded.splitLeft.text.utf8.elementsEqual(old.utf8))
+                    XCTAssertTrue(unfolded.splitRight.text.utf8.elementsEqual(new.utf8))
+                }
+            }
+        }
+    }
+
     func testSharedTokenIntralineBoundaryKeepsExactEmphasis() throws {
         for tokenCount in [399, 400, 401] {
             let changedCount = tokenCount / 2
