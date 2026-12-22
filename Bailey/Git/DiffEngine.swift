@@ -1394,13 +1394,13 @@ nonisolated struct DiffComputation {
         let split: Split?
     }
 
-    /// Read-only save conflict comparison uses the same rows and emphasis,
-    /// without allocating the split and editable projections it never shows.
-    static func unifiedReview(core: DiffCore) -> DiffSideDocument {
+    /// Save conflicts and a normalized Review beside the raw editor only use Unified.
+    static func unifiedReview(core: DiffCore, revealedLines: [Range<Int>]? = nil) -> DiffSideDocument {
         buildUnified(blocks: DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines),
                      oldLines: core.oldLines, newLines: core.newLines,
-                     oldMissingNewline: core.oldMissingNewline, newMissingNewline: core.newMissingNewline,
-                     revealedLines: nil)
+                     oldMissingNewline: core.oldMissingNewline,
+                     newMissingNewline: core.newMissingNewline,
+                     revealedLines: revealedLines)
     }
 
     /// Revealed ranges are anchored to the immutable original file.

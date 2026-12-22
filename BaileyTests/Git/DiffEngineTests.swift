@@ -1099,9 +1099,9 @@ extension DiffEditFold {
 }
 
 extension DiffDisplay {
-    /// Assertions about source mapping may project the accepted core in the test.
-    /// A normal editable tab never constructs or retains these unused documents.
+    /// Tests that need both layouts can project the accepted core even when its
+    /// native presentation only uses a raw editor or a normalized Unified.
     @MainActor var computation: DiffComputation {
-        review ?? .review(core: core, revealedLines: [])
+        review?.layouts ?? .review(core: core, revealedLines: [])
     }
 }

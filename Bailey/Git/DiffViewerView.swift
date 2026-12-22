@@ -55,12 +55,38 @@ enum DiffLayoutStyle: String {
 /// change this identity or reinstall a native review document.
 @MainActor
 final class DiffDisplay {
+    nonisolated enum Review: Sendable {
+        enum Kind: Sendable, Equatable { case normalized, selectable }
+
+        case normalized(DiffSideDocument)
+        case selectable(DiffComputation)
+
+        var kind: Kind {
+            switch self {
+            case .normalized: .normalized
+            case .selectable: .selectable
+            }
+        }
+
+        var unified: DiffSideDocument {
+            switch self {
+            case .normalized(let document): document
+            case .selectable(let comparison): comparison.unified
+            }
+        }
+
+        var layouts: DiffComputation? {
+            guard case .selectable(let comparison) = self else { return nil }
+            return comparison
+        }
+    }
+
     let id = UUID()
     let core: DiffCore
-    let review: DiffComputation?
+    let review: Review?
     let hunks: [GitDiffHunk]
 
-    fileprivate init(core: DiffCore, review: DiffComputation?, hunks: [GitDiffHunk]) {
+    fileprivate init(core: DiffCore, review: Review?, hunks: [GitDiffHunk]) {
         self.core = core
         self.review = review
         self.hunks = hunks
@@ -297,6 +323,10 @@ final class DiffTab: nonisolated Identifiable {
     }
     /// A non-invertible clean filter needs Git's canonical Review alongside the raw editor.
     var showsCanonicalComparison: Bool { isEditing && editComparisonOld != nil }
+    private var reviewKind: DiffDisplay.Review.Kind? {
+        if !isEditing { return .selectable }
+        return showsCanonicalComparison ? .normalized : nil
+    }
 
     private nonisolated static let maxBytes = 5 << 20
     @ObservationIgnored private var savedNewContent = ""
@@ -876,6 +906,7 @@ final class DiffTab: nonisolated Identifiable {
                 self.nativeSurface?.setWorktreeEditable(false)
                 return
             }
+            let previousReviewKind = self.reviewKind
             self.hasLoadedContent = true
             self.isUnmerged = result.unmerged
             self.isEditable = result.editable
@@ -904,8 +935,11 @@ final class DiffTab: nonisolated Identifiable {
                 || result.encodingOnlyChange != nil
             self.rawBaselineSyntax = rawBaseline.input
             self.newContent = result.new
-            let needsReview = !self.isEditing || self.showsCanonicalComparison
-            let changedPresentation = self.display.map { ($0.review != nil) != needsReview } ?? false
+            let reviewKind = self.reviewKind
+            // An accepted editability change must cancel an older projection
+            // even when its first result has not reached display yet.
+            let changedPresentation = previousReviewKind != reviewKind
+                || (self.display.map { $0.review?.kind != reviewKind } ?? false)
             if changed || changedPresentation {
                 if baselineChanged { self.revealedOldLines.removeAll() }
                 self.editFoldsReady = false
@@ -1053,7 +1087,7 @@ final class DiffTab: nonisolated Identifiable {
         let before = comparisonOld
         let after = comparisonNew
         let revealed = revealedOldLines
-        let needsReview = !isEditing || showsCanonicalComparison
+        let reviewKind = self.reviewKind
         let supportsHunks = hunkSnapshot != nil
         let coreTask = Task.detached(priority: .userInitiated) { () -> DiffCore? in
             guard !Task.isCancelled else { return nil }
@@ -1070,12 +1104,17 @@ final class DiffTab: nonisolated Identifiable {
                 }
             }
             guard let core = await coreTask.value, !Task.isCancelled else { return }
-            let review: DiffComputation?
-            if needsReview {
-                guard let computation = await Self.runBackgroundDiffWork({
-                    DiffComputation.review(core: core, revealedLines: revealed)
+            let review: DiffDisplay.Review?
+            if let reviewKind {
+                guard let projection = await Self.runBackgroundDiffWork({
+                    switch reviewKind {
+                    case .normalized:
+                        DiffDisplay.Review.normalized(DiffComputation.unifiedReview(core: core, revealedLines: revealed))
+                    case .selectable:
+                        DiffDisplay.Review.selectable(DiffComputation.review(core: core, revealedLines: revealed))
+                    }
                 }) else { return }
-                review = computation
+                review = projection
             } else {
                 review = nil
             }

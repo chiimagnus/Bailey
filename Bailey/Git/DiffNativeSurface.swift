@@ -75,8 +75,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         guard let display = diff.display, pane.renderedDisplayID == display.id,
               let review = display.review else { return nil }
         if pane === unifiedPane { return review.unified }
-        if pane === leftPane { return review.splitLeft }
-        return pane === rightPane ? review.splitRight : nil
+        if pane === leftPane { return review.layouts?.splitLeft }
+        return pane === rightPane ? review.layouts?.splitRight : nil
     }
 
     private func navigationIndex(for input: DiffSyntaxInput) async -> MarkdownNavigationIndex? {
@@ -493,9 +493,9 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             return
         }
         guard let review = diff.display?.review else { return }
-        let split = diff.preferences.diffStyle == .split
-        let pane = split ? rightPane : unifiedPane
-        let rows = split ? review.splitRight.rows : review.unified.rows
+        let split = diff.preferences.diffStyle == .split ? review.layouts : nil
+        let pane = split == nil ? unifiedPane : rightPane
+        let rows = split?.splitRight.rows ?? review.unified.rows
         guard let index = pane?.firstVisibleRowIndex, index < rows.count else { return }
         for row in rows[index...] where row.oldLine != nil || row.newLine != nil {
             pendingAnchor = (row.oldLine, row.newLine)
@@ -518,7 +518,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
         let plain = diff.source.isPlainRevision
         let canonical = editing && diff.showsCanonicalComparison && diff.display?.review != nil
         let editableSplit = editing && split && !diff.showsCanonicalComparison && diff.editableBaseline != nil
-        let reviewSplit = !editing && split && !plain
+        let reviewLayouts = !editing && split && !plain ? diff.display?.review?.layouts : nil
+        let reviewSplit = reviewLayouts != nil
 
         if !editableSplit { editPane?.onScroll = nil }
         if !reviewSplit { rightPane?.onScroll = nil }
@@ -575,19 +576,19 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
                 }
             }
         } else if let display = diff.display, let review = display.review {
-            if split {
+            if let layouts = reviewLayouts {
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 let right = rightPane ?? makeSplitPane(side: .newOnly)
                 _ = ensureDivider()
-                apply(review.splitLeft,
+                apply(layouts.splitLeft,
                       id: display.id, to: left, font: font, style: style, palette: palette,
                       longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
-                apply(review.splitRight,
+                apply(layouts.splitRight,
                       id: display.id, to: right, font: font, style: style, palette: palette,
                       longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 left.onScroll = { [weak right] offset in right?.setScrollOffset(offset) }
                 right.onScroll = { [weak left] offset in left?.setScrollOffset(offset) }
-                restoreAnchor(to: right, rows: review.splitRight.rows)
+                restoreAnchor(to: right, rows: layouts.splitRight.rows)
                 left.setScrollOffset(right.scrollOffset)
             } else {
                 let pane = unifiedPane ?? makeUnifiedPane()
@@ -598,10 +599,10 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             }
         }
 
-        unifiedPane?.isHidden = editing ? !canonical : split || plain
-        leftPane?.isHidden = editing ? !editableSplit : !split || plain
-        rightPane?.isHidden = editing || !split || plain
-        divider?.isHidden = editing ? !(canonical || editableSplit) : !split || plain
+        unifiedPane?.isHidden = editing ? !canonical : reviewSplit || plain
+        leftPane?.isHidden = editing ? !editableSplit : !reviewSplit
+        rightPane?.isHidden = !reviewSplit
+        divider?.isHidden = editing ? !(canonical || editableSplit) : !reviewSplit
         editPane?.isHidden = !(editing || plain)
         let activeIDs = Set([diff.syntaxInput(.old)?.id, diff.syntaxInput(.new)?.id,
                              diff.syntaxInput(.editOld)?.id, rawNavigationInput?.id].compactMap { $0 })
@@ -613,7 +614,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             pane.textView.linkHoverStatus = linkHoverStatus
             pane.textView.hoverWorkspace = diff.workspaceIdentity
         }
-        updateHunkActions(editing: editing, split: split)
+        updateHunkActions(editing: editing, split: reviewSplit)
         if let divider {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 divider.layer?.backgroundColor = Theme.divider.cgColor
@@ -656,7 +657,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
                 let id = snapshot.id
                 let displayID = display.id
                 pane.setHunkActions(snapshotID: id, displayID: displayID, actions: snapshot.actions,
-                                    hunks: display.hunks, splitBaselineRows: split ? display.review?.splitLeft.rows : nil) { [weak diff] action, hunk in
+                                    hunks: display.hunks, splitBaselineRows: split ? display.review?.layouts?.splitLeft.rows : nil) { [weak diff] action, hunk in
                     guard let diff, diff.display?.id == displayID,
                           let request = diff.hunkRequest(action, hunk: hunk),
                           request.snapshot.id == id else { return }

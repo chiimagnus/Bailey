@@ -223,13 +223,17 @@ private actor StagedTransitionBackend: WorkspaceBackend {
     }
 }
 
-/// Exercises real Git objects and patches while supplying a Windows ANSI code page.
-private struct WindowsCodePageGitBackend: WorkspaceBackend {
+/// Use real Git and files with the platform metadata a test needs to control.
+private struct LocalDiffGitBackend: WorkspaceBackend {
+    var windowsCodePage = false
+    var statAvailable: @Sendable (String) -> Bool = { _ in true }
+
     func list(directory: String) async throws -> [WorkspaceEntry] {
         try await LocalWorkspaceBackend.shared.list(directory: directory)
     }
     func stat(path: String) async throws -> WorkspaceStat? {
-        try await LocalWorkspaceBackend.shared.stat(path: path)
+        guard statAvailable(path) else { return nil }
+        return try await LocalWorkspaceBackend.shared.stat(path: path)
     }
     func readSymlinkDestination(path: String) async throws -> String? {
         try await LocalWorkspaceBackend.shared.readSymlinkDestination(path: path)
@@ -262,7 +266,7 @@ private struct WindowsCodePageGitBackend: WorkspaceBackend {
         argv: [String], cwd: String?, env: [String: String]?,
         stdin: Data?, timeout: TimeInterval?
     ) async throws -> WorkspaceRunResult {
-        if argv.first == "powershell.exe" {
+        if windowsCodePage, argv.first == "powershell.exe" {
             return .init(status: 0, stdout: Data("936\n".utf8), stderr: Data())
         }
         let executable = argv.first == "git" ? ["/usr/bin/git"] + argv.dropFirst() : argv
@@ -7296,7 +7300,7 @@ final class NativeDiffTabTests: XCTestCase {
         try XCTUnwrap(TextFileEncoding.gbk.encoded(new)).write(to: path)
         let tab = DiffTab(
             repoRoot: directory.path, path: name, source: .worktree,
-            untracked: false, origPath: nil, backend: WindowsCodePageGitBackend(),
+            untracked: false, origPath: nil, backend: LocalDiffGitBackend(windowsCodePage: true),
             workspaceIdentity: "ssh:windows", preferences: try isolatedPreferences()
         )
         try await wait { !tab.isLoading }
@@ -7518,7 +7522,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(GitCommandExecution.run(["add", "abaqus.rpy"], in: directory.path).status, 0)
         try XCTUnwrap(TextFileEncoding.gbk.encoded(worktreeText)).write(to: path)
 
-        let backend = WindowsCodePageGitBackend()
+        let backend = LocalDiffGitBackend(windowsCodePage: true)
         let staged = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .staged,
             untracked: false, origPath: nil, backend: backend,
@@ -7566,7 +7570,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(GitCommandExecution.run(["add", "abaqus.rpy"], in: directory.path).status, 0)
         let diff = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .staged,
-            untracked: false, origPath: nil, backend: WindowsCodePageGitBackend(),
+            untracked: false, origPath: nil, backend: LocalDiffGitBackend(windowsCodePage: true),
             workspaceIdentity: "ssh:windows", preferences: try isolatedPreferences()
         )
         try await wait({ !diff.isLoading && diff.display != nil }, timeout: 30)
@@ -9903,10 +9907,15 @@ final class NativeDiffTabTests: XCTestCase {
                              untracked: false, origPath: nil,
                              backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
                              preferences: prefs)
+        let statVisible = OSAllocatedUnfairLock(initialState: true)
+        let filteredPath = lines.path
+        let backend = LocalDiffGitBackend(statAvailable: { path in
+            path != filteredPath || statVisible.withLock { $0 }
+        })
         let filtered = DiffTab(repoRoot: root.path, path: "lines.txt", source: .worktree,
                                untracked: false, origPath: nil,
-                               backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
-                               preferences: prefs)
+                               backend: backend, workspaceIdentity: nil, preferences: prefs)
+        defer { filtered.retireContent() }
         try await wait { !simple.isLoading && !filtered.isLoading }
         XCTAssertNil(simple.error)
         XCTAssertNil(filtered.error)
@@ -9935,11 +9944,45 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(filtered.newContent, "changed\nTRANSIENT\n",
                        "Editable buffer must remain the original unfiltered worktree bytes")
         let visible = try XCTUnwrap(filtered.display)
-        XCTAssertEqual(visible.computation.unified.rows.filter { $0.kind == .removed }.count, 1)
-        XCTAssertEqual(visible.computation.unified.rows.filter { $0.kind == .added }.count, 1)
-        XCTAssertTrue(visible.computation.unified.text.contains("changed"))
-        XCTAssertFalse(visible.computation.unified.text.contains("TRANSIENT"),
+        let review = try XCTUnwrap(visible.review)
+        XCTAssertEqual(review.kind, .normalized)
+        XCTAssertNil(review.layouts)
+        XCTAssertEqual(review.unified.rows.filter { $0.kind == .removed }.count, 1)
+        XCTAssertEqual(review.unified.rows.filter { $0.kind == .added }.count, 1)
+        XCTAssertTrue(review.unified.text.contains("changed"))
+        XCTAssertFalse(review.unified.text.contains("TRANSIENT"),
                        "Review must show exactly the Git-cleaned comparison")
+        let surface = filtered.mountNativeSurface()
+        for style in [DiffLayoutStyle.split, .unified, .split] {
+            prefs.diffStyle = style
+            surface.render()
+            let visible = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+            XCTAssertEqual(Set(visible.compactMap { $0.textView.accessibilityIdentifier() }),
+                           ["bailey.diff.canonical", "bailey.diff.worktree"])
+            XCTAssertEqual(visible.first { $0.textView.accessibilityIdentifier() == "bailey.diff.canonical" }?.textView.string,
+                           review.unified.text)
+        }
+        let editablePane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+            $0.textView.accessibilityIdentifier() == "bailey.diff.worktree"
+        })
+        statVisible.withLock { $0 = false }
+        filtered.reload()
+        try await wait { !filtered.isLoading && filtered.display?.review?.kind == .selectable }
+        XCTAssertFalse(filtered.isEditing)
+        XCTAssertNotNil(filtered.display?.review?.layouts)
+        surface.render()
+        XCTAssertTrue(editablePane.isHidden)
+        let readOnlyPanes = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        XCTAssertEqual(Set(readOnlyPanes.compactMap { $0.textView.accessibilityIdentifier() }),
+                       ["bailey.diff.baseline", "bailey.diff.readonly-new"])
+
+        statVisible.withLock { $0 = true }
+        filtered.reload()
+        try await wait { !filtered.isLoading && filtered.display?.review?.kind == .normalized }
+        surface.render()
+        XCTAssertFalse(editablePane.isHidden)
+        XCTAssertNil(filtered.display?.review?.layouts)
+        XCTAssertEqual(editablePane.textView.string, "changed\nTRANSIENT\n")
         XCTAssertEqual(filtered.editedNewContent, "changed\nTRANSIENT\n")
         XCTAssertEqual(try Data(contentsOf: lines), Data("changed\nTRANSIENT\n".utf8))
     }
@@ -10334,11 +10377,12 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(filtered.newContent, "changed\nTRANSIENT\n")
             XCTAssertTrue(filtered.hasChanges)
             try await wait({ filtered.display != nil }, timeout: 30)
-            let review = try XCTUnwrap(filtered.display)
-            XCTAssertTrue(review.computation.unified.text.contains("changed"))
-            XCTAssertFalse(review.computation.unified.text.contains("TRANSIENT"))
-            XCTAssertEqual(review.computation.unified.rows.filter { $0.kind == .removed }.count, 1)
-            XCTAssertEqual(review.computation.unified.rows.filter { $0.kind == .added }.count, 1)
+            let review = try XCTUnwrap(filtered.display?.review)
+            XCTAssertEqual(review.kind, .normalized)
+            XCTAssertTrue(review.unified.text.contains("changed"))
+            XCTAssertFalse(review.unified.text.contains("TRANSIENT"))
+            XCTAssertEqual(review.unified.rows.filter { $0.kind == .removed }.count, 1)
+            XCTAssertEqual(review.unified.rows.filter { $0.kind == .added }.count, 1)
 
             XCTAssertTrue(filtered.isEditing)
             try replaceNativeDiffText(filtered, with: "changed again\nTRANSIENT\n")
@@ -10349,10 +10393,10 @@ final class NativeDiffTabTests: XCTestCase {
             try await wait({
                 !filtered.isLoading && !filtered.isDirty
                     && filtered.newContent == "changed again\nTRANSIENT\n"
-                    && filtered.display?.computation.unified.text.contains("changed again") == true
+                    && filtered.display?.review?.unified.text.contains("changed again") == true
             }, timeout: 90)
             XCTAssertNil(filtered.error)
-            XCTAssertEqual(filtered.display?.computation.unified.rows.filter {
+            XCTAssertEqual(filtered.display?.review?.unified.rows.filter {
                 $0.kind == .added
             }.count, 1)
             let after = try await execute(["git", "diff", "--numstat", "--", "filtered.txt"])
