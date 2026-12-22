@@ -237,6 +237,8 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
                      file("notes/Café.md"), file("备注/工作区.swift")] + duplicates
         let basename = await CommandPaletteView.rankFiles(in: mixed, pattern: "needle")
         XCTAssertEqual(basename.map(\.relativePath), (1...50).map { "Layer\($0)/needle.swift" })
+        let otherOrder = await CommandPaletteView.rankFiles(in: Array(mixed.reversed()), pattern: "needle")
+        XCTAssertEqual(otherOrder.map(\.relativePath), basename.map(\.relativePath))
 
         let withFallback = [file("needle-directory/other.swift"), file("notes/needle.swift")]
         let ranked = await CommandPaletteView.rankFiles(in: withFallback, pattern: "NEEDLE")
@@ -354,8 +356,10 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
                 XCTAssertNil(found, query)
             }
         }
-        XCTAssertEqual(ProjectFileIndex.load(in: root.path, excluding: rules).map(\.relativePath),
-                       index.map(\.relativePath), "Exact lookup cannot mutate the search index or Git")
+        let afterLookup = ProjectFileIndex.load(in: root.path, excluding: rules)
+        XCTAssertEqual(afterLookup.count, index.count)
+        XCTAssertEqual(Set(afterLookup.map(\.relativePath)), Set(index.map(\.relativePath)),
+                       "Exact lookup cannot mutate the search index or Git")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("injected").path))
     }
 
@@ -509,7 +513,8 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
             in: root.path, backend: LocalWorkspaceBackend.shared
         )
         XCTAssertFalse(result.limited)
-        XCTAssertEqual(result.files.map(\.relativePath), ["src/code.swift", "top.txt"])
+        XCTAssertEqual(result.files.count, 2)
+        XCTAssertEqual(Set(result.files.map(\.relativePath)), ["src/code.swift", "top.txt"])
     }
 
     func testRemoteRootAndHomeAreNotIndexed() async throws {
@@ -664,8 +669,10 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
         try write("internal", ".git/objects/private", in: root)
 
         let files = ProjectFileIndex.load(in: root.path)
-        XCTAssertEqual(files.map(\.relativePath), ["b.swift", "nested/a.swift"])
-        XCTAssertEqual(files.first?.absolutePath, root.appendingPathComponent("b.swift").path)
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(Set(files.map(\.relativePath)), ["b.swift", "nested/a.swift"])
+        XCTAssertEqual(files.first { $0.relativePath == "b.swift" }?.absolutePath,
+                       root.appendingPathComponent("b.swift").path)
 
         let cancelled = await Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }

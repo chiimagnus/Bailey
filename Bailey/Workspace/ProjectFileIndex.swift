@@ -113,7 +113,7 @@ nonisolated enum ProjectFileIndex {
             limited = restored.limited
         }
         guard !Task.isCancelled else { throw CancellationError() }
-        return RemoteResult(files: sorted(files), limited: limited)
+        return RemoteResult(files: files, limited: limited)
     }
 
     /// Exact relative lookup is independent of exclusions, as in VS Code Quick Open.
@@ -306,7 +306,7 @@ nonisolated enum ProjectFileIndex {
             if limited { break }
         }
         if !queue.isEmpty { limited = true }
-        return RemoteResult(files: sorted(files), limited: limited)
+        return RemoteResult(files: files, limited: limited)
     }
 
     static func gitDirectory(in root: String) -> String? {
@@ -318,13 +318,13 @@ nonisolated enum ProjectFileIndex {
 
     static func load(in root: String, excluding rules: FilesExcludeGlob = .defaults) -> [File] {
         guard let paths = gitProjectFilePaths(in: root) else {
-            return sorted(enumeratedProjectFiles(in: root, excluding: rules))
+            return enumeratedProjectFiles(in: root, excluding: rules)
         }
         let files = projectFiles(for: paths, in: root, excluding: rules)
-        guard rules.hasExceptions, !Task.isCancelled else { return sorted(files) }
+        guard rules.hasExceptions, !Task.isCancelled else { return files }
         // Git does not report ignored files. Only the exception route walks
         // outside the Git candidate set; the ordinary index stays Git-backed.
-        return sorted(merging(files, with: enumeratedProjectFiles(in: root, excluding: rules, exceptionsOnly: true)))
+        return merging(files, with: enumeratedProjectFiles(in: root, excluding: rules, exceptionsOnly: true))
     }
 
     /// Include tracked and non-ignored untracked files, even when one
@@ -405,7 +405,4 @@ nonisolated enum ProjectFileIndex {
         return files + restored.filter { !known.contains($0.relativePath) }
     }
 
-    private static func sorted(_ files: [File]) -> [File] {
-        files.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
-    }
 }
