@@ -401,8 +401,9 @@ nonisolated enum DiffEngine {
         return result
     }
 
-    /// Don't pay for an owned UTF-8 copy, or mistake normalized String
-    /// equality for exact decoded bytes. Foreign storage keeps the scalar-safe fallback.
+    /// Compare exact decoded bytes, not normalized String equality.
+    /// Compare the UTF-16 view of Cocoa storage to avoid scalar-by-scalar
+    /// UTF-8 transcoding. Both encodings preserve the exact scalar sequence.
     static func haveSameUTF8<First: StringProtocol, Second: StringProtocol>(
         _ first: First, _ second: Second
     ) -> Bool {
@@ -413,7 +414,7 @@ nonisolated enum DiffEngine {
                 return a.isEmpty || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0
             }
         }) ?? nil { return equal }
-        return lhs.elementsEqual(rhs)
+        return first.utf16.elementsEqual(second.utf16)
     }
 
     private struct Context {

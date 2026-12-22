@@ -22,6 +22,32 @@ class DiffEngineFixture: XCTestCase {
 }
 
 final class DiffEngineTests: DiffEngineFixture {
+    func testExactDecodedComparisonPreservesForeignUnicodeAndSurrogateRepair() {
+        let sample = String(repeating: "café 👩🏽‍💻\u{2028}\u{0000}\r\n", count: 257)
+        let first = NSTextStorage(string: sample)
+        let second = NSTextStorage(string: sample)
+        let decomposed = NSTextStorage(string: sample.replacingOccurrences(of: "é", with: "e\u{301}"))
+        let foreign = first.string
+        XCTAssertNil(foreign.utf8.withContiguousStorageIfAvailable { _ in true },
+                     "The fixture must exercise Cocoa's non-contiguous encoding")
+        XCTAssertTrue(DiffEngine.haveSameUTF8(foreign, second.string))
+        XCTAssertTrue(DiffEngine.haveSameUTF8(foreign[...], sample[...]))
+        XCTAssertFalse(DiffEngine.haveSameUTF8(foreign, decomposed.string))
+        XCTAssertFalse(DiffEngine.haveSameUTF8(foreign[...], decomposed.string[...]))
+
+        // Cocoa can preserve an unpaired surrogate after editing one half of
+        // a pair. Swift's encoding views both decode it to U+FFFD.
+        let raw = NSMutableString(string: "line 😀 end")
+        raw.deleteCharacters(in: NSRange(location: 5, length: 1))
+        let copied = raw.copy() as! NSString
+        XCTAssertEqual(copied.character(at: 5), 0xDE00)
+        let repaired = copied as String
+        let replacement = "line \u{FFFD} end"
+        XCTAssertTrue(repaired.utf8.elementsEqual(replacement.utf8))
+        XCTAssertTrue(DiffEngine.haveSameUTF8(repaired, replacement))
+        XCTAssertFalse(DiffEngine.haveSameUTF8(repaired, "line X end"))
+    }
+
     func testReviewRendersBorrowedSourceRunsWithExactBytesAndOffsets() throws {
         let common = (1...45).map { "同一行 \($0) 🎼\r\n" }
         let before = common[..<22].joined() + "老🐈\u{2028}e\u{301}\r\n\r\n"
