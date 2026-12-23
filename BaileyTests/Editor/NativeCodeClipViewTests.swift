@@ -1,9 +1,41 @@
 import AppKit
+import ObjectiveC
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class NativeCodeClipViewTests: XCTestCase {
+    func testConcurrentScrollingUsesAppKitsDocumentAccessors() throws {
+        for selector in [#selector(getter: NSClipView.documentView), #selector(setter: NSClipView.documentView)] {
+            let appKit = try XCTUnwrap(class_getInstanceMethod(NSClipView.self, selector))
+            let editor = try XCTUnwrap(class_getInstanceMethod(NativeCodeClipView.self, selector))
+            // AppKit reads documentView on its concurrent event queue, not
+            // through a Swift main-actor override generated for a didSet.
+            XCTAssertEqual(editor, appKit, NSStringFromSelector(selector))
+        }
+    }
+
+    func testRetiringSourceRemovesTheCaretBackdropWithoutReplacingTheDocument() throws {
+        let (scroll, clip) = makeScrollView()
+        let editor = NativeCodeTextView(contentStorage: SourceContentStorage())
+        scroll.documentView = editor
+        let prior = Set(clip.subviews.map(ObjectIdentifier.init))
+        clip.installCaretRowBackdrop()
+        let backdrop = try XCTUnwrap(clip.subviews.first { !prior.contains(ObjectIdentifier($0)) })
+        XCTAssertTrue(backdrop.superview === clip)
+        editor.retireNativeDocument()
+        XCTAssertNil(backdrop.superview)
+        XCTAssertTrue(clip.documentView === editor)
+        scroll.documentView = nil
+
+        let replacement = NativeCodeTextView(contentStorage: SourceContentStorage())
+        scroll.documentView = replacement
+        let beforeReplacement = Set(clip.subviews.map(ObjectIdentifier.init))
+        clip.installCaretRowBackdrop()
+        XCTAssertEqual(clip.subviews.filter { !beforeReplacement.contains(ObjectIdentifier($0)) }.count, 1)
+        XCTAssertTrue(clip.documentView === replacement)
+    }
+
     func testReflowKeepsHorizontalPositionAndAllowsTheNativeVerticalAdjustment() {
         let (scroll, clip) = makeScrollView()
         clip.scroll(to: CGPoint(x: 350, y: 40))

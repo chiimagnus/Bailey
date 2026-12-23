@@ -143,7 +143,7 @@ class NativeCodeTextView: NSTextView {
         findOwner?.detach(from: self)
         sourceFolding?.retire()
         sourceFolding = nil
-        (superview as? NativeCodeClipView)?.updateCaretRow(nil, color: .clear, for: self)
+        (superview as? NativeCodeClipView)?.removeCaretRowBackdrop(for: self)
         composition = nil
         pendingCharacterReplacement = nil
         isEditable = false
@@ -1665,21 +1665,20 @@ class NativeCodeClipView: NSClipView {
     private var resizeAnchor: (origin: NSPoint, preserveY: Bool)?
     private var caretRowBackdrop: NativeCaretRowBackdrop?
 
-    override var documentView: NSView? {
-        didSet {
-            if oldValue !== documentView {
-                caretRowBackdrop?.removeFromSuperview()
-                caretRowBackdrop = nil
-            }
-        }
-    }
-
     func installCaretRowBackdrop() {
         guard caretRowBackdrop == nil, let documentView else { return }
         let backdrop = NativeCaretRowBackdrop(frame: .zero)
         backdrop.isHidden = true
         addSubview(backdrop, positioned: .below, relativeTo: documentView)
         caretRowBackdrop = backdrop
+    }
+
+    // Retire with the source, not a documentView override: AppKit reads
+    // its native accessor from the concurrent scrolling event queue.
+    fileprivate func removeCaretRowBackdrop(for editor: NativeCodeTextView) {
+        guard documentView === editor else { return }
+        caretRowBackdrop?.removeFromSuperview()
+        caretRowBackdrop = nil
     }
 
     fileprivate func updateCaretRow(_ row: NSRect?, color: NSColor, for editor: NativeCodeTextView) {
