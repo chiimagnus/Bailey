@@ -29,7 +29,10 @@ struct DockLayout {
     }
 
     var emptyProjectPaneID: UUID? {
-        let candidates = panes.filter { $0.group.selected != .plugins }
+        let candidates = panes.filter { pane in
+            guard let plugins = pane.group.outerItem(containing: .plugins) else { return true }
+            return pane.group.selected != plugins
+        }
         return (candidates.first { $0.group.items.isEmpty }
             ?? candidates.first { !$0.group.contains(.files) }
             ?? candidates.first)?.id
@@ -623,7 +626,7 @@ private struct DockTreeView: View {
                             toolSurface(tool, project: project)
                         }
                             .frame(width: tool.frame.width, height: tool.frame.height)
-                            .background(DockToolFocusScope(manager: manager, item: tool.id))
+                            .background(DockPanelFocusScope(manager: manager, item: tool.id, groupID: tool.groupID))
                             .contentShape(Rectangle())
                             .onHover { hovering in
                                 if hovering && tool.isVisible { hoveredTool = tool.id }
@@ -732,7 +735,7 @@ private struct DockTreeView: View {
 
     private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel,
                                 compositions: [UUID: CompositionPlacement]) -> [ToolPlacement] {
-        [DockItem.files, .git].compactMap { item in
+        DockItem.windowTools.compactMap { item in
             guard let pane = layout.allPanes.first(where: { $0.group.contains(item) }) else { return nil }
             let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
             let displayed = pane.isVisible && dock.isMemberDisplayed(item, in: pane.group)
@@ -749,14 +752,18 @@ private struct DockTreeView: View {
 
     @ViewBuilder
     private func toolSurface(_ tool: ToolPlacement, project: Project) -> some View {
-        if tool.id == .files {
+        switch tool.id {
+        case .files:
             ProjectFilesPanel(manager: manager, git: git)
-        } else {
+        case .plugins:
+            PluginCenterView(copyText: manager.application.copyText)
+        case .git:
             ToolPanelView(manager: manager, git: git, isVisible: tool.isVisible)
                 .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
                     manager: manager,
                     destination: (projectID: project.id, groupID: tool.groupID)
                 ))
+        default: EmptyView()
         }
     }
 
@@ -911,10 +918,11 @@ private struct EmptyDockGroup: View {
     let showsAddProject: Bool
 
     var body: some View {
+        let pluginEntry = group.outerItem(containing: .plugins)
         VStack(spacing: 0) {
             HStack(spacing: metrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
-                    if item == .plugins || (item == .files && group.items.contains(.plugins)) {
+                    if item == pluginEntry || (item == .files && pluginEntry != nil) {
                         HStack(spacing: 0) {
                             Button {
                                 manager.selectEmptyWorkspaceTool(item)
@@ -923,7 +931,7 @@ private struct EmptyDockGroup: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
-                            if item == .plugins {
+                            if item == pluginEntry {
                                 ChromeIconButton(
                                     systemImage: "xmark",
                                     tooltip: String(localized: "Close Tab", table: "Interface"),
@@ -946,7 +954,7 @@ private struct EmptyDockGroup: View {
             .frame(height: metrics.headerHeight)
             let hasFilesPanel = group.contains(.files)
             ZStack {
-                if group.selected == .plugins { PluginCenterView(copyText: manager.application.copyText) }
+                if let pluginEntry, group.selected == pluginEntry { PluginCenterView(copyText: manager.application.copyText) }
                 else if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
                 else { Color.clear }
                 if showsAddProject {
@@ -1143,8 +1151,13 @@ struct DockTabGroupView: View {
             guard !isResizingComposition, !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) })
             else { return }
             if let member = layout.members.first(where: { $0.body.contains(point) && !$0.collapsed }) {
-                if let id = member.id.tabID { project.focusVisibleWorkMember(id, in: group.id) }
-                else { manager.activateDockToolFromBodyClick(member.id, in: project) }
+                if let id = member.id.tabID {
+                    project.focusVisibleWorkMember(id, in: group.id)
+                } else if member.id == .files || member.id == .git {
+                    manager.activateDockToolFromBodyClick(member.id, in: project)
+                } else {
+                    project.dock.activate(group.id, selecting: member.id)
+                }
             }
         }
     }
@@ -1259,7 +1272,9 @@ struct DockTabGroupView: View {
     }
 
     private var displayedHeaderTab: PaneTab? {
-        guard case .tab(let id)? = active else { return nil }
+        let member = active?.compositionID != nil && project.dock.activeGroupID == group.id
+            ? project.dock.activeMember : active
+        guard let id = member?.tabID else { return nil }
         return project.tabs.first { $0.id == id }
     }
 
@@ -1279,7 +1294,7 @@ struct DockTabGroupView: View {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
                   manager.selectedProject === project, !manager.isCommandPaletteVisible,
                   !manager.isSSHFolderPickerVisible,
-                  project.dock.root.group(id: group.id)?.selected == .tab(tabID),
+                  showsContent(.tab(tabID)),
                   let tab = project.tabs.first(where: { $0.id == tabID }),
                   case .diff(let current) = tab.content, current.canChangeLayout else { return }
             current.setDiffStyle(current.preferences.diffStyle.otherLayout)
@@ -1584,7 +1599,7 @@ struct DockTabGroupView: View {
                     if let id = paneID, let tab = currentMenuTab(id), case .file(let file) = tab.content {
                         let mode = project.filePreviewMode(for: tab)
                         let usesSource = mode == .source || (mode == .sideBySide
-                            && project.dock.activeGroup?.selected != .filePreview(id))
+                            && project.dock.activeMember != .filePreview(id))
                         MarkdownOutlineView(file: file, usesSource: usesSource,
                             availableSize: manager.attachedWindow?.contentLayoutRect.size) { heading in
                             guard let current = currentMenuTab(id), case .file(let file) = current.content else { return }
@@ -1834,32 +1849,26 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private var content: some View {
         switch active {
-        case .files, .git:
+        case .files, .git, .plugins:
             Color.clear
         case .composition(let id):
             if let composition = group.composition(id: id), let compositionLayout {
                 ZStack(alignment: .topLeading) {
                     compositionChrome(composition, layout: compositionLayout)
                     ForEach(compositionLayout.members) { member in
-                        if let tabID = member.id.tabID, !member.collapsed, !member.body.isEmpty {
-                            let usable = project.canRetainEmbeddedWorkTab(tabID)
-                            Group {
-                                if usable { panelContent(member.id, tabID: tabID) }
-                                else { Color.clear }
+                        if let tabID = member.id.contentTabID, !member.collapsed, !member.body.isEmpty {
+                            DockMemberViewport { viewport in
+                                panelContent(member.id, tabID: tabID, viewport: viewport)
                             }
-                                .onChange(of: usable, initial: true) {
-                                    if !usable { project.dock.releaseWorkMember(tabID) }
-                                }
-                                .frame(width: member.body.width, height: member.body.height)
-                                .clipped()
-                                .position(x: member.body.midX, y: member.body.midY)
+                            .frame(width: member.body.width, height: member.body.height)
+                            .background(DockPanelFocusScope(manager: manager, item: member.id, groupID: group.id))
+                            .clipped()
+                            .position(x: member.body.midX, y: member.body.midY)
                         }
                     }
                 }
                 .clipped()
             }
-        case .plugins:
-            PluginCenterView(copyText: manager.application.copyText)
         case .tab(let id):
             if showsWorkBody { panelContent(.tab(id), tabID: id) }
         case .filePreview(let id): panelContent(.filePreview(id), tabID: id)
@@ -1873,62 +1882,74 @@ struct DockTabGroupView: View {
     }
 
     @ViewBuilder
-    private func panelContent(_ origin: DockItem, tabID id: UUID) -> some View {
+    private func panelContent(_ origin: DockItem, tabID id: UUID, viewport: PDFPaneHost? = nil) -> some View {
         if let tab = project.tabs.first(where: { $0.id == id }) {
-            let focused = { canFocusGroup() && project.dock.isMemberActive(origin) && showsContent(origin) }
-            PanelContentView(
-                    tab: tab,
-                    isFocused: isFocused && project.dock.isMemberActive(origin),
-                    canFocus: focused,
-                    onFocused: {
-                        guard canFocusProject(), showsContent(origin) else { return }
-                        if origin.tabID != nil { project.focusVisibleWorkMember(id, in: group.id) }
-                        else { focusGroup() }
-                    },
-                    onNewBrowserTab: {
-                        guard manager.selectedProject === project else { return }
-                        manager.newBrowserTab(initialURL: $0)
-                    },
-                    onNewFileTab: {
-                        guard manager.selectedProject === project, showsContent(origin) else { return }
-                        project.openLocalFile($0, inGroup: group.id)
-                    },
-                    presentationWindow: { [weak manager] in manager?.attachedWindow },
-                    resourceDirectory: resourceDirectory(for: tab),
-                    rendersOnlyPreview: origin == .filePreview(id),
-                    pdfPaneHost: pdfPaneHost,
-                    onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
-                        guard let project else { return false }
-                        return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
-                                                       isCurrent: canFocusProject)
-                    },
-                    onPDFLink: { [weak project] file, url in
-                        guard let project, focused(), origin == .tab(id),
-                              let tab = project.tabs.first(where: { $0.id == id }),
-                              case .file(let current) = tab.content, current === file else { return }
-                        _ = project.openWebLink(url)
-                    },
-                    onRevealFileSource: {
-                        guard manager.selectedProject === project,
-                              project.tabs.contains(where: { $0.id == id }) else { return }
-                        project.selectTab(id)
-                    },
-                    onFileHistory: { [weak project, weak manager] file in
-                        guard let project, let manager, origin == .tab(id), showsContent(origin),
-                              let current = project.tabs.first(where: { $0.id == id }),
-                              case .file(let live) = current.content, live === file,
-                              file.workspaceIdentity == project.workspaceIdentity else { return }
-                        manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
-                                                tabID: id)
-                    },
-                    onDiffHunk: hunkAction(for: tab),
-                    onExternalFilesDropped: { FinderWindowDrop.receive(
-                        $0, preferred: manager,
-                        destination: (projectID: project.id, groupID: group.id)
-                    ) }
-                )
-            .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: focused))
-            .id(tab.id)
+            if origin == .filePreview(id), case .file(let file) = tab.content, file.previewKind == nil {
+                Color.clear.onAppear {
+                    guard manager.selectedProject === project, file.previewKind == nil else { return }
+                    project.dock.setFilePreview(of: id, visible: false)
+                }
+            } else {
+                let focused = { canFocusGroup() && project.dock.isMemberActive(origin) && showsContent(origin) }
+                PanelContentView(
+                        tab: tab,
+                        isFocused: isFocused && project.dock.isMemberActive(origin),
+                        canFocus: focused,
+                        isDisplayed: { [weak manager, weak project, groupID = group.id] in
+                            guard let project, manager?.selectedProject === project,
+                                  project.dock.group(containing: origin)?.id == groupID else { return false }
+                            return project.dock.isMemberVisible(origin)
+                        },
+                        onFocused: {
+                            guard canFocusProject(), showsContent(origin) else { return }
+                            if origin.tabID != nil { project.focusVisibleWorkMember(id, in: group.id) }
+                            else { project.dock.activate(group.id, selecting: origin) }
+                        },
+                        onNewBrowserTab: {
+                            guard manager.selectedProject === project, showsContent(origin) else { return }
+                            manager.newBrowserTab(initialURL: $0)
+                        },
+                        onNewFileTab: {
+                            guard manager.selectedProject === project, showsContent(origin) else { return }
+                            project.openLocalFile($0, inGroup: group.id)
+                        },
+                        presentationWindow: { [weak manager] in manager?.attachedWindow },
+                        resourceDirectory: resourceDirectory(for: tab),
+                        rendersOnlyPreview: origin == .filePreview(id),
+                        pdfPaneHost: viewport ?? pdfPaneHost,
+                        onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
+                            guard let project else { return false }
+                            return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
+                                                           isCurrent: canFocusProject)
+                        },
+                        onPDFLink: { [weak project] file, url in
+                            guard let project, focused(), origin == .tab(id),
+                                  let tab = project.tabs.first(where: { $0.id == id }),
+                                  case .file(let current) = tab.content, current === file else { return }
+                            _ = project.openWebLink(url)
+                        },
+                        onRevealFileSource: {
+                            guard manager.selectedProject === project,
+                                  project.tabs.contains(where: { $0.id == id }) else { return }
+                            project.selectTab(id)
+                        },
+                        onFileHistory: { [weak project, weak manager] file in
+                            guard let project, let manager, origin == .tab(id), showsContent(origin),
+                                  let current = project.tabs.first(where: { $0.id == id }),
+                                  case .file(let live) = current.content, live === file,
+                                  file.workspaceIdentity == project.workspaceIdentity else { return }
+                            manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
+                                                    tabID: id)
+                        },
+                        onDiffHunk: hunkAction(for: tab),
+                        onExternalFilesDropped: { FinderWindowDrop.receive(
+                            $0, preferred: manager,
+                            destination: (projectID: project.id, groupID: group.id)
+                        ) }
+                    )
+                .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: focused))
+                .id(tab.id)
+            }
         }
     }
 
@@ -1954,7 +1975,7 @@ struct DockTabGroupView: View {
         let panelIdentity = project.panelContext.identity
         let visible: @MainActor () -> Bool = {
             manager.attachedWindow === window && manager.selectedProject === project
-                && project.dock.root.group(id: group.id)?.selected == .tab(tabID)
+                && showsContent(.tab(tabID))
         }
         let current: @MainActor () -> Bool = {
             visible() && matchesHunkTarget(target, diff: diff, panel: panelIdentity)
@@ -2244,21 +2265,32 @@ private struct DockGroupFocusReader: NSViewRepresentable {
     }
 }
 
-private struct DockToolFocusScope: NSViewRepresentable {
+/// Separate PDF views belong to simultaneously displayed rectangles, not the group tab bar.
+private struct DockMemberViewport<Content: View>: View {
+    @State private var pdfHost = PDFPaneHost()
+    @ViewBuilder let content: (PDFPaneHost) -> Content
+
+    var body: some View { content(pdfHost) }
+}
+
+private struct DockPanelFocusScope: NSViewRepresentable {
     let manager: WorkspaceWindowModel
     let item: DockItem
+    let groupID: UUID
 
     func makeNSView(context: Context) -> ScopeView { ScopeView() }
 
     func updateNSView(_ view: ScopeView, context: Context) {
         view.manager = manager
         view.item = item
+        view.groupID = groupID
         view.register()
     }
 
     final class ScopeView: NSView {
         weak var manager: WorkspaceWindowModel?
         var item: DockItem?
+        var groupID: UUID?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -2268,8 +2300,8 @@ private struct DockToolFocusScope: NSViewRepresentable {
         }
 
         func register() {
-            guard let item, let window, manager?.attachedWindow === window else { return }
-            manager?.registerDockToolFocusScope(self, for: item)
+            guard let item, let groupID, let window, manager?.attachedWindow === window else { return }
+            manager?.registerDockFocusScope(self, for: item, groupID: groupID)
         }
     }
 }

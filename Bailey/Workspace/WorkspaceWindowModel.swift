@@ -371,6 +371,8 @@ final class WorkspaceWindowModel {
     @ObservationIgnored private weak var gitTreeResponder: TreeKeyboardView?
     @ObservationIgnored private weak var filesFocusScope: NSView?
     @ObservationIgnored private weak var gitFocusScope: NSView?
+    @ObservationIgnored private weak var activeDockBodyScope: NSView?
+    @ObservationIgnored private var activeDockBodyLocation: (projectID: UUID, groupID: UUID, item: DockItem)?
     @ObservationIgnored private weak var dockToolFocusOrigin: NSResponder?
     struct DockToolFocusRequest: Equatable {
         let id = UUID()
@@ -386,7 +388,7 @@ final class WorkspaceWindowModel {
 
     var hasUnsavedEditorsInWindow: Bool {
         projects.contains { project in
-            project.tabs.contains { $0.content.hasUnresolvedSave }
+            project.tabs.contains { $0.content.hasUnresolvedSave || $0.content.hasUncommittedInput }
         }
     }
 
@@ -394,9 +396,10 @@ final class WorkspaceWindowModel {
     /// same real file writes before native views and shells are torn down.
     func saveBeforeWindowClose() async -> Bool {
         for project in projects {
-            for tab in project.tabs where tab.content.hasUnresolvedSave {
+            for tab in project.tabs where tab.content.hasUnresolvedSave || tab.content.hasUncommittedInput {
+                guard await tab.content.prepareInputForClose() else { return false }
                 await tab.content.save()
-                guard !tab.content.hasUnresolvedSave else { return false }
+                guard !tab.content.hasUnresolvedSave, !tab.content.hasUncommittedInput else { return false }
             }
         }
         // Recheck all tabs: another save may have changed a clean buffer or failed.
@@ -2259,13 +2262,26 @@ final class WorkspaceWindowModel {
         return candidate
     }
 
-    func registerDockToolFocusScope(_ view: NSView, for item: DockItem) {
-        guard let window, view.window === window else { return }
+    func registerDockFocusScope(_ view: NSView, for item: DockItem, groupID: UUID) {
+        guard let window, view.window === window, let project = selectedProject,
+              project.dock.group(containing: item)?.id == groupID else { return }
         switch item {
         case .files: filesFocusScope = view
         case .git: gitFocusScope = view
-        default: break
+        default:
+            guard project.dock.isMemberActive(item) else { return }
+            activeDockBodyScope = view
+            activeDockBodyLocation = (project.id, groupID, item)
         }
+    }
+
+    private func activeDockBodyOwnsResponder(_ responder: NSResponder?, item: DockItem,
+                                              project: Project) -> Bool {
+        guard let location = activeDockBodyLocation, location.projectID == project.id, location.item == item,
+              project.dock.group(containing: item)?.id == location.groupID,
+              project.dock.isMemberVisible(item), let scope = activeDockBodyScope,
+              scope.window === window else { return false }
+        return DockGroupFocusView.containsResponder(responder, in: scope)
     }
 
     func canFocusDockTool(_ item: DockItem, in project: Project, window: NSWindow) -> Bool {
@@ -2345,16 +2361,19 @@ final class WorkspaceWindowModel {
         guard selectedProject === project, let composition = dock.composition(containing: item),
               composition.id == compositionID,
               dock.isMemberCollapsed(item, in: compositionID) != collapsed else { return false }
+        if collapsed, !composition.members.contains(where: {
+            $0 != item && !dock.isMemberCollapsed($0, in: compositionID)
+        }) { return false }
         let window = attachedWindow
         let responder = window?.firstResponder
         let ownsInput = collapsed && window?.isKeyWindow == true && !workspaceInputCovered
-            && (item.tabID != nil
-                ? (dock.isMemberActive(item) && responder.map(ownsActiveResponder) == true)
-                : dockToolOwnsResponder(responder, item: item))
+            && dock.isMemberActive(item)
+            && (dockToolOwnsResponder(responder, item: item)
+                || responder.map(ownsActiveResponder) == true)
+        if collapsed, case .filePreview(let id) = item, let tab = project.tabs.first(where: { $0.id == id }),
+           case .file(let file) = tab.content, !file.finishDelimitedInput() { return false }
         if ownsInput {
-            guard composition.members.contains(where: {
-                $0 != item && !dock.isMemberCollapsed($0, in: compositionID)
-            }), window?.makeFirstResponder(nil) == true else { return false }
+            guard window?.makeFirstResponder(nil) == true else { return false }
         }
         guard dock.setMemberCollapsed(item, in: compositionID, collapsed: collapsed) else {
             if ownsInput { window?.makeFirstResponder(responder) }
@@ -2388,7 +2407,9 @@ final class WorkspaceWindowModel {
         if view is TreeKeyboardView {
             return registeredToolResponder(in: window) === responder
         }
-        guard let content = selectedProject?.focusedContent else { return false }
+        guard let project = selectedProject, let member = project.dock.activeMember else { return false }
+        if activeDockBodyOwnsResponder(responder, item: member, project: project) { return true }
+        guard let content = project.focusedContent else { return false }
         let root: NSView?
         switch content {
         case .session(let session):
@@ -2437,7 +2458,7 @@ final class WorkspaceWindowModel {
             guard let target = existing ?? layout.tabDestination(near: nil) else { return }
             updateEmptyWorkspaceToolGroup(target.id) { group in
                 if existing == nil { group.items.append(item) }
-                group.selected = item
+                group.selected = group.outerItem(containing: item)
             }
         } else if item == .files, existing == nil, let target = layout.groups.first {
             updateEmptyWorkspaceToolGroup(target.id) { group in
@@ -2449,15 +2470,12 @@ final class WorkspaceWindowModel {
 
     func selectEmptyWorkspaceTool(_ item: DockItem) {
         guard let group = dockLayout.root.group(containing: item) else { return }
-        updateEmptyWorkspaceToolGroup(group.id) { $0.selected = item }
+        updateEmptyWorkspaceToolGroup(group.id) { $0.selected = $0.outerItem(containing: item) }
     }
 
     func closeEmptyWorkspacePluginCenter() {
         guard let group = dockLayout.root.group(containing: .plugins) else { return }
-        updateEmptyWorkspaceToolGroup(group.id) { group in
-            group.items.removeAll { $0 == .plugins }
-            if group.selected == .plugins { group.selected = group.items.first }
-        }
+        updateEmptyWorkspaceToolGroup(group.id) { $0.removeMembers([.plugins]) }
     }
 
     private func updateEmptyWorkspaceToolGroup(_ groupID: UUID, _ update: (inout DockGroup) -> Void) {

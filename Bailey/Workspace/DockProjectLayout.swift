@@ -8,41 +8,41 @@ nonisolated enum DockProjectLayout {
         let slots = window.groups
         let windowIDs = Set(slots.map(\.id))
         let fallback = slots.first { $0.items.isEmpty } ?? slots.first
-        let hasWorkCompositions = overrides.contains { $0.compositions?.contains(where: \.hasWorkMembers) == true }
+        let hasProjectCompositions = overrides.contains { $0.compositions?.contains(where: \.hasProjectMembers) == true }
         var borrowed = Set<DockItem>()
-        var workMembers = Set<DockItem>()
+        var projectMembers = Set<DockItem>()
         let groups: [DockGroup]
-        if hasWorkCompositions {
-            let tools = Set([DockItem.files, .git].filter { window.group(containing: $0) != nil })
+        if hasProjectCompositions {
+            let tools = Set(DockItem.windowTools.filter { window.group(containing: $0) != nil })
             groups = overrides.map { group in
                 var resolved: [DockItem: DockItem] = [:]
                 var retained: [DockComposition] = []
                 for var composition in group.compositions ?? []
-                where composition.hasWorkMembers && group.items.contains(composition.item) {
+                where composition.hasProjectMembers && group.items.contains(composition.item) {
                     var unique = Set<DockItem>()
                     composition.members.removeAll { item in
                         guard unique.insert(item).inserted else { return true }
-                        if item.tabID != nil { return workMembers.contains(item) }
-                        return !item.isComposableTool || !tools.contains(item) || borrowed.contains(item)
+                        if item.contentTabID != nil { return projectMembers.contains(item) }
+                        return !item.isWindowTool || !tools.contains(item) || borrowed.contains(item)
                     }
-                    guard composition.hasWorkMembers else { continue }
-                    workMembers.formUnion(composition.members.filter { $0.tabID != nil })
+                    guard composition.hasProjectMembers else { continue }
+                    projectMembers.formUnion(composition.members.filter { $0.contentTabID != nil })
                     if let only = composition.members.first, composition.members.count == 1 {
                         resolved[composition.item] = only
                     } else {
-                        borrowed.formUnion(composition.members.filter(\.isComposableTool))
+                        borrowed.formUnion(composition.members.filter(\.isWindowTool))
                         retained.append(composition)
                         resolved[composition.item] = composition.item
                     }
                 }
-                let mixed = Set((group.compositions ?? []).filter(\.hasWorkMembers).map(\.item))
+                let mixed = Set((group.compositions ?? []).filter(\.hasProjectMembers).map(\.item))
                 return DockGroup(id: group.id, items: group.items.compactMap {
                     mixed.contains($0) ? resolved[$0] : $0
                 }, selected: group.selected.flatMap { mixed.contains($0) ? resolved[$0] : $0 },
                 browsingTabID: group.browsingTabID, compositions: retained)
             }
             // If a composition shrank to a single work member, it is now direct.
-            workMembers = Set(groups.flatMap { ($0.compositions ?? []).flatMap(\.members).filter { $0.tabID != nil } })
+            projectMembers = Set(groups.flatMap { ($0.compositions ?? []).flatMap(\.members).filter { $0.contentTabID != nil } })
         } else {
             groups = overrides
         }
@@ -59,13 +59,12 @@ nonisolated enum DockProjectLayout {
             var selection = shared.selected
             var browsing: UUID?
             func append(_ group: DockGroup, displaced: Bool) {
-                let localCompositions = (group.compositions ?? []).filter(\.hasWorkMembers)
+                let localCompositions = (group.compositions ?? []).filter(\.hasProjectMembers)
                 let localItems = Set(localCompositions.map(\.item))
                 items.append(contentsOf: group.items.compactMap { item in
                     if localItems.contains(item) { return item }
                     if item.contentTabID != nil {
-                        if hasWorkCompositions, item.tabID != nil,
-                           workMembers.contains(item) || !direct.insert(item).inserted { return nil }
+                        if hasProjectCompositions, projectMembers.contains(item) || !direct.insert(item).inserted { return nil }
                         return item
                     }
                     return !displaced && available.contains(item) ? sharedOrder.next() : nil
@@ -107,7 +106,7 @@ nonisolated enum DockProjectLayout {
 
     static func borrowedTools(in node: DockNode) -> Set<DockItem> {
         Set(node.groups.flatMap { group in
-            (group.compositions ?? []).filter(\.hasWorkMembers).flatMap(\.members).filter(\.isComposableTool)
+            (group.compositions ?? []).filter(\.hasProjectMembers).flatMap(\.members).filter(\.isWindowTool)
         })
     }
 
@@ -123,7 +122,7 @@ nonisolated enum DockProjectLayout {
         let lentSlots = window.groups.filter { keepsWindowSlot($0.id, window: window, borrowed: borrowed) }
         guard lentSlots.allSatisfy({ edited.group(id: $0.id) != nil }) else { return nil }
         let lifted = edited.mappingGroups { group in
-            let local = Set((group.compositions ?? []).filter(\.hasWorkMembers).map(\.item))
+            let local = Set((group.compositions ?? []).filter(\.hasProjectMembers).map(\.item))
             group.remove(local.union(group.items.filter { $0.contentTabID != nil }))
             group.browsingTabID = nil
             let original = window.group(id: group.id)

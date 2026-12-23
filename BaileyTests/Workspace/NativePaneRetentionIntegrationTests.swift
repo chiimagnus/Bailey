@@ -1031,6 +1031,62 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(browser.webView === native)
     }
 
+    func testDockStackRetainsTheLiveBrowserPageAndRejectsDialogsFromItsFoldedMember() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("notes.txt")
+        try "notes".write(to: file, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        project.openFile(file.path)
+        let editor = try XCTUnwrap(project.selectedTab)
+        let browser = project.newBrowserTab(initialFocus: .none)
+        let tab = try XCTUnwrap(project.selectedTab)
+        let item = DockItem.tab(tab.id)
+        let native = browser.webView
+
+        let window = NSWindow(contentRect: .init(x: -2200, y: -2200, width: 1100, height: 840),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window, content: ContentView(manager: manager))
+        window.orderBack(nil)
+        defer { manager.dialogs.cancelAll(); window.contentView = nil; window.close() }
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        native.loadHTMLString("<title>Stack fixture</title><input id='draft'>", baseURL: nil)
+        try await settle { native.title == "Stack fixture" && !native.isLoading }
+        _ = try await native.evaluateJavaScript("document.getElementById('draft').value = 'retained'")
+
+        XCTAssertTrue(project.dock.compose(item, with: .tab(editor.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: item))
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        project.selectTab(editor.id)
+        XCTAssertEqual(project.dock.activeMember, .tab(editor.id))
+        let confirmation = Task { try await native.evaluateJavaScript("confirm('Visible browser')") as? Bool }
+        try await chooseWorkspaceDialog(.confirm, in: window)
+        let accepted = try await confirmation.value
+        XCTAssertEqual(accepted, true, "A visible member does not need keyboard focus to show its own dialog")
+        try await settle { window.attachedSheet == nil }
+
+        XCTAssertTrue(manager.setDockMemberCollapsed(item, in: stack.id, collapsed: true, project: project))
+        XCTAssertNotEqual(native.isDisplayed?(), true, "Reject at logical fold, before SwiftUI detaches the page")
+        let hidden = try await native.evaluateJavaScript("confirm('Folded browser')") as? Bool
+        XCTAssertEqual(hidden, false)
+        XCTAssertNil(window.attachedSheet)
+
+        XCTAssertTrue(manager.setDockMemberCollapsed(item, in: stack.id, collapsed: false, project: project))
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        XCTAssertTrue(project.dock.detach(item, from: stack.id))
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        XCTAssertTrue(browser.preparedWebView === native)
+        let draft = try await native.evaluateJavaScript("document.getElementById('draft').value") as? String
+        XCTAssertEqual(draft, "retained")
+    }
+
     func testSharedBrowserSurfaceKeepsTheNewHostWhenMovingBetweenWindows() async throws {
         let browser = BrowserTab(initialFocus: .none)
         defer { browser.retireContent() }

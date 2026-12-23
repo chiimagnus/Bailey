@@ -183,11 +183,12 @@ final class SessionStoreTests: XCTestCase {
         let project = try XCTUnwrap(owner.selectedProject)
         let composition = try XCTUnwrap(project.dock.composition(containing: .files))
         XCTAssertEqual(composition.id, first)
-        XCTAssertEqual(composition.members, [.tab(project.tabs[1].id), .files])
+        XCTAssertEqual(composition.members, [.tab(project.tabs[0].id), .tab(project.tabs[1].id), .files])
         XCTAssertNil(project.dock.composition(containing: .git))
-        XCTAssertNil(project.dock.composition(containing: .tab(project.tabs[0].id)))
         XCTAssertNil(project.dock.composition(containing: .tab(project.tabs[2].id)))
-        XCTAssertEqual(project.dock.workItemsInOrder.count, 3)
+        XCTAssertEqual(project.dock.workItemsInOrder.count, 2)
+        guard case .browser(let browser) = project.tabs[0].content else { return XCTFail("Expected browser") }
+        XCTAssertNil(browser.preparedWebView, "Restoring a saved stack does not eagerly start WebKit")
     }
 
     func testProjectCustomNameRoundTripsWithoutChangingIdentityOrTabs() throws {
@@ -1281,7 +1282,7 @@ final class SessionStoreTests: XCTestCase {
 
         let ids = [UUID()]
         var seen = Set<UUID>()
-        let restored = placement.restore(tabIDs: ids, eligibleWork: [], seenCompositions: &seen)
+        let restored = placement.restore(tabIDs: ids, seenCompositions: &seen)
         XCTAssertEqual(restored.items, [.tab(ids[0])])
         XCTAssertEqual(restored.selected, .tab(ids[0]))
         XCTAssertEqual(decoded.windows.first?.layout, layout)

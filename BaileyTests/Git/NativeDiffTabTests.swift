@@ -292,6 +292,101 @@ private struct DiffSelectionFixtureView: View {
 
 @MainActor
 final class NativeDiffTabTests: XCTestCase {
+    func testClosingDockStackProtectsAndRechecksRealDiffInputBeforeRetiringTheBrowser() async throws {
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/diff-stack", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let backend = DiffWorkspaceFixture()
+        let diff = DiffTab(repoRoot: "/fixture/diff-stack", path: "notes.txt", source: .worktree,
+                           untracked: true, origPath: nil, backend: backend, workspaceIdentity: nil,
+                           preferences: try isolatedPreferences())
+        let tab = PaneTab(content: .diff(diff))
+        project.append(tab)
+        let browser = project.newBrowserTab(initialFocus: .none)
+        let browserTab = try XCTUnwrap(project.selectedTab)
+        XCTAssertTrue(project.dock.compose(.tab(browserTab.id), with: .tab(tab.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .tab(tab.id)))
+        project.selectTab(tab.id)
+        let window = NSWindow(contentRect: .init(x: -2100, y: -2100, width: 1050, height: 840),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window, content: ContentView(manager: manager))
+        window.orderBack(nil)
+        defer {
+            manager.dialogs.cancelAll()
+            window.contentView = nil
+            window.close()
+        }
+        try await wait {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return diff.canPresentNativeContent && diff.nativeSurface?.window === window
+                && browser.preparedWebView?.window === window
+        }
+        let native = try XCTUnwrap(diff.nativeSurface)
+        let editor = try XCTUnwrap(findNativeTextView(in: native, editable: true))
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        let caret = NSRange(location: 0, length: 0)
+        XCTAssertFalse(diff.isDirty, "The document starts clean before the native IME interaction")
+        editor.setSelectedRange(caret)
+        editor.setMarkedText("pin", selectedRange: .init(location: 3, length: 0), replacementRange: caret)
+        try await wait { editor.hasMarkedText() }
+        manager.closePanel(stack.item, in: project)
+        // The close operation was queued by the actual menu route.
+        await Task.yield()
+        await Task.yield()
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertTrue(diff.nativeSurface === native)
+        XCTAssertFalse(browser.isRetired)
+        XCTAssertNil(window.attachedSheet)
+        let provisionalWrites = await backend.writes
+        XCTAssertEqual(provisionalWrites, 0)
+
+        editor.insertText("拼", replacementRange: .notFound)
+        try await wait { diff.isDirty && !editor.hasMarkedText() }
+        manager.closePanel(stack.item, in: project)
+        try await wait { await backend.writing }
+        await backend.finishWrite(failing: true)
+        try await wait { window.attachedSheet != nil }
+        let firstConsent = diff.draftRevision
+        editor.insertText("new", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertNotEqual(diff.draftRevision, firstConsent)
+        try await chooseWorkspaceDialog(.destructive, in: window)
+        try await wait { await backend.writing }
+        XCTAssertTrue(diff.nativeSurface === native)
+        XCTAssertFalse(browser.isRetired, "A late edit invalidates the first discard, not the entire group")
+        await backend.finishWrite(failing: true)
+        try await chooseWorkspaceDialog(.destructive, in: window)
+        try await wait { project.tabs.isEmpty }
+        XCTAssertTrue(diff.isRetired)
+        XCTAssertTrue(browser.isRetired)
+    }
+
+    func testObsoleteNativeDiffMountCannotTearDownTheReplacementMount() {
+        let backend = DiffWorkspaceFixture()
+        let diff = DiffTab(repoRoot: "/fixture/diff-stack", path: "notes.txt", source: .worktree,
+                           untracked: true, origPath: nil, backend: backend, workspaceIdentity: nil,
+                           deferInitialRead: true)
+        defer { diff.retireContent() }
+        let first = DiffSurfaceMount()
+        let next = DiffSurfaceMount()
+        let surface = diff.mountNativeSurface()
+        first.attach(surface)
+        next.attach(surface)
+        var calls = 0
+        surface.onFocused = { calls += 1 }
+        first.detach()
+        surface.onFocused?()
+        XCTAssertTrue(surface.superview === next)
+        XCTAssertEqual(calls, 1)
+        next.detach()
+        XCTAssertNil(surface.superview)
+        XCTAssertTrue(diff.nativeSurface === surface, "A hidden tab retains its document")
+    }
+
     func testBrowsingKeepsEditedDiffAndDoesNotRetireMarkedText() async throws {
         let directory = try repository()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -563,7 +658,9 @@ final class NativeDiffTabTests: XCTestCase {
         let cachedScroll = pane.scrollView
         let editor = pane.textView
         XCTAssertEqual(Data(editor.string.utf8), Data(original.utf8))
-        DiffNativeRoot.dismantleNSView(surface, coordinator: DiffNativeRoot.Coordinator())
+        let mount = DiffSurfaceMount(frame: surface.frame)
+        mount.attach(surface)
+        DiffNativeRoot.dismantleNSView(mount, coordinator: DiffNativeRoot.Coordinator())
         XCTAssertTrue(diff.nativeSurface === surface,
                       "SwiftUI dismantle must not destroy the tab-owned editor")
         XCTAssertTrue(cachedScroll.documentView === editor)

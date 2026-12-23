@@ -9,6 +9,71 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testOrdinaryBrowserDiffAndPairedPreviewCanShareAStackWithWindowTools() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markdown = directory.appendingPathComponent("guide.md")
+        try "# Existing document\n".write(to: markdown, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        let other = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project, other]
+        manager.selectProject(id: project.id)
+        project.openFile(markdown.path)
+        let fileTab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = fileTab.content else { return XCTFail("Expected Markdown owner") }
+        try await file.waitForText()
+        project.setFilePreviewMode(.sideBySide, for: fileTab)
+        let companion = DockItem.filePreview(fileTab.id)
+        XCTAssertNotNil(project.dock.group(containing: companion))
+
+        let browser = BrowserTab(initialURL: "about:blank", initialFocus: .none, deferNativeCreation: true)
+        let browserTab = PaneTab(content: .browser(browser))
+        let diff = DiffTab(repoRoot: directory.path, path: "guide.md", source: .worktree,
+                           untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil, deferInitialRead: true)
+        let diffTab = PaneTab(content: .diff(diff))
+        project.append(browserTab)
+        project.append(diffTab)
+        manager.showPanel(.plugins)
+        let toolHome = try XCTUnwrap(manager.dockLayout.root.group(containing: .plugins)?.id)
+
+        let dock = project.dock
+        let browserItem = DockItem.tab(browserTab.id)
+        let diffItem = DockItem.tab(diffTab.id)
+        guard dock.compose(diffItem, with: browserItem) else { return XCTFail("Two ordinary tab owners can stack") }
+        let stack = try XCTUnwrap(dock.composition(containing: browserItem))
+        XCTAssertTrue(dock.compose(companion, with: stack.item))
+        XCTAssertTrue(dock.compose(.plugins, with: stack.item))
+        XCTAssertEqual(dock.composition(containing: browserItem)?.members,
+                       [browserItem, diffItem, companion, .plugins])
+        XCTAssertEqual(dock.workEntries.first(where: { $0.id == stack.item })?.tabIDs,
+                       [browserTab.id, diffTab.id], "A paired preview does not own a second document")
+        XCTAssertFalse(dock.canCompose(.tab(UUID()), with: stack.item))
+        XCTAssertFalse(dock.canCompose(stack.item, with: .tab(fileTab.id)), "Compositions remain flat")
+        XCTAssertNil(browser.preparedWebView, "The move alone does not start WebKit")
+        XCTAssertNil(diff.nativeSurface, "The move alone does not create a native Diff")
+
+        manager.selectProject(id: other.id)
+        XCTAssertNil(other.dock.composition(containing: .plugins))
+        XCTAssertEqual(other.dock.group(containing: .plugins)?.id, toolHome)
+        XCTAssertNil(other.dock.group(containing: browserItem))
+
+        manager.selectProject(id: project.id)
+        XCTAssertTrue(dock.detach(companion, from: stack.id))
+        XCTAssertTrue(project.tabs.contains { $0 === fileTab })
+        XCTAssertNotNil(dock.group(containing: companion))
+        XCTAssertTrue(dock.compose(companion, with: stack.item))
+        let saved = dock.snapshot(tabIDs: project.tabs.map(\.id))
+        project.restoreDock(saved)
+        XCTAssertNil(dock.group(containing: companion), "Preview companions remain session-only")
+        XCTAssertEqual(dock.composition(containing: browserItem)?.members, [browserItem, diffItem, .plugins])
+        XCTAssertTrue(dock.detach(.plugins, from: stack.id))
+        XCTAssertEqual(dock.group(containing: .plugins)?.id, toolHome)
+    }
+
     func testMixedCompositionHasOneWorkStopAndNeverLeaksMembersToAnotherProject() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -111,7 +176,7 @@ final class DockWorkspaceTests: XCTestCase {
         project.append(source)
         let browser = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         project.append(browser)
-        XCTAssertFalse(dock.canCompose(.tab(browser.id), with: original.item))
+        XCTAssertTrue(dock.canCompose(.tab(browser.id), with: original.item))
         let drag = DockTabDragCoordinator()
         let bounds = CGRect(x: 30, y: 40, width: 1350, height: 850)
         drag.setRootFrame(bounds)
@@ -134,7 +199,6 @@ final class DockWorkspaceTests: XCTestCase {
         let layout = DockWindowLayout()
         let viewing = DockWorkspaceModel(layout: layout)
         let editing = DockWorkspaceModel(layout: layout)
-        editing.canComposeWorkTab = { _ in true }
         XCTAssertTrue(viewing.compose(.git, with: .files))
         let persisted = try XCTUnwrap(viewing.composition(containing: .files))
         let a = DockItem.tab(UUID())
@@ -466,6 +530,36 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(second.dock.group(containing: .git)?.id, gitGroup.id)
         XCTAssertEqual(manager.projects.count, 2)
         XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
+    }
+
+    func testThreeWindowToolsPersistAndEmptyWorkspaceClosesOnlyThePluginLeaf() throws {
+        let manager = workspaceApplication.makeWindow()
+        let restored = workspaceApplication.makeWindow()
+        defer { manager.windowClosed(); restored.windowClosed() }
+        let project = Project(customDirectory: "/fixture/tools", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        manager.showPanel(.plugins)
+        XCTAssertTrue(project.dock.compose(.git, with: .plugins))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .plugins))
+        XCTAssertTrue(project.dock.compose(.files, with: stack.item))
+        XCTAssertTrue(manager.dockLayout.root.hasValidWindowGroups)
+        let data = try JSONEncoder().encode(manager.makeWindowSnapshot().snapshot)
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: data)
+        XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
+        let saved = try XCTUnwrap(restored.selectedProject?.dock.composition(containing: .plugins))
+        XCTAssertEqual(saved.id, stack.id)
+        XCTAssertEqual(saved.members, [.plugins, .git, .files])
+
+        restored.projects = []
+        restored.selectedProjectID = nil
+        restored.showPanel(.plugins)
+        XCTAssertEqual(restored.dockLayout.root.group(containing: .plugins)?.selected, saved.item)
+        restored.closeEmptyWorkspacePluginCenter()
+        XCTAssertNil(restored.dockLayout.root.group(containing: .plugins))
+        XCTAssertEqual(restored.dockLayout.root.group(containing: .git)?.composition(id: saved.id)?.members,
+                       [.git, .files])
+        XCTAssertTrue(restored.dockLayout.root.hasValidWindowGroups)
     }
 
     func testEmptyWorkspaceCanOpenAndClosePluginCenterWithoutLosingItsWorkGroup() throws {

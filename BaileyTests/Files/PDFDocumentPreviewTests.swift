@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import PDFKit
+import SwiftUI
 import XCTest
 @testable import Bailey
 
@@ -269,6 +270,55 @@ import XCTest
         XCTAssertTrue(firstView.document === firstDocument, "A living same-version tab keeps its decoded document")
         XCTAssertEqual(first.page, 3)
         XCTAssertEqual(firstView.scaleFactor, zoom, accuracy: 0.001)
+    }
+
+    func testTwoPDFsInOneDockStackHaveIndependentNativeViewports() async throws {
+        let first = await load(fixture("document.pdf"))
+        let second = await load(fixture("PDF/race.pdf"))
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: fixture("document.pdf").deletingLastPathComponent().path,
+                              layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let a = PaneTab(content: .file(first))
+        let b = PaneTab(content: .file(second))
+        project.append(a)
+        project.append(b)
+        XCTAssertTrue(project.dock.compose(.tab(b.id), with: .tab(a.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .tab(a.id)))
+
+        let window = NSWindow(contentRect: .init(x: -2200, y: -2200, width: 1150, height: 840),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        window.contentView = NSHostingView(rootView: ContentView(manager: manager))
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        try await wait {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return first.pdfPreview?.view?.document?.pageCount == 3
+                && second.pdfPreview?.view?.document?.pageCount == 180
+        }
+        let firstPDF = try XCTUnwrap(first.pdfPreview)
+        let secondPDF = try XCTUnwrap(second.pdfPreview)
+        let firstView = try XCTUnwrap(firstPDF.view)
+        let secondView = try XCTUnwrap(secondPDF.view)
+        XCTAssertTrue(firstView.window === window && secondView.window === window)
+        XCTAssertFalse(firstView === secondView)
+        secondPDF.stepPage(true)
+        secondPDF.zoom(.increase)
+        let state = (secondPDF.page, secondView.scaleFactor)
+
+        XCTAssertTrue(manager.setDockMemberCollapsed(.tab(b.id), in: stack.id, collapsed: true, project: project))
+        try await wait { secondPDF.view == nil }
+        XCTAssertTrue(firstPDF.view === firstView)
+        XCTAssertTrue(manager.setDockMemberCollapsed(.tab(b.id), in: stack.id, collapsed: false, project: project))
+        try await wait { secondPDF.view?.window === window }
+        XCTAssertEqual(secondPDF.page, state.0)
+        XCTAssertEqual(try XCTUnwrap(secondPDF.view).scaleFactor, state.1, accuracy: 0.001)
+        XCTAssertTrue(firstPDF.view === firstView)
     }
 
     func testIndependentSplitPanesAndAnotherWindowPreserveTheirOwnPDFState() async throws {

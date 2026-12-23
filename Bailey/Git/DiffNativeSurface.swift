@@ -199,6 +199,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
     private var renderedGhostSourceID: UUID?
     let visibleSyntax = DiffVisibleSyntax()
     private var syntaxViewportTask: Task<Void, Never>?
+    fileprivate var isMovingBetweenHosts = false
 
     var hasMarkedText: Bool { editPane?.textView.hasMarkedText() == true }
 
@@ -736,7 +737,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             guard let self, let pane else { return }
             pane.updateHunkControls(caretIsFocused: false)
             if pane.mode == .edit {
-                self.diff?.autoSaveOnFocusLoss()
+                if !self.isMovingBetweenHosts { self.diff?.autoSaveOnFocusLoss() }
                 self.diff?.setEditorActive(false)
             }
         }
@@ -832,6 +833,38 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
 
 }
 
+/// Each presentation mounts the one tab-owned surface. An older host may be
+/// dismantled after its replacement already owns the document.
+final class DiffSurfaceMount: NSView {
+    private(set) weak var surface: DiffNativeSurface?
+
+    func attach(_ surface: DiffNativeSurface) {
+        self.surface = surface
+        surface.isMovingBetweenHosts = true
+        defer { surface.isMovingBetweenHosts = false }
+        surface.removeFromSuperview()
+        surface.frame = bounds
+        surface.autoresizingMask = [.width, .height]
+        addSubview(surface)
+    }
+
+    func detach() {
+        guard let surface, surface.superview === self else { return }
+        surface.isMovingBetweenHosts = true
+        defer { surface.isMovingBetweenHosts = false }
+        surface.onFocused = nil
+        surface.onHunk = nil
+        surface.onMarkdownLink = nil
+        surface.linkHoverStatus = nil
+        surface.clearHunkActions()
+        surface.canFocus = { false }
+        surface.requestFocus(false)
+        surface.suspendVisibleSyntax()
+        surface.detachFind()
+        surface.removeFromSuperview()
+    }
+}
+
 /// SwiftUI owns only the mount, never the native diff document and undo stack.
 struct DiffNativeRoot: NSViewRepresentable {
     let diff: DiffTab
@@ -848,11 +881,14 @@ struct DiffNativeRoot: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> DiffNativeSurface {
-        diff.mountNativeSurface()
+    func makeNSView(context: Context) -> DiffSurfaceMount {
+        let mount = DiffSurfaceMount()
+        mount.attach(diff.mountNativeSurface())
+        return mount
     }
 
-    func updateNSView(_ view: DiffNativeSurface, context: Context) {
+    func updateNSView(_ mount: DiffSurfaceMount, context: Context) {
+        guard let view = mount.surface, view.superview === mount else { return }
         view.canFocus = canFocus
         view.onFocused = onFocused
         view.onHunk = onHunk
@@ -863,20 +899,12 @@ struct DiffNativeRoot: NSViewRepresentable {
         context.coordinator.wasFocused = isFocused
     }
 
-    static func dismantleNSView(_ view: DiffNativeSurface, coordinator: Coordinator) {
-        view.onFocused = nil
-        view.onHunk = nil
-        view.onMarkdownLink = nil
-        view.linkHoverStatus = nil
-        view.clearHunkActions()
-        view.canFocus = { false }
-        view.requestFocus(false)
-        view.suspendVisibleSyntax()
-        view.detachFind()
+    static func dismantleNSView(_ mount: DiffSurfaceMount, coordinator: Coordinator) {
+        mount.detach()
     }
 
     func sizeThatFits(
-        _ proposal: ProposedViewSize, nsView: DiffNativeSurface, context: Context
+        _ proposal: ProposedViewSize, nsView: DiffSurfaceMount, context: Context
     ) -> CGSize? {
         CGSize(
             width: proposal.width ?? nsView.frame.width,
