@@ -3260,6 +3260,33 @@ final class FileTreeProjectionTests: FileTreeFixture {
                                                          "{foo,bar}", "bar[0-9]", "folder/"]))
     }
 
+    func testDirectoryChildVisibilityMatchesFullPathsWithoutChangingUnicodeRules() throws {
+        let patterns = [
+            FilesExcludeGlob.defaults,
+            try FilesExcludeGlob(["**/cache", "**/café", "**/ος", "**/k"]),
+            try FilesExcludeGlob(["**/cache", "**/*.log", "!cache/keep", "src/build", "src/**/data?.txt"]),
+            try FilesExcludeGlob([])
+        ]
+        let prefixes = ["", "src/", "src/CACHE/", "词/子/", "a/cafe\u{301}/", "a/ος/", "a/OΣ/",
+                        "a/K/", ".GIT/", ".git/", "a/\u{0600}/", "a/\u{0600}/b/"]
+        let names = ["keep", "CACHE", "index.swift", "build", "log.log", ".GIT", ".DS_Store", "Thumbs.db",
+                     "café", "cafe\u{301}", "中.txt", "\u{301}first", "Σ", "K", "👩‍💻", "a/b", ""]
+        for rules in patterns {
+            for ignoreCase in [false, true] {
+                for prefix in prefixes {
+                    let visible = rules.visibilityForChildren(of: prefix, ignoreCase: ignoreCase)
+                    for name in names {
+                        for directory in [false, true] {
+                            let exact = rules.isVisible(prefix + name, directory: directory, ignoreCase: ignoreCase)
+                            XCTAssertEqual(visible(name, directory), exact,
+                                           "prefix=\(prefix.debugDescription) name=\(name.debugDescription) directory=\(directory) ignoreCase=\(ignoreCase) rules=\(rules.patterns)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testFilesExcludeExceptionsKeepOnlyReachableBranches() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let root = directory.appendingPathComponent("project")

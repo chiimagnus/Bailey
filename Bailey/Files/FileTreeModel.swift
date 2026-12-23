@@ -223,13 +223,14 @@ final class FileTreeModel {
             let prefix = directory.hasSuffix("/") ? directory : directory + "/"
             let relative = directory == root ? "" : String(directory.dropFirst(
                 root.count + (root.hasSuffix("/") ? 0 : 1))) + "/"
+            let isVisible: (String, Bool) -> Bool = visibility.revealAll ? { _, _ in true } :
+                visibility.rules.visibilityForChildren(of: relative, ignoreCase: visibility.ignoreCase)
             var children: [Item] = []
             children.reserveCapacity(entries.count)
             for entry in entries {
                 // An otherwise hidden parent can be present only as a route to an exception.
-                guard visibility.revealAll || visibility.rules.isVisible(
-                    relative + entry.name, directory: entry.isDirectory, ignoreCase: visibility.ignoreCase
-                ) || visibility.revealedChildren.contains(.init(name: entry.name, isDirectory: entry.isDirectory))
+                guard isVisible(entry.name, entry.isDirectory)
+                    || visibility.revealedChildren.contains(.init(name: entry.name, isDirectory: entry.isDirectory))
                 else { continue }
                 let path = prefix + entry.name
                 children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,

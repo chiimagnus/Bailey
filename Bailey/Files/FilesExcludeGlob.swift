@@ -72,6 +72,29 @@ nonisolated struct FilesExcludeGlob: Hashable, Sendable {
         return allowsException(parts, directory: directory, ignoreCase: ignoreCase)
     }
 
+    /// Match children of one root-relative directory prefix (empty at the root).
+    func visibilityForChildren(
+        of prefix: String, ignoreCase: Bool
+    ) -> (_ name: String, _ directory: Bool) -> Bool {
+        let fullPath: (String, Bool) -> Bool = { name, directory in
+            isVisible(prefix + name, directory: directory, ignoreCase: ignoreCase)
+        }
+        guard exclusions.isEmpty, exceptions.isEmpty, prefix.isEmpty || prefix.last == "/" else { return fullPath }
+        let names = ignoreCase ? excludedNames.folded : excludedNames.exact
+        guard !names.isEmpty else { return { _, _ in true } }
+        let parentExcluded = Self.components(prefix, ignoreCase: ignoreCase).contains {
+            names.contains(String($0))
+        }
+        return { name, directory in
+            // A single ASCII component leaves the trailing slash as its own
+            // grapheme. Other names use the exact whole-path matcher.
+            guard !name.isEmpty, name.utf8.allSatisfy({ $0 < 128 && $0 != 47 }) else {
+                return fullPath(name, directory)
+            }
+            return !parentExcluded && !names.contains(ignoreCase ? name.lowercased() : name)
+        }
+    }
+
     /// A hidden directory can remain visible as a route to an exception, without
     /// restoring its other children. The same rule prunes Quick Open's walker.
     func allowsException(_ path: String, directory: Bool, ignoreCase: Bool) -> Bool {
