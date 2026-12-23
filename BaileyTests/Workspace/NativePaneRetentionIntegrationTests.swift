@@ -2812,6 +2812,14 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await settle { terminal.shellPid != nil }
         let surface = terminal.surface
+        // A spawned login PID does not mean Ghostty has received the first prompt.
+        // Search only once the real native buffer contains the fixture text.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await TerminalHistorySerializer.previewText(from: surface, maxLines: 8, maxColumns: 80)?
+            .contains("alpha") != true {
+            guard ContinuousClock.now < deadline else { return XCTFail("PTY did not render alpha") }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         let find = terminal.find
         find.present()
         find.query = "alpha"
