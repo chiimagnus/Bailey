@@ -337,7 +337,8 @@ final class DockTabDragCoordinator {
             let target = hit.group
             let frame = hit.frame
             edge = DockDropHitTest.edge(at: location, in: frame, headerHeight: headerHeight)
-            if source.items.count == 1, let selected = target.selected, dock.canCompose(item, with: selected) {
+            if source.items.count == 1, item.isComposableTool, let selected = target.selected,
+               selected.isComposableTool, dock.canCompose(item, with: selected) {
                 let body = frame.divided(atDistance: headerHeight, from: .minYEdge).remainder
                 embeddingTargets = EmbeddingTarget.inBody(body, target: selected, headerHeight: headerHeight)
             }
@@ -1156,7 +1157,8 @@ struct DockTabGroupView: View {
             guard !isResizingComposition, !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) })
             else { return }
             if let member = layout.members.first(where: { $0.body.contains(point) && !$0.collapsed }) {
-                manager.activateDockToolFromBodyClick(member.id, in: project)
+                if let id = member.id.tabID { project.focusVisibleWorkMember(id, in: group.id) }
+                else { manager.activateDockToolFromBodyClick(member.id, in: project) }
             }
         }
     }
@@ -1630,10 +1632,10 @@ struct DockTabGroupView: View {
         return contentPathActions(for: tab)
     }
 
-    private func contentPathActions(for tab: PaneTab) -> FocusedPathActions? {
+    private func contentPathActions(for tab: PaneTab, isValid: (() -> Bool)? = nil) -> FocusedPathActions? {
         switch tab.content {
         case .file(let file):
-            return FocusedPathActions.file(file, in: project, isValid: canFocusGroup)
+            return FocusedPathActions.file(file, in: project, isValid: isValid ?? canFocusGroup)
         case .diff(let diff) where diff.source == .worktree || diff.source == .staged:
             let id = tab.id
             return .worktree(in: project) {
@@ -1895,40 +1897,71 @@ struct DockTabGroupView: View {
             Color.clear
         case .composition(let id):
             if let composition = group.composition(id: id), let compositionLayout {
-                compositionChrome(composition, layout: compositionLayout)
+                ZStack(alignment: .topLeading) {
+                    compositionChrome(composition, layout: compositionLayout)
+                    ForEach(compositionLayout.members) { member in
+                        if let tabID = member.id.tabID, !member.collapsed {
+                            let usable = project.canRetainEmbeddedWorkTab(tabID)
+                            Group {
+                                if usable { panelContent(member.id, tabID: tabID) }
+                                else { Color.clear }
+                            }
+                                .onChange(of: usable, initial: true) {
+                                    if !usable { project.dock.releaseWorkMember(tabID) }
+                                }
+                                .frame(width: member.body.width, height: member.body.height)
+                                .clipped()
+                                .position(x: member.body.midX, y: member.body.midY)
+                        }
+                    }
+                }
+                .clipped()
             }
         case .plugins:
             PluginCenterView(copyText: manager.application.copyText)
-        case .tab(let id), .filePreview(let id):
-            if let tab = project.tabs.first(where: { $0.id == id }) {
-                let origin: DockItem = active == .filePreview(id) ? .filePreview(id) : .tab(id)
-                PanelContentView(
+        case .tab(let id): panelContent(.tab(id), tabID: id)
+        case .filePreview(let id): panelContent(.filePreview(id), tabID: id)
+        case nil: emptyGroup
+        }
+    }
+
+    private func showsContent(_ item: DockItem) -> Bool {
+        guard let owner = project.dock.group(containing: item), owner.id == group.id else { return false }
+        return project.dock.isMemberVisible(item)
+    }
+
+    @ViewBuilder
+    private func panelContent(_ origin: DockItem, tabID id: UUID) -> some View {
+        if let tab = project.tabs.first(where: { $0.id == id }) {
+            let focused = { canFocusGroup() && project.dock.isMemberActive(origin) && showsContent(origin) }
+            PanelContentView(
                     tab: tab,
-                    isFocused: isFocused,
-                    canFocus: canFocusGroup,
-                    onFocused: focusGroup,
+                    isFocused: isFocused && project.dock.isMemberActive(origin),
+                    canFocus: focused,
+                    onFocused: {
+                        guard canFocusProject(), showsContent(origin) else { return }
+                        if origin.tabID != nil { project.focusVisibleWorkMember(id, in: group.id) }
+                        else { focusGroup() }
+                    },
                     onNewBrowserTab: {
                         guard manager.selectedProject === project else { return }
                         manager.newBrowserTab(initialURL: $0)
                     },
                     onNewFileTab: {
-                        guard manager.selectedProject === project,
-                              project.dock.root.group(id: group.id)?.selected == .tab(id)
-                        else { return }
+                        guard manager.selectedProject === project, showsContent(origin) else { return }
                         project.openLocalFile($0, inGroup: group.id)
                     },
                     presentationWindow: { [weak manager] in manager?.attachedWindow },
                     resourceDirectory: resourceDirectory(for: tab),
-                    rendersOnlyPreview: active == .filePreview(id),
+                    rendersOnlyPreview: origin == .filePreview(id),
                     pdfPaneHost: pdfPaneHost,
                     onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
                         guard let project else { return false }
                         return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
                                                        isCurrent: canFocusProject)
                     },
-                    onPDFLink: { [weak project, canFocusGroup, groupID = group.id] file, url in
-                        guard let project, canFocusGroup(),
-                              project.dock.root.group(id: groupID)?.selected == .tab(id),
+                    onPDFLink: { [weak project] file, url in
+                        guard let project, focused(), origin == .tab(id),
                               let tab = project.tabs.first(where: { $0.id == id }),
                               case .file(let current) = tab.content, current === file else { return }
                         _ = project.openWebLink(url)
@@ -1936,11 +1969,10 @@ struct DockTabGroupView: View {
                     onRevealFileSource: {
                         guard manager.selectedProject === project,
                               project.tabs.contains(where: { $0.id == id }) else { return }
-                        project.dock.select(.tab(id))
+                        project.selectTab(id)
                     },
-                    onFileHistory: { [weak project, weak manager, groupID = group.id] file in
-                        guard let project, let manager,
-                              project.dock.root.group(id: groupID)?.selected == .tab(id),
+                    onFileHistory: { [weak project, weak manager] file in
+                        guard let project, let manager, origin == .tab(id), showsContent(origin),
                               let current = project.tabs.first(where: { $0.id == id }),
                               case .file(let live) = current.content, live === file,
                               file.workspaceIdentity == project.workspaceIdentity else { return }
@@ -1953,11 +1985,8 @@ struct DockTabGroupView: View {
                         destination: (projectID: project.id, groupID: group.id)
                     ) }
                 )
-                .focusedValue(\.baileyPathActions, contentPathActions(for: tab))
-                .id(tab.id)
-            }
-        case nil:
-            emptyGroup
+            .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: focused))
+            .id(tab.id)
         }
     }
 

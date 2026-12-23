@@ -15,6 +15,88 @@ final class SessionStoreTests: XCTestCase {
                 try XCTUnwrap(attributes[.size] as? NSNumber).intValue)
     }
 
+    func testWorkCompositionColdRoundTripScopesMembersToProjectAndWindow() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("source.txt")
+        try "a.txt fixture\n".write(to: path, atomically: true, encoding: .utf8)
+        let owner = workspaceApplication.makeWindow()
+        let restoredOwner = workspaceApplication.makeWindow()
+        defer { owner.windowClosed(); restoredOwner.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: owner.dockLayout)
+        let other = Project(customDirectory: directory.appendingPathComponent("other").path, layout: owner.dockLayout)
+        owner.projects = [project, other]
+        owner.selectProject(id: project.id)
+        project.openFile(path.path)
+        let editor = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = editor.content else { return XCTFail("Expected real editor") }
+        try await file.waitForText()
+        project.newSession(inGroup: project.dock.group(containing: .tab(editor.id))?.id)
+        let shell = try XCTUnwrap(project.selectedTab)
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(.files, with: .tab(editor.id), axis: .vertical))
+        let group = try XCTUnwrap(dock.composition(containing: .tab(editor.id)))
+        XCTAssertTrue(dock.compose(.tab(shell.id), with: group.item, axis: .vertical))
+        XCTAssertTrue(dock.setCompositionFraction(0.61, for: group.id))
+        project.selectTab(editor.id)
+        let captured = owner.makeWindowSnapshot()
+        let bytes = try JSONEncoder().encode(captured.snapshot)
+        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: bytes)
+        XCTAssertNil(decoded.layout.group(containing: group.item))
+        XCTAssertEqual(decoded.projects[0].groups.flatMap { $0.workCompositions ?? [] }.count, 1)
+        XCTAssertTrue(decoded.projects[1].groups.allSatisfy { $0.workCompositions == nil })
+
+        XCTAssertTrue(restoredOwner.restore(from: decoded, histories: captured.histories))
+        let restored = try XCTUnwrap(restoredOwner.selectedProject)
+        let restoredGroup = try XCTUnwrap(restored.dock.composition(containing: .files))
+        XCTAssertEqual(restoredGroup.id, group.id)
+        XCTAssertEqual(restoredGroup.axis, .vertical)
+        XCTAssertEqual(restoredGroup.fraction, 0.61)
+        let newEditor = try XCTUnwrap(restored.tabs.first { if case .file = $0.content { true } else { false } })
+        let newShell = try XCTUnwrap(restored.tabs.first { if case .session = $0.content { true } else { false } })
+        XCTAssertNotEqual(newEditor.id, editor.id)
+        XCTAssertNotEqual(newShell.id, shell.id)
+        XCTAssertEqual(restoredGroup.members, [.tab(newEditor.id), .files, .tab(newShell.id)])
+        XCTAssertTrue(restored.focusedTab === newEditor)
+        XCTAssertNil(restoredOwner.projects[1].dock.composition(containing: .files))
+        XCTAssertEqual(restoredOwner.projects[1].dock.group(containing: .files)?.id, owner.dockLayout.root.group(containing: .files)?.id)
+        guard case .file(let fresh) = newEditor.content else { return XCTFail("Expected restored source file") }
+        try await fresh.waitForText()
+        XCTAssertEqual(fresh.path, path.path)
+        XCTAssertEqual(fresh.text, "a.txt fixture\n")
+    }
+
+    func testWorkCompositionSkipsInvalidSavedReferencesWithoutRenumberingUnrelatedTabs() throws {
+        let owner = workspaceApplication.makeWindow()
+        defer { owner.windowClosed() }
+        let target = try XCTUnwrap(owner.dockLayout.root.groups.first(where: { $0.items.isEmpty }))
+        let first = UUID(), second = UUID()
+        let saved = DockSavedGroup(id: target.id, items: [.composition(first), .composition(second)],
+            selected: .composition(first), workCompositions: [
+                .init(id: first, members: [.tab(-1), .tab(0), .tab(1), .tab(1), .files, .composition(second)],
+                      axis: .vertical, fraction: 0.4),
+                .init(id: second, members: [.tab(0), .tab(2), .git], axis: .horizontal, fraction: 2),
+            ])
+        let snapshot = SessionSnapshot(projects: [
+            .init(customDirectory: "/fixture/model",
+                  tabs: [
+                    .init(content: .browser(url: "about:blank")),
+                    .init(content: .session(workingDirectory: "/tmp")),
+                    .init(content: .file(path: "/fixture/notes.txt", editorState: nil), localFile: true)
+                  ], selectedTabIndex: 1, groups: [saved])
+        ], selectedProjectIndex: 0, layout: owner.dockLayout.root)
+        XCTAssertTrue(owner.restore(from: snapshot, histories: [:]))
+        let project = try XCTUnwrap(owner.selectedProject)
+        let composition = try XCTUnwrap(project.dock.composition(containing: .files))
+        XCTAssertEqual(composition.id, first)
+        XCTAssertEqual(composition.members, [.tab(project.tabs[1].id), .files])
+        XCTAssertNil(project.dock.composition(containing: .git))
+        XCTAssertNil(project.dock.composition(containing: .tab(project.tabs[0].id)))
+        XCTAssertNil(project.dock.composition(containing: .tab(project.tabs[2].id)))
+        XCTAssertEqual(project.dock.workItemsInOrder.count, 3)
+    }
+
     func testProjectCustomNameRoundTripsWithoutChangingIdentityOrTabs() throws {
         let owner = workspaceApplication.makeWindow()
         let local = Project(customDirectory: "/fixture/local", layout: owner.dockLayout)
@@ -1105,7 +1187,8 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(try encoder.encode(decoded), data)
 
         let ids = [UUID()]
-        let restored = placement.restore(tabIDs: ids)
+        var seen = Set<UUID>()
+        let restored = placement.restore(tabIDs: ids, eligibleWork: [], seenCompositions: &seen)
         XCTAssertEqual(restored.items, [.tab(ids[0])])
         XCTAssertEqual(restored.selected, .tab(ids[0]))
         XCTAssertEqual(decoded.windows.first?.layout, layout)

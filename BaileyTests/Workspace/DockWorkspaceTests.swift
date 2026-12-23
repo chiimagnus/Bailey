@@ -9,6 +9,81 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testMixedCompositionHasOneWorkStopAndNeverLeaksMembersToAnotherProject() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paths = ["analysis.swift", "notes.txt"].map { directory.appendingPathComponent($0) }
+        for path in paths { try "before\n".write(to: path, atomically: true, encoding: .utf8) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        let other = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project, other]
+        manager.selectProject(id: project.id)
+        project.openFile(paths[0].path)
+        let first = try XCTUnwrap(project.selectedTab)
+        project.openFile(paths[1].path)
+        let second = try XCTUnwrap(project.selectedTab)
+        guard case .file(let firstFile) = first.content, case .file(let secondFile) = second.content
+        else { return XCTFail("Expected source editors") }
+        try await firstFile.waitForText()
+        try await secondFile.waitForText()
+
+        let layout = manager.dockLayout.root
+        let firstItem = DockItem.tab(first.id)
+        let secondItem = DockItem.tab(second.id)
+        let dock = project.dock
+        guard dock.compose(.files, with: firstItem, axis: .horizontal) else {
+            return XCTFail("A Files tool and a regular text editor can share one outer tab")
+        }
+        let initial = try XCTUnwrap(dock.composition(containing: firstItem))
+        guard dock.compose(secondItem, with: initial.item, axis: .horizontal) else {
+            return XCTFail("A third supported member can join without nesting")
+        }
+        let composition = try XCTUnwrap(dock.composition(containing: .files))
+        XCTAssertEqual(composition.id, initial.id)
+        XCTAssertEqual(composition.members, [firstItem, .files, secondItem])
+        XCTAssertEqual(manager.dockLayout.root, layout, "Borrowing a tool must not move its window slot")
+        XCTAssertEqual(project.tabs.map(\.id), [first.id, second.id])
+
+        project.selectTab(second.id)
+        XCTAssertEqual(dock.activeGroup?.selected, composition.item)
+        XCTAssertTrue(project.focusedTab === second)
+        project.selectNextPanel()
+        XCTAssertEqual(dock.activeGroup?.selected, composition.item)
+        XCTAssertTrue(project.focusedTab === second, "A second member is not a second keyboard stop")
+
+        manager.selectProject(id: other.id)
+        XCTAssertNil(other.dock.composition(containing: .files))
+        XCTAssertNil(other.dock.group(containing: firstItem))
+        XCTAssertEqual(other.dock.group(containing: .files)?.id, layout.group(containing: .files)?.id)
+        manager.selectProject(id: project.id)
+        XCTAssertEqual(project.dock.composition(containing: .files)?.id, composition.id)
+        XCTAssertTrue(project.tabs.contains { $0 === second })
+    }
+
+    func testProjectPromotionDoesNotReuseTheWindowToolsCompositionIdentity() throws {
+        let layout = DockWindowLayout()
+        let viewing = DockWorkspaceModel(layout: layout)
+        let editing = DockWorkspaceModel(layout: layout)
+        editing.canComposeWorkTab = { _ in true }
+        XCTAssertTrue(viewing.compose(.git, with: .files, axis: .horizontal))
+        let persisted = try XCTUnwrap(viewing.composition(containing: .files))
+        let a = DockItem.tab(UUID())
+        let b = DockItem.tab(UUID())
+        editing.syncTabs([try XCTUnwrap(a.tabID), try XCTUnwrap(b.tabID)], near: nil)
+        XCTAssertTrue(editing.compose(a, with: persisted.item, axis: .horizontal))
+        let local = try XCTUnwrap(editing.composition(containing: a))
+        XCTAssertNotEqual(local.id, persisted.id)
+        XCTAssertTrue(editing.compose(b, with: local.item, axis: .horizontal))
+        XCTAssertTrue(editing.detach(.git, from: local.id))
+        XCTAssertTrue(editing.detach(.files, from: local.id))
+        XCTAssertEqual(editing.composition(containing: a)?.members, [a, b])
+        XCTAssertEqual(editing.composition(containing: .files), persisted)
+        XCTAssertEqual(viewing.composition(containing: .git), persisted)
+    }
+
     func testCompositionMovesTwoToolsToOneOuterSlotWithoutMovingOtherTabs() throws {
         let window = workspaceApplication.makeWindow()
         defer { window.windowClosed() }

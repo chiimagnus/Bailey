@@ -71,6 +71,64 @@ private final class ModalFallbackWitness {
 final class WindowCloseIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testClosingACompositionRetainsTheEarlierSavedEditorAndLivePTYIfLaterDraftIsCancelled() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/atomic-composition", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+
+        let accepted = WindowSaveFixture("saved on disk")
+        let rejected = WindowSaveFixture("other on disk")
+        await accepted.permitWrites()
+        let first = FileTab(path: "/fixture/atomic-composition/one.txt", backend: accepted, workspaceIdentity: nil)
+        let second = FileTab(path: "/fixture/atomic-composition/two.txt", backend: rejected, workspaceIdentity: nil)
+        try await first.waitForText()
+        try await second.waitForText()
+        let firstTab = PaneTab(content: .file(first))
+        let secondTab = PaneTab(content: .file(second))
+        let session = TerminalSession(launchCommand: "exec /bin/sleep 30")
+        defer { session.terminate() }
+        let terminalTab = PaneTab(content: .session(session))
+        for tab in [firstTab, secondTab, terminalTab] { project.append(tab) }
+        guard project.dock.compose(.tab(secondTab.id), with: .tab(firstTab.id), axis: .vertical),
+              let composition = project.dock.composition(containing: .tab(firstTab.id)),
+              project.dock.compose(.tab(terminalTab.id), with: composition.item, axis: .vertical)
+        else { return XCTFail("Two plain editors and a terminal must form one outer tab") }
+
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 920, height: 760),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { manager.dialogs.cancelAll(); window.contentView = nil; window.close() }
+        manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window, content: WorkspaceDockView(manager: manager, git: manager.git))
+        window.orderBack(nil)
+        try await wait { window.contentView?.layoutSubtreeIfNeeded(); return session.shellPid != nil }
+        let pid = try XCTUnwrap(session.shellPid)
+
+        first.replaceFixtureText("accepted edit")
+        first.refreshDirtyState()
+        second.replaceFixtureText("retained unsaved edit")
+        second.refreshDirtyState()
+        let expected = project.tabs.map(\.id)
+        manager.closePanel(composition.item, in: project)
+        try await wait { window.attachedSheet != nil }
+        let written = await accepted.currentText()
+        XCTAssertEqual(written, "accepted edit")
+        XCTAssertEqual(project.tabs.map(\.id), expected,
+                       "A completed save must not remove a member while another editor can still cancel")
+        XCTAssertEqual(project.dock.composition(containing: .tab(firstTab.id))?.id, composition.id)
+        try await chooseWorkspaceDialog(.cancel, in: window)
+        try await wait { !project.isClosingPanels }
+        XCTAssertEqual(project.tabs.map(\.id), expected)
+        XCTAssertFalse(first.isDirty)
+        XCTAssertTrue(second.isDirty)
+        XCTAssertFalse(session.hasExited)
+        XCTAssertEqual(session.shellPid, pid, "Cancellation must keep the actual running PTY")
+        let unchanged = await rejected.currentText()
+        XCTAssertEqual(unchanged, "other on disk")
+    }
+
     func testSpaceDeletionKeepsEveryProjectWhenOneSaveFails() async throws {
         let window = workspaceApplication.makeWindow()
         defer { window.windowClosed() }

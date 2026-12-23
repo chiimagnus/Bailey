@@ -1458,14 +1458,20 @@ final class WorkspaceWindowModel {
     func closeOtherPanels() {
         guard let project = selectedProject,
               let item = project.dock.activeGroup?.selected else { return }
-        project.closeOthers(item)
+        closePanels(project.otherTabCloseTargets(keeping: item), in: project)
     }
 
     func closePanel(_ item: DockItem, in project: Project) {
         guard selectedProject === project,
               project.dock.group(containing: item)?.items.contains(item) == true else { return }
-        let targets = project.dock.commandTargets(for: item)
-        project.closePanels(targets)
+        closePanels(project.dock.commandTargets(for: item), in: project)
+    }
+
+    private func closePanels(_ targets: [DockItem], in project: Project) {
+        project.closePanels(targets) { [weak self, weak project] in
+            guard let self, let project else { return false }
+            return !self.isClosed && self.selectedProject === project && self.projects.contains { $0 === project }
+        }
     }
 
     func selectNextPanel() {
@@ -2337,7 +2343,9 @@ final class WorkspaceWindowModel {
         let window = attachedWindow
         let responder = window?.firstResponder
         let ownsInput = collapsed && window?.isKeyWindow == true && !workspaceInputCovered
-            && dockToolOwnsResponder(responder, item: item)
+            && (item.tabID != nil
+                ? (dock.isMemberActive(item) && responder.map(ownsActiveResponder) == true)
+                : dockToolOwnsResponder(responder, item: item))
         if ownsInput {
             guard composition.members.contains(where: {
                 $0 != item && !dock.isMemberCollapsed($0, in: compositionID)
@@ -2414,7 +2422,7 @@ final class WorkspaceWindowModel {
                 return
             }
             let target = if item == .plugins {
-                project.dock.root.tabDestination(near: project.selectedTabID)
+                project.dock.tabDestination(near: project.selectedTabID)
             } else {
                 layout.groups.last { $0.contains(.files) || $0.contains(.git) }
                     ?? layout.groups.last
