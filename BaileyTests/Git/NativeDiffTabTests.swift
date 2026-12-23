@@ -2603,10 +2603,8 @@ final class NativeDiffTabTests: XCTestCase {
         let length = sample.utf16.count
         let starts = (0..<count).map { $0 * length }
         let rows = (0..<count).map { index in
-            DiffRow(kind: .context, oldLine: nil, newLine: index + 1,
-                    source: .new,
-                    sourceRange: NSRange(location: starts[index], length: length - 1),
-                    emphasis: [], missingNewline: false)
+            DiffRow.context(oldLine: index + 1, newLine: index + 1, side: .new,
+                            sourceRange: NSRange(location: starts[index], length: length - 1))
         }
         let document = DiffSideDocument(text: source, rows: rows, lineStartOffsets: starts)
         let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)

@@ -1304,23 +1304,85 @@ nonisolated enum DiffRowSource {
     case none
 }
 
-/// One row of a rendered diff document.
-nonisolated struct DiffRow {
-    let kind: DiffRowKind
-    /// 1-based line numbers in each file; nil when the row has no line on
-    /// that side.
-    let oldLine: Int?
-    let newLine: Int?
-    let source: DiffRowSource
-    /// The row's content range in its source file (UTF-16, no terminator).
-    let sourceRange: NSRange
-    /// Word-level changed spans, relative to the row's own content.
-    var emphasis: [NSRange]
-    /// True on the last line of a side that does not end with a newline while
-    /// the other side does (or the file's own terminator was removed/added).
-    var missingNewline: Bool
-    /// Present on `.collapsed` rows only.
-    var collapsed: DiffCollapsedRun? = nil
+/// A projected row carries only the coordinates and metadata that its kind
+/// can use. A source range and a folded interval never coexist in one row.
+nonisolated enum DiffRow {
+    enum SourceSide { case old, new }
+
+    case context(oldLine: Int, newLine: Int, side: SourceSide, sourceRange: NSRange)
+    case removed(line: Int, sourceRange: NSRange, emphasis: [NSRange], missingNewline: Bool)
+    case added(line: Int, sourceRange: NSRange, emphasis: [NSRange], missingNewline: Bool)
+    case filler
+    case folded(DiffCollapsedRun)
+
+    var kind: DiffRowKind {
+        switch self {
+        case .context: .context
+        case .removed: .removed
+        case .added: .added
+        case .filler: .filler
+        case .folded: .collapsed
+        }
+    }
+
+    /// The 1-based original line on each side, when that side has a line.
+    var oldLine: Int? {
+        switch self {
+        case let .context(line, _, _, _), let .removed(line, _, _, _): line
+        default: nil
+        }
+    }
+
+    var newLine: Int? {
+        switch self {
+        case let .context(_, line, _, _), let .added(line, _, _, _): line
+        default: nil
+        }
+    }
+
+    var sourceCoordinate: (side: SourceSide, line: Int)? {
+        switch self {
+        case let .context(old, new, side, _): side == .old ? (.old, old) : (.new, new)
+        case let .removed(line, _, _, _): (.old, line)
+        case let .added(line, _, _, _): (.new, line)
+        case .filler, .folded: nil
+        }
+    }
+
+    var source: DiffRowSource {
+        switch sourceCoordinate?.side {
+        case .old: .old
+        case .new: .new
+        case nil: .none
+        }
+    }
+
+    /// UTF-16 source range. It includes a stored CR but not its separating LF.
+    var sourceRange: NSRange {
+        switch self {
+        case let .context(_, _, _, range), let .removed(_, range, _, _), let .added(_, range, _, _): range
+        case .filler, .folded: NSRange(location: 0, length: 0)
+        }
+    }
+
+    var emphasis: [NSRange] {
+        switch self {
+        case let .removed(_, _, ranges, _), let .added(_, _, ranges, _): ranges
+        default: []
+        }
+    }
+
+    var missingNewline: Bool {
+        switch self {
+        case let .removed(_, _, _, missing), let .added(_, _, _, missing): missing
+        default: false
+        }
+    }
+
+    var collapsed: DiffCollapsedRun? {
+        guard case let .folded(run) = self else { return nil }
+        return run
+    }
 }
 
 /// A full document the viewer hands to one native NSTextView: the joined text plus
@@ -1622,16 +1684,7 @@ nonisolated struct DiffComputation {
     private static func collapsedRow(
         baselineRange: Range<Int>, direction: DiffCollapsedRun.Direction
     ) -> DiffRow {
-        DiffRow(
-            kind: .collapsed,
-            oldLine: nil,
-            newLine: nil,
-            source: .none,
-            sourceRange: NSRange(location: 0, length: 0),
-            emphasis: [],
-            missingNewline: false,
-            collapsed: DiffCollapsedRun(baselineRange: baselineRange, direction: direction)
-        )
+        .folded(DiffCollapsedRun(baselineRange: baselineRange, direction: direction))
     }
 
     /// Edit-mode state, mirroring Pierre's editable diffs: the buffer holds
@@ -1750,13 +1803,6 @@ nonisolated struct DiffComputation {
         }
 
         func document(old: DiffSourceLines, new: DiffSourceLines) -> DiffSideDocument {
-            func coordinate(_ row: DiffRow) -> Int? {
-                switch row.source {
-                case .old: row.oldLine
-                case .new: row.newLine
-                case .none: nil
-                }
-            }
             func output(_ text: String) -> DiffSideDocument {
                 return .init(text: text, rows: rows, lineStartOffsets: lineStartOffsets)
             }
@@ -1767,13 +1813,13 @@ nonisolated struct DiffComputation {
             while index < rows.count {
                 let row = rows[index]
                 var end = index + 1
-                if let firstLine = coordinate(row) {
-                    while end < rows.count, rows[end].source == row.source,
-                          coordinate(rows[end]) == firstLine + end - index {
+                if let first = row.sourceCoordinate {
+                    while end < rows.count, let next = rows[end].sourceCoordinate,
+                          next.side == first.side, next.line == first.line + end - index {
                         end += 1
                     }
-                    let lines = row.source == .old ? old : new
-                    let range = (firstLine - 1)..<(firstLine - 1 + end - index)
+                    let lines = first.side == .old ? old : new
+                    let range = (first.line - 1)..<(first.line - 1 + end - index)
                     let reachesEOF = range.upperBound == lines.count
                     if index == 0, end == rows.count, range.lowerBound == 0, reachesEOF,
                        lines.endsWithLF {
@@ -1812,14 +1858,11 @@ nonisolated struct DiffComputation {
                         for offset in range {
                             let newIndex = newStart + offset
                             builder.append(
-                                DiffRow(
-                                    kind: .context,
+                                .context(
                                     oldLine: oldStart + offset + 1,
                                     newLine: newIndex + 1,
-                                    source: .new,
-                                    sourceRange: newLines.rawRange(at: newIndex),
-                                    emphasis: [],
-                                    missingNewline: false
+                                    side: .new,
+                                    sourceRange: newLines.rawRange(at: newIndex)
                                 )
                             )
                         }
@@ -1835,11 +1878,8 @@ nonisolated struct DiffComputation {
             case .block(let block):
                 for oldIndex in block.deletes {
                     builder.append(
-                        DiffRow(
-                            kind: .removed,
-                            oldLine: oldIndex + 1,
-                            newLine: nil,
-                            source: .old,
+                        .removed(
+                            line: oldIndex + 1,
                             sourceRange: oldLines.rawRange(at: oldIndex),
                             emphasis: block.oldEmphasis[oldIndex] ?? [],
                             missingNewline: oldMissingNewline && oldIndex == oldLines.count - 1
@@ -1848,11 +1888,8 @@ nonisolated struct DiffComputation {
                 }
                 for newIndex in block.inserts {
                     builder.append(
-                        DiffRow(
-                            kind: .added,
-                            oldLine: nil,
-                            newLine: newIndex + 1,
-                            source: .new,
+                        .added(
+                            line: newIndex + 1,
                             sourceRange: newLines.rawRange(at: newIndex),
                             emphasis: block.newEmphasis[newIndex] ?? [],
                             missingNewline: newMissingNewline && newIndex == newLines.count - 1
@@ -1871,14 +1908,6 @@ nonisolated struct DiffComputation {
     ) -> DiffSideDocument {
         var left = DocumentBuilder()
 
-        func filler() -> DiffRow {
-            DiffRow(
-                kind: .filler, oldLine: nil, newLine: nil,
-                source: .none, sourceRange: NSRange(location: 0, length: 0),
-                emphasis: [], missingNewline: false
-            )
-        }
-
         for (itemIndex, item) in blocks.items.enumerated() {
             switch item {
             case .equal(let oldStart, let newStart, let count):
@@ -1895,25 +1924,19 @@ nonisolated struct DiffComputation {
                             let oldIndex = oldStart + offset
                             let newIndex = newStart + offset
                             left.append(
-                                DiffRow(
-                                    kind: .context,
+                                .context(
                                     oldLine: oldIndex + 1,
                                     newLine: newIndex + 1,
-                                    source: .old,
-                                    sourceRange: oldLines.rawRange(at: oldIndex),
-                                    emphasis: [],
-                                    missingNewline: false
+                                    side: .old,
+                                    sourceRange: oldLines.rawRange(at: oldIndex)
                                 )
                             )
                             appendRight?(
-                                DiffRow(
-                                    kind: .context,
+                                .context(
                                     oldLine: oldIndex + 1,
                                     newLine: newIndex + 1,
-                                    source: .new,
-                                    sourceRange: newLines.rawRange(at: newIndex),
-                                    emphasis: [],
-                                    missingNewline: false
+                                    side: .new,
+                                    sourceRange: newLines.rawRange(at: newIndex)
                                 )
                             )
                         }
@@ -1933,34 +1956,28 @@ nonisolated struct DiffComputation {
                     if rowOffset < block.deletes.count {
                         let oldIndex = block.deletes[rowOffset]
                         left.append(
-                            DiffRow(
-                                kind: .removed,
-                                oldLine: oldIndex + 1,
-                                newLine: nil,
-                                source: .old,
+                            .removed(
+                                line: oldIndex + 1,
                                 sourceRange: oldLines.rawRange(at: oldIndex),
                                 emphasis: block.oldEmphasis[oldIndex] ?? [],
                                 missingNewline: oldMissingNewline && oldIndex == oldLines.count - 1
                             )
                         )
                     } else {
-                        left.append(filler())
+                        left.append(.filler)
                     }
                     if rowOffset < block.inserts.count {
                         let newIndex = block.inserts[rowOffset]
                         appendRight?(
-                            DiffRow(
-                                kind: .added,
-                                oldLine: nil,
-                                newLine: newIndex + 1,
-                                source: .new,
+                            .added(
+                                line: newIndex + 1,
                                 sourceRange: newLines.rawRange(at: newIndex),
                                 emphasis: block.newEmphasis[newIndex] ?? [],
                                 missingNewline: newMissingNewline && newIndex == newLines.count - 1
                             )
                         )
                     } else {
-                        appendRight?(filler())
+                        appendRight?(.filler)
                     }
                 }
             }
