@@ -6,6 +6,7 @@
     "Files" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件" } } } },
     "Panel Divider" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "组合分隔线" } } } },
     "Panel Group" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "面板组合" } } } },
+    "Panel Title Rows" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "面板标题行" } } } },
     "Stack Panels" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上下嵌入" } } } },
     "Poodle" : {
       "localizations" : {

@@ -63,18 +63,35 @@ nonisolated enum DockSide: String, Sendable {
 
 nonisolated struct DockComposition: Codable, Equatable, Sendable {
     let id: UUID
-    var members: [DockItem]
+    var members: [DockItem] {
+        didSet { if let hiddenTitles { storeHiddenTitles(Set(hiddenTitles)) } }
+    }
     var fraction: Double
+    private(set) var hiddenTitles: [DockItem]?
 
-    init(id: UUID = UUID(), members: [DockItem], fraction: Double = 0.5) {
+    init(id: UUID = UUID(), members: [DockItem], fraction: Double = 0.5, hiddenTitles: [DockItem] = []) {
         self.id = id
         self.members = members
         self.fraction = fraction
+        storeHiddenTitles(Set(hiddenTitles))
     }
 
     var item: DockItem { .composition(id) }
     /// The project places its companion previews too, but only .tab owns a work document.
     var hasProjectMembers: Bool { members.contains { $0.contentTabID != nil } }
+
+    func isTitleHidden(_ member: DockItem) -> Bool { hiddenTitles?.contains(member) == true }
+
+    mutating func setTitleHidden(_ hidden: Bool, for member: DockItem) {
+        var titles = Set(hiddenTitles ?? [])
+        if hidden { titles.insert(member) } else { titles.remove(member) }
+        storeHiddenTitles(titles)
+    }
+
+    private mutating func storeHiddenTitles(_ titles: Set<DockItem>) {
+        let ordered = members.filter(titles.contains)
+        hiddenTitles = ordered.isEmpty ? nil : ordered
+    }
 }
 
 nonisolated struct DockMetrics: Equatable, Sendable {
@@ -272,6 +289,7 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
                     composition.members.count >= 2
                         && composition.members.allSatisfy(\.isWindowTool)
                         && (0.1...0.9).contains(composition.fraction)
+                        && (composition.hiddenTitles?.allSatisfy(composition.members.contains) ?? true)
                         && composition.members.allSatisfy { found.insert($0).inserted }
                 }
         }
@@ -419,6 +437,7 @@ nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
         let id: UUID
         let members: [DockSavedItem]
         let fraction: Double
+        var hiddenTitles: [DockSavedItem]? = nil
     }
 
     var id: UUID
@@ -445,7 +464,9 @@ extension DockSavedGroup {
             guard composition.hasProjectMembers else { return nil }
             return WorkComposition(id: composition.id, members: composition.members.compactMap {
                 DockSavedItem($0, tabIDs: tabIDs)
-            }, fraction: composition.fraction)
+            }, fraction: composition.fraction, hiddenTitles: composition.hiddenTitles?.compactMap {
+                DockSavedItem($0, tabIDs: tabIDs)
+            })
         }
         self.init(id: group.id, items: group.items.compactMap { DockSavedItem($0, tabIDs: tabIDs) },
                   selected: group.selected.flatMap { DockSavedItem($0, tabIDs: tabIDs) },
@@ -477,7 +498,9 @@ extension DockSavedGroup {
                 return item
             }
             guard members.contains(where: { $0.tabID != nil }) else { group.remove([outer]); continue }
-            let composition = DockComposition(id: saved.id, members: members, fraction: saved.fraction)
+            let hiddenTitles = saved.hiddenTitles?.compactMap { $0.resolve(tabIDs: tabIDs) } ?? []
+            let composition = DockComposition(id: saved.id, members: members, fraction: saved.fraction,
+                                              hiddenTitles: hiddenTitles)
             group.insertCompositions([composition])
             group.replace(composition, with: members)
         }
@@ -951,7 +974,8 @@ final class DockWorkspaceModel {
         if let existing = groups.existing {
             // Crossing into project ownership must not reuse the still-live window identity.
             composition = !existing.hasProjectMembers && source.contentTabID != nil
-                ? DockComposition(members: existing.members, fraction: existing.fraction)
+                ? DockComposition(members: existing.members, fraction: existing.fraction,
+                                  hiddenTitles: existing.hiddenTitles ?? [])
                 : existing
         } else {
             composition = DockComposition(members: [target])
@@ -1013,16 +1037,33 @@ final class DockWorkspaceModel {
     @discardableResult
     func setCompositionFraction(_ fraction: Double, for id: UUID) -> Bool {
         guard fraction.isFinite else { return false }
+        return editComposition(id) { $0.fraction = min(max(fraction, 0.1), 0.9) }
+    }
+
+    @discardableResult
+    func setMemberTitleHidden(_ hidden: Bool, for member: DockItem, in id: UUID) -> Bool {
+        guard composition(containing: member)?.id == id else { return false }
+        return editComposition(id) { $0.setTitleHidden(hidden, for: member) }
+    }
+
+    private func editComposition(_ id: UUID, _ edit: (inout DockComposition) -> Void) -> Bool {
         let current = root
-        let value = min(max(fraction, 0.1), 0.9)
-        guard let group = current.group(containing: .composition(id)),
-              let composition = group.composition(id: id), composition.fraction != value else { return false }
-        let updated = current.editingGroup(group.id) { group in
+        let outer = DockItem.composition(id)
+        guard let presented = current.group(containing: outer)?.composition(id: id) else { return false }
+        let owner = presented.hasProjectMembers ? current : layout.root
+        guard let group = owner.group(containing: outer), let original = group.composition(id: id) else { return false }
+        var composition = original
+        edit(&composition)
+        guard composition != original else { return false }
+        let updated = owner.editingGroup(group.id) { group in
             if let index = group.compositions?.firstIndex(where: { $0.id == id }) {
-                group.compositions?[index].fraction = value
+                group.compositions?[index] = composition
             }
         }
-        return update(updated, from: current, changesLayout: !composition.hasProjectMembers)
+        if presented.hasProjectMembers { return update(updated, from: current) }
+        layout.root = updated
+        onSnapshotChange?()
+        return true
     }
 
     func reconcileLayout() {

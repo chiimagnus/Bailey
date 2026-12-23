@@ -109,8 +109,10 @@ struct DockCompositionLayout {
          preview: Double? = nil, collapsed: Set<DockItem>) {
         let items = composition.members
         let shown = items.filter { !collapsed.contains($0) }
-        let header = metrics.headerHeight
-        available = max(0, bounds.height - CGFloat(items.count) * header - CGFloat(max(0, items.count - 1)))
+        let titleHeights = items.map { item in
+            !collapsed.contains(item) && composition.isTitleHidden(item) ? 0 : metrics.headerHeight
+        }
+        available = max(0, bounds.height - titleHeights.reduce(0, +) - CGFloat(max(0, items.count - 1)))
         if available <= 0 || shown.count < 2 {
             fractionRange = 0.5...0.5
         } else {
@@ -125,16 +127,18 @@ struct DockCompositionLayout {
         var boundaries: [Divider] = []
         for (index, item) in items.enumerated() {
             let folded = collapsed.contains(item)
+            let header = min(titleHeights[index], remainder.height)
             let share: Double
             if folded { share = 0 }
             else if shown.count == 1 { share = 1 }
             else if item == shown.first { share = fraction }
             else { share = (1 - fraction) / Double(shown.count - 1) }
-            let (section, rest) = remainder.divided(atDistance: header + available * CGFloat(share), from: .minYEdge)
+            let height = min(header + available * CGFloat(share), remainder.height)
+            let (section, rest) = remainder.divided(atDistance: height, from: .minYEdge)
             let (heading, body) = section.divided(atDistance: header, from: .minYEdge)
             entries.append(Member(id: item, header: heading, body: body, collapsed: folded))
             if index < items.count - 1 {
-                let (divider, next) = rest.divided(atDistance: 1, from: .minYEdge)
+                let (divider, next) = rest.divided(atDistance: min(1, rest.height), from: .minYEdge)
                 boundaries.append(Divider(id: index, frame: divider, resizable: allowsResize))
                 remainder = next
             }
@@ -1780,6 +1784,20 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private func compositionMenu(for item: DockItem) -> some View {
         if let id = item.compositionID, let composition = group.composition(id: id) {
+            let titles = composition.members.map { $0.label(project: project) }
+            let repeated = Dictionary(grouping: titles, by: { $0 })
+            Menu(String(localized: "Panel Title Rows", table: "Sidebar")) {
+                ForEach(Array(composition.members.enumerated()), id: \.element) { index, member in
+                    let title = titles[index]
+                    Toggle(isOn: Binding(get: { !composition.isTitleHidden(member) }, set: { shown in
+                        guard isValidMenuTarget(item), !project.isClosingPanels else { return }
+                        project.dock.setMemberTitleHidden(!shown, for: member, in: id)
+                    })) {
+                        Text(verbatim: repeated[title, default: []].count > 1 ? "\(index + 1). \(title)" : title)
+                    }
+                }
+            }
+            .disabled(project.isClosingPanels)
             ForEach(composition.members, id: \.self) { member in
                 detachButton(member, from: id)
             }
@@ -1801,7 +1819,7 @@ struct DockTabGroupView: View {
 
     private func compositionChrome(_ composition: DockComposition, layout: DockCompositionLayout) -> some View {
         ZStack(alignment: .topLeading) {
-            ForEach(layout.members) { section in
+            ForEach(layout.members.filter { !$0.header.isEmpty }) { section in
                 let title = section.id.label(project: project)
                 Button {
                     guard isValidMenuTarget(.composition(composition.id)) else { return }

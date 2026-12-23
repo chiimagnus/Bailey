@@ -182,6 +182,103 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
     }
 
+    func testStackMenuHidesAndRestoresTitleRowsWithoutRemountingTheEditor() async throws {
+        final class MenuWindow: NSWindow {
+            var permitsMenu = true
+            override var isKeyWindow: Bool { permitsMenu }
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("2026-12-24 01.36.40.txt")
+        try "retained native editor".write(to: url, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        project.openFile(url.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected a source file") }
+        try await file.waitForText()
+        XCTAssertTrue(project.dock.compose(.files, with: .tab(tab.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .files))
+        XCTAssertTrue(project.dock.compose(.git, with: stack.item))
+        project.selectTab(tab.id)
+
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        let window = MenuWindow(contentRect: .init(x: -2200, y: -2200, width: 1100, height: 840),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        func target(in view: NSView) -> ContextMenuClickView? {
+            if let pointer = view as? ContextMenuClickView, pointer.onMiddleClick != nil { return pointer }
+            return view.subviews.lazy.compactMap { target(in: $0) }.first
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return file.editorView?.window === window && target(in: host) != nil
+        }
+        let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
+        let editor = try XCTUnwrap(scroll.documentView as? FocusReportingTextView)
+        let originalHeight = scroll.bounds.height
+        XCTAssertGreaterThan(originalHeight, 0)
+        XCTAssertTrue(window.makeFirstResponder(editor))
+
+        func toggle(_ title: String, expecting state: NSControl.StateValue, authorized: Bool = true) throws {
+            let pointer = try XCTUnwrap(target(in: host))
+            let point = pointer.convert(CGPoint(x: pointer.bounds.midX, y: pointer.bounds.midY), to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            let menu = try XCTUnwrap(pointer.menu(for: event))
+            defer { NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu) }
+            let label = String(localized: "Panel Title Rows", table: "Sidebar")
+            let submenu = try XCTUnwrap(menu.item(withTitle: label)?.submenu)
+            submenu.update()
+            XCTAssertEqual(submenu.items.count, 3)
+            let entry = try XCTUnwrap(submenu.item(withTitle: title))
+            XCTAssertEqual(entry.state, state)
+            window.permitsMenu = authorized
+            defer { window.permitsMenu = true }
+            submenu.performActionForItem(at: submenu.index(of: entry))
+        }
+
+        try toggle(url.lastPathComponent, expecting: .on)
+        try await wait { host.layoutSubtreeIfNeeded(); return scroll.bounds.height > originalHeight + 4 }
+        XCTAssertTrue(file.editorView === scroll && scroll.documentView === editor)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(project.dock.activeMember, .tab(tab.id))
+        XCTAssertTrue(project.dock.composition(containing: .tab(tab.id))?.isTitleHidden(.tab(tab.id)) == true)
+        XCTAssertTrue(project.dock.isMemberVisible(.files) && project.dock.isMemberVisible(.git))
+
+        try toggle(url.lastPathComponent, expecting: .off, authorized: false)
+        XCTAssertTrue(project.dock.composition(containing: .tab(tab.id))?.isTitleHidden(.tab(tab.id)) == true)
+        let tools: [DockItem] = [.files, .git]
+        for tool in tools {
+            try toggle(tool.label(project: project), expecting: .on)
+            XCTAssertTrue(project.dock.isMemberVisible(tool))
+            XCTAssertTrue(project.dock.composition(containing: tool)?.isTitleHidden(tool) == true)
+            host.layoutSubtreeIfNeeded()
+        }
+        XCTAssertEqual(project.dock.composition(containing: .tab(tab.id))?.hiddenTitles, [.tab(tab.id), .files, .git])
+        try toggle(url.lastPathComponent, expecting: .off)
+        for tool in tools {
+            host.layoutSubtreeIfNeeded()
+            try toggle(tool.label(project: project), expecting: .off)
+        }
+        try await wait { host.layoutSubtreeIfNeeded(); return abs(scroll.bounds.height - originalHeight) < 1 }
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertNil(project.dock.composition(containing: .tab(tab.id))?.hiddenTitles)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "retained native editor")
+    }
+
     func testScopedShortcutChecksItsExactNativeResponderWithoutRequiringAFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

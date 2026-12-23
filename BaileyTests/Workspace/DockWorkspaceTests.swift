@@ -200,6 +200,8 @@ final class DockWorkspaceTests: XCTestCase {
         let viewing = DockWorkspaceModel(layout: layout)
         let editing = DockWorkspaceModel(layout: layout)
         XCTAssertTrue(viewing.compose(.git, with: .files))
+        let shared = try XCTUnwrap(viewing.composition(containing: .files))
+        XCTAssertTrue(viewing.setMemberTitleHidden(true, for: .files, in: shared.id))
         let persisted = try XCTUnwrap(viewing.composition(containing: .files))
         let a = DockItem.tab(UUID())
         let b = DockItem.tab(UUID())
@@ -207,10 +209,15 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(editing.compose(a, with: persisted.item))
         let local = try XCTUnwrap(editing.composition(containing: a))
         XCTAssertNotEqual(local.id, persisted.id)
+        XCTAssertTrue(local.isTitleHidden(.files))
+        XCTAssertTrue(editing.setMemberTitleHidden(false, for: .files, in: local.id))
+        XCTAssertTrue(viewing.composition(containing: .files)?.isTitleHidden(.files) == true)
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .git, in: local.id))
         XCTAssertTrue(editing.compose(b, with: local.item))
         XCTAssertTrue(editing.detach(.git, from: local.id))
         XCTAssertTrue(editing.detach(.files, from: local.id))
         XCTAssertEqual(editing.composition(containing: a)?.members, [a, b])
+        XCTAssertNil(editing.composition(containing: a)?.hiddenTitles)
         XCTAssertEqual(editing.composition(containing: .files), persisted)
         XCTAssertEqual(viewing.composition(containing: .git), persisted)
     }
@@ -382,6 +389,68 @@ final class DockWorkspaceTests: XCTestCase {
             let partial = DockCompositionLayout(third, in: wide, metrics: metrics, collapsed: [tab])
             XCTAssertFalse(partial.dividers.contains(where: \.resizable))
         }
+    }
+
+    func testHiddenStackTitleRowsGiveBackSpaceAndFoldedRowsKeepDisclosure() throws {
+        let editor = DockItem.tab(UUID())
+        let members: [DockItem] = [.files, editor, .git]
+        for count in 2...members.count {
+            let items = Array(members.prefix(count))
+            for scale: CGFloat in [0.8, 1, 1.5, 2] {
+                let metrics = DockMetrics(scale: scale)
+                for mask in 0..<(1 << count) {
+                    let hidden = items.enumerated().compactMap { mask & (1 << $0.offset) != 0 ? $0.element : nil }
+                    let composition = DockComposition(members: items, hiddenTitles: hidden)
+                    for foldMask in 0..<((1 << count) - 1) {
+                        let folded = Set(items.enumerated().compactMap { foldMask & (1 << $0.offset) != 0 ? $0.element : nil })
+                        for height: CGFloat in [0, 1, 23, 610] {
+                            let bounds = CGRect(x: 17, y: 23, width: 210, height: height)
+                            let layout = DockCompositionLayout(composition, in: bounds, metrics: metrics, collapsed: folded)
+                            let rects = layout.members.flatMap { [$0.header, $0.body] } + layout.dividers.map(\.frame)
+                            XCTAssertEqual(rects.reduce(0) { $0 + $1.height }, height, accuracy: 0.001)
+                            for rect in rects {
+                                XCTAssertGreaterThanOrEqual(rect.minY, bounds.minY)
+                                XCTAssertLessThanOrEqual(rect.maxY, bounds.maxY + 0.001)
+                            }
+                            for member in layout.members {
+                                if folded.contains(member.id) { XCTAssertTrue(member.body.isEmpty) }
+                                if height == 610 {
+                                    let hasTitle = folded.contains(member.id) || !hidden.contains(member.id)
+                                    XCTAssertEqual(member.header.height, hasTitle ? metrics.headerHeight : 0, accuracy: 0.001)
+                                    XCTAssertEqual(member.body.isEmpty, folded.contains(member.id))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testPartiallyBorrowedToolStackEditsTitlesAtTheWindowOwner() throws {
+        let layout = DockWindowLayout()
+        let editing = DockWorkspaceModel(layout: layout)
+        let sibling = DockWorkspaceModel(layout: layout)
+        let group = try XCTUnwrap(editing.group(containing: .git))
+        XCTAssertTrue(editing.place(.plugins, in: group.id))
+        XCTAssertTrue(editing.compose(.files, with: .git))
+        let shared = try XCTUnwrap(editing.composition(containing: .git))
+        XCTAssertTrue(editing.compose(.plugins, with: shared.item))
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .plugins, in: shared.id))
+        let editor = DockItem.tab(UUID())
+        editing.syncTabs([try XCTUnwrap(editor.tabID)], near: nil)
+        XCTAssertTrue(editing.compose(editor, with: shared.item))
+        let local = try XCTUnwrap(editing.composition(containing: editor))
+        XCTAssertTrue(editing.detach(.files, from: local.id))
+        XCTAssertTrue(editing.detach(.git, from: local.id))
+        XCTAssertEqual(editing.composition(containing: .git)?.members, [.git, .files])
+        XCTAssertFalse(editing.setMemberTitleHidden(false, for: .plugins, in: shared.id))
+
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .git, in: shared.id))
+        XCTAssertEqual(editing.composition(containing: .git)?.hiddenTitles, [.git])
+        XCTAssertEqual(sibling.composition(containing: .git)?.hiddenTitles, [.git, .plugins])
+        XCTAssertEqual(editing.composition(containing: editor)?.hiddenTitles, [.plugins])
+        XCTAssertTrue(layout.root.hasValidWindowGroups)
     }
 
     func testOnlyMarkedSingleTabDropEmbedsAndCancelledOrStaleIntentNeverMoves() throws {
