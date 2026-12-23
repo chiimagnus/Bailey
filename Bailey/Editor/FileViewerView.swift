@@ -107,16 +107,26 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored weak var graphicViewport: PreviewScrollView?
     weak var annotationViewport: ImageAnnotationViewport?
     @ObservationIgnored var graphicViewportPosition: PreviewScrollView.Position?
-    /// The tab owns the one writable native document, even before any view is mounted.
-    /// Only explicit full-content consumers materialize its Swift String.
-    @ObservationIgnored private(set) var nativeTextStorage = NSTextStorage()
-    @ObservationIgnored private(set) var nativeContentStorage = SourceContentStorage()
-    @ObservationIgnored private(set) var documentUndoManager = UndoManager()
+    /// An accepted text revision owns one native document and its undo stack,
+    /// independently of any mounted editor. Unvisited and non-text tabs have none.
+    struct NativeDocument {
+        let storage: NSTextStorage
+        let contentStorage: SourceContentStorage
+        let undoManager: UndoManager
+    }
+
+    @ObservationIgnored private(set) var nativeDocument: NativeDocument?
+    var acceptedTextDocument: NativeDocument {
+        guard let nativeDocument else { preconditionFailure("Expected an accepted text document") }
+        return nativeDocument
+    }
+    private var acceptedTextStorage: NSTextStorage { acceptedTextDocument.storage }
+    private var acceptedUndoManager: UndoManager { acceptedTextDocument.undoManager }
     @ObservationIgnored private var textEditDelta = TextEditDelta()
     @ObservationIgnored private var nativeEditObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var pendingStorageChange = false
     @ObservationIgnored private var pendingStorageChangeCheck = false
-    @ObservationIgnored var text: String { nativeTextStorage.string }
+    @ObservationIgnored var text: String { nativeDocument?.storage.string ?? "" }
     /// The content as last loaded from or saved to disk. `isDirty` is the
     /// difference between this and `text`, so undoing edits back to it (or
     /// retyping the same characters) clears the dirty indicator rather than
@@ -181,9 +191,9 @@ final class FileTab: nonisolated Identifiable {
     var canShowSourceGitChanges: Bool { !isRetired && readOnlyReason == nil }
     @ObservationIgnored var preparedLineWidths: (font: NSFont, widths: NativeMeasuredLineWidths.Prepared)?
 
-    /// A true close or accepted replacement releases the old native document,
-    /// independently of any cached SwiftUI/AppKit view lifetime.
-    func retireNativeEditor(keepingMarkdownLink: Bool = false) {
+    /// Clear the retired native generation before dropping or replacing its owner.
+    /// A cached SwiftUI/AppKit view may still hold that empty document.
+    private func retireNativeEditor(keepingMarkdownLink: Bool = false) {
         delimitedEditingGrid?.cancelEditing()
         delimitedEditTask?.cancel()
         delimitedTable.retire()
@@ -214,8 +224,8 @@ final class FileTab: nonisolated Identifiable {
         editorView = nil
         preparedLineWidths = nil
         coordinator?.retireObsoleteDocument()
-        documentUndoManager.removeAllActions()
-        nativeTextStorage.setAttributedString(NSAttributedString(string: ""))
+        nativeDocument?.undoManager.removeAllActions()
+        nativeDocument?.storage.setAttributedString(NSAttributedString(string: ""))
         savedText = ""
         savedSourceVersion = nil
         reusableTextReadOptions = nil
@@ -244,6 +254,7 @@ final class FileTab: nonisolated Identifiable {
         retireDocumentPreview()
         content = .loading
         retireNativeEditor()
+        nativeDocument = nil
     }
 
     func deactivate() {
@@ -295,24 +306,19 @@ final class FileTab: nonisolated Identifiable {
         let storage = NSTextStorage(string: text)
         let contentStorage = SourceContentStorage()
         contentStorage.install(storage, paragraphs: paragraphs, index: index)
-        nativeTextStorage = storage
-        nativeContentStorage = contentStorage
-        // AppKit undo targets belong to this native document generation.
-        // A cached, retired NSTextView must never receive the new stack.
-        documentUndoManager = UndoManager()
-        observeNativeEdits()
-    }
-
-    private func observeNativeEdits() {
-        let identity = ObjectIdentifier(nativeTextStorage)
+        // A cached, retired NSTextView must never receive the new undo stack.
+        nativeDocument = NativeDocument(storage: storage, contentStorage: contentStorage,
+                                        undoManager: UndoManager())
+        let identity = ObjectIdentifier(storage)
         nativeEditObserver = NotificationCenter.default.addObserver(
             forName: NSTextStorage.didProcessEditingNotification,
-            object: nativeTextStorage, queue: nil
+            object: storage, queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, ObjectIdentifier(self.nativeTextStorage) == identity,
-                      self.nativeTextStorage.editedMask.contains(.editedCharacters) else { return }
-                self.nativeStorageDidChange()
+                guard let self, let storage = self.nativeDocument?.storage,
+                      ObjectIdentifier(storage) == identity,
+                      storage.editedMask.contains(.editedCharacters) else { return }
+                self.nativeStorageDidChange(in: storage)
             }
         }
     }
@@ -320,11 +326,11 @@ final class FileTab: nonisolated Identifiable {
     /// Direct offscreen storage edits must not be invisible to dirty state.
     /// A mounted editor supplies the exact old/new range later in this same
     /// notification; only direct edits require one deferred full reconciliation.
-    private func nativeStorageDidChange() {
+    private func nativeStorageDidChange(in storage: NSTextStorage) {
         guard case .text = content else { return }
         onBrowsingDocumentEdit?()
-        let edited = nativeTextStorage.editedRange
-        let delta = nativeTextStorage.changeInLength
+        let edited = storage.editedRange
+        let delta = storage.changeInLength
         if let offset = markdownReadingOffset {
             if offset >= NSMaxRange(edited) - delta {
                 markdownReadingOffset = offset + delta
@@ -615,7 +621,7 @@ final class FileTab: nonisolated Identifiable {
 
     @discardableResult
     func locateMarkdownSource(_ offset: Int) -> Bool {
-        guard offset >= 0, offset <= nativeTextStorage.length else { return false }
+        guard let storage = nativeDocument?.storage, offset >= 0, offset <= storage.length else { return false }
         markdownNavigationFailed = false
         pendingMarkdownSource = (request: textPreviewRequestID, offset: offset, focus: true)
         editorCoordinator?.consumePendingMarkdownSource()
@@ -866,7 +872,7 @@ final class FileTab: nonisolated Identifiable {
                                             using snapshot: DelimitedSnapshot,
                                             encoding: TextFileEncoding) async throws {
         guard matchesDelimitedDocument(snapshot) else { throw WorkspaceError.changedExternally }
-        let storage = ObjectIdentifier(nativeTextStorage)
+        let storage = ObjectIdentifier(acceptedTextStorage)
         let prepared = try await DelimitedTableMutation.prepare(
             change, source: snapshot.source, index: snapshot.index, encoding: encoding
         )
@@ -876,7 +882,7 @@ final class FileTab: nonisolated Identifiable {
         // The native character revision is advanced by every edit notification.
         // With the same storage and revision, this is the snapshot already
         // validated by prepare; do not read each old fragment again.
-        guard ObjectIdentifier(nativeTextStorage) == storage, matchesDelimitedDocument(snapshot) else {
+        guard matchesDelimitedDocument(snapshot), nativeDocument.map({ ObjectIdentifier($0.storage) }) == storage else {
             throw WorkspaceError.changedExternally
         }
         guard !prepared.replacements.isEmpty else { return }
@@ -884,13 +890,13 @@ final class FileTab: nonisolated Identifiable {
             guard !editor.hasMarkedText() else { throw WorkspaceError.changedExternally }
             editor.breakUndoCoalescing()
         }
-        while documentUndoManager.groupingLevel > 0 {
-            documentUndoManager.endUndoGrouping()
+        while acceptedUndoManager.groupingLevel > 0 {
+            acceptedUndoManager.endUndoGrouping()
         }
-        documentUndoManager.beginUndoGrouping()
+        acceptedUndoManager.beginUndoGrouping()
         applyDocumentReplacements(prepared, undoing: false, undoRevision: nil, positions: nil,
                                   separator: snapshot.index.separator, change: .init(change))
-        documentUndoManager.endUndoGrouping()
+        acceptedUndoManager.endUndoGrouping()
     }
 
     private func applyDocumentReplacements(_ prepared: DelimitedTableMutation.Prepared,
@@ -898,7 +904,7 @@ final class FileTab: nonisolated Identifiable {
                                            positions: (before: String, after: String)?,
                                            separator: DelimitedTableIndex.Separator,
                                            change: DelimitedTableControls.ProjectionChange) {
-        let storage = nativeTextStorage
+        let storage = acceptedTextStorage
         if let undoRevision, undoRevision != documentEditRevision {
             // Interleaved native source edits may have restored the expected
             // text at a new revision. Prove the exact ranges before replay.
@@ -934,9 +940,9 @@ final class FileTab: nonisolated Identifiable {
             // Matching replacement fragments prove the undo, not the surrounding grid geometry.
             delimitedTable.finishProjectionUpdate()
         }
-        documentUndoManager.registerUndo(withTarget: storage) { [weak self] target in
+        acceptedUndoManager.registerUndo(withTarget: storage) { [weak self] target in
             MainActor.assumeIsolated {
-                guard let self, self.nativeTextStorage === target, !self.isRetired else { return }
+                guard let self, self.nativeDocument?.storage === target, !self.isRetired else { return }
                 self.applyDocumentReplacements(prepared, undoing: !undoing, undoRevision: appliedRevision,
                                                positions: transition, separator: separator, change: change)
             }
@@ -1281,8 +1287,6 @@ final class FileTab: nonisolated Identifiable {
         self.backend = backend
         self.workspaceIdentity = workspaceIdentity
         content = .loading
-        nativeContentStorage.install(nativeTextStorage, paragraphs: [])
-        observeNativeEdits()
     }
 
     static func supportsVersionPreview(_ path: String) -> Bool {
@@ -1325,13 +1329,15 @@ final class FileTab: nonisolated Identifiable {
         if case .text = loaded.content { geometry = await prepareNativeGeometry(loaded.text) }
         else { geometry = nil }
         try Task.checkCancellation()
+        if case .text = loaded.content {
+            tab.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
+        }
         tab.content = loaded.content
         tab.savedText = loaded.text
         tab.savedSourceVersion = loaded.sourceVersion
         tab.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
         if let encoding = loaded.encoding { tab.fileEncoding = encoding }
         if case .text = loaded.content {
-            tab.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             tab.previewOverride = true
         } else if case .image(let image) = loaded.content {
             tab.readVersionPreviewBytes = read
@@ -1462,7 +1468,7 @@ final class FileTab: nonisolated Identifiable {
     /// Read only the relevant native characters, never construct a whole
     /// multi-megabyte Swift String just to choose a line-ending separator.
     func lineEndingForAppend() -> (newline: String, separator: String) {
-        let source = nativeTextStorage.mutableString
+        let source = acceptedTextStorage.mutableString
         let newline = source.range(of: "\r\n").location == NSNotFound ? "\n" : "\r\n"
         let separator = source.length == 0 || source.character(at: source.length - 1) == 10
             ? "" : newline
@@ -1472,8 +1478,7 @@ final class FileTab: nonisolated Identifiable {
     /// Sample only a bounded UTF-16 region from the authoritative document.
     func previewExcerpt(aroundUTF16 location: Int?, maxCodeUnits: Int = 7_000)
         -> (text: String, startsInsideLine: Bool) {
-        let source = nativeTextStorage.mutableString
-        guard source.length > 0 else { return ("", false) }
+        guard let source = nativeDocument?.storage.mutableString, source.length > 0 else { return ("", false) }
         let center = min(max(0, location ?? 0), source.length)
         let start = max(0, center - (location == nil ? 0 : 1_200))
         let length = min(maxCodeUnits, source.length - start)
@@ -1484,8 +1489,8 @@ final class FileTab: nonisolated Identifiable {
         guard !suffix.isEmpty else { return }
         if editorCoordinator?.revision == reloadRevision,
            editorCoordinator?.appendText(suffix) == true { return }
-        let range = NSRange(location: nativeTextStorage.length, length: 0)
-        nativeTextStorage.replaceCharacters(in: range, with: suffix)
+        let range = NSRange(location: acceptedTextStorage.length, length: 0)
+        acceptedTextStorage.replaceCharacters(in: range, with: suffix)
         recordNativeReplacement(removing: "", inserting: suffix)
         refreshDirtyState()
     }
@@ -1591,7 +1596,7 @@ final class FileTab: nonisolated Identifiable {
     func refreshDirtyState() {
         let dirty: Bool
         if case .text = content {
-            let storage = nativeTextStorage
+            let storage = acceptedTextStorage
             let textDirty = textEditDelta.differs(length: storage.length, text: storage.string, from: savedText)
             // Undo to the old base is not clean if a different revision may
             // already be on disk. Encoding-only saves still use isSaving/error.
@@ -2267,13 +2272,14 @@ final class FileTab: nonisolated Identifiable {
                   self.readOnlyReason == nil else { return }
             self.retireMedia()
             self.retireDocumentPreview()
-            if case .text = loaded.content {
-                self.retireNativeEditor(keepingMarkdownLink: true)
-            } else {
-                self.retireNativeEditor()
+            let hasText = if case .text = loaded.content { true } else { false }
+            self.retireNativeEditor(keepingMarkdownLink: hasText)
+            if hasText {
+                self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             }
             self.graphicViewportPosition = nil
             self.content = loaded.content
+            if !hasText { self.nativeDocument = nil }
             switch loaded.content {
             case .text, .image, .media: self.openingReadDirectory = nil
             case .loading, .unavailable, .document: break
@@ -2287,8 +2293,6 @@ final class FileTab: nonisolated Identifiable {
             if let encoding = loaded.encoding { self.fileEncoding = encoding }
             if case .media(let media) = loaded.content {
                 self.installMedia(media)
-            } else if case .text = loaded.content {
-                self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             }
             self.preparedLineWidths = prepared
             if self.sourceInputPreparation?.generation == generation, self.sourceSyntaxLanguage == syntaxLanguage,
@@ -2669,7 +2673,7 @@ struct FileViewerView: View {
                             errorBar(String(localized: "Could not open this link.", table: "Editor"))
                         }
                         SourceTextEditor(
-                            file: file,
+                            file: file, document: file.acceptedTextDocument,
                             font: TerminalFont.editor(),
                             palette: .theme(dark: colorScheme == .dark),
                             wrapLines: settings.editorWrapMode.wraps(path: file.path),

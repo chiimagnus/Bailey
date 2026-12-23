@@ -1004,10 +1004,12 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         let owners = fixtures.flatMap { $0.files.map { WeakFileOwner($0.0) } }
         for fixture in fixtures {
+            let oldStorage = fixture.files.map { $0.0.nativeTextStorage }
             manager.close(fixture.project)
             XCTAssertTrue(fixture.project.tabs.isEmpty)
-            for (file, scroll) in fixture.files {
-                XCTAssertEqual(file.nativeTextStorage.length, 0)
+            for (index, (file, scroll)) in fixture.files.enumerated() {
+                XCTAssertNil(file.nativeDocument)
+                XCTAssertEqual(oldStorage[index].length, 0)
                 XCTAssertNil(file.editorCoordinator)
                 XCTAssertNil(scroll.documentView)
             }

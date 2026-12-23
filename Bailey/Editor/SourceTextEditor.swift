@@ -39,6 +39,7 @@ struct EditorPalette: Equatable {
 struct SourceTextEditor: NSViewRepresentable {
     @Environment(\.linkHoverStatus) private var linkHoverStatus
     let file: FileTab
+    let document: FileTab.NativeDocument
     let font: NSFont
     let palette: EditorPalette
     let wrapLines: Bool
@@ -58,16 +59,18 @@ struct SourceTextEditor: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        if let coordinator = file.editorCoordinator,
+        let isCurrent = file.nativeDocument?.storage === document.storage
+        if isCurrent, let coordinator = file.editorCoordinator,
            coordinator.revision == file.reloadRevision {
             return coordinator
         }
         let coordinator = Coordinator(file: file)
-        file.editorCoordinator = coordinator
+        if isCurrent { file.editorCoordinator = coordinator }
         return coordinator
     }
 
     func makeNSView(context: Context) -> NSView {
+        guard file.nativeDocument?.storage === document.storage else { return NSView() }
         let scrollView = context.coordinator.scrollView ?? makeScrollView(coordinator: context.coordinator)
         let textView = scrollView.documentView as? FocusReportingTextView
         textView?.onBecomeFirstResponder = nil
@@ -105,9 +108,9 @@ struct SourceTextEditor: NSViewRepresentable {
         let scrollView = RestorableScrollView()
         let clip = NativeCodeClipView()
         scrollView.contentView = clip
-        file.nativeContentStorage.wrapsLongParagraphs = wrapLines || longLineDisplayWidth == .showAll
-        let textView = FocusReportingTextView(contentStorage: file.nativeContentStorage,
-                                              undoManager: file.documentUndoManager)
+        document.contentStorage.wrapsLongParagraphs = wrapLines || longLineDisplayWidth == .showAll
+        let textView = FocusReportingTextView(contentStorage: document.contentStorage,
+                                              undoManager: document.undoManager)
         if let snapshot = file.preparedLineWidths {
             if snapshot.font.isEqual(font) {
                 _ = textView.installPreparedLineWidths(snapshot.widths, font: font)
@@ -187,7 +190,8 @@ struct SourceTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        guard let container = container as? SourceEditorContainer,
+        guard file.nativeDocument?.storage === document.storage,
+              let container = container as? SourceEditorContainer,
               container.scrollView.superview === container else { return }
         let scrollView = container.scrollView
         container.canFocus = canFocus
@@ -343,6 +347,7 @@ struct SourceTextEditor: NSViewRepresentable {
         private func currentEditor(request: String, opening: Bool = false) -> FocusReportingTextView? {
             guard let file, file.editorCoordinator === self, file.textPreviewRequestID == request,
                   let editor = textView as? FocusReportingTextView, editor.navigationCoordinator === self,
+                  let storage = editor.textStorage, storage === file.nativeDocument?.storage,
                   editor.window?.isKeyWindow == true, !editor.isHiddenOrHasHiddenAncestor,
                   !opening || (scrollView?.superview as? SourceEditorContainer)?.canFocus() == true else { return nil }
             return editor
@@ -350,8 +355,8 @@ struct SourceTextEditor: NSViewRepresentable {
 
         private func hoverLink(at offset: Int, request: String) async -> MarkdownSourceLink? {
             guard let file, let index = await file.sourceNavigation(),
-                  !Task.isCancelled, currentEditor(request: request) != nil,
-                  let hit = index.candidate(at: offset, in: file.nativeTextStorage.mutableString),
+                  !Task.isCancelled, let source = currentEditor(request: request)?.textStorage?.mutableString,
+                  let hit = index.candidate(at: offset, in: source),
                   let action = hit.action else { return nil }
             if let url = action.url, !url.isFileURL { return hit }
             // Hover probes heuristic file paths; the actual click resolves once
@@ -365,8 +370,8 @@ struct SourceTextEditor: NSViewRepresentable {
                   !editor.hasMarkedText() else { clearNavigationHover(); return }
             guard hoverOffset != offset else { return }
             hoverOffset = offset
-            if let link = editor.navigationHover,
-               file.currentSourceNavigation?.candidate(at: offset, in: file.nativeTextStorage.mutableString) == link {
+            if let link = editor.navigationHover, let source = editor.textStorage?.mutableString,
+               file.currentSourceNavigation?.candidate(at: offset, in: source) == link {
                 return
             }
             editor.navigationHover = nil
@@ -398,8 +403,8 @@ struct SourceTextEditor: NSViewRepresentable {
                 guard let self, let file else { return }
                 defer { if !Task.isCancelled { self.sourceAction = nil } }
                 guard let index = await file.sourceNavigation(), !Task.isCancelled,
-                      self.currentEditor(request: request, opening: true) != nil,
-                      let hit = index.candidate(at: offset, in: file.nativeTextStorage.mutableString),
+                      let source = self.currentEditor(request: request, opening: true)?.textStorage?.mutableString,
+                      let hit = index.candidate(at: offset, in: source),
                       let action = hit.action else { return }
                 let reportFailure = hovered == hit || index.link(at: offset) != nil
                     || action.url.map { !$0.isFileURL } == true
@@ -443,8 +448,8 @@ struct SourceTextEditor: NSViewRepresentable {
             guard let file, file.editorCoordinator === self,
                   let scrollView, file.editorView === scrollView, scrollView.window != nil,
                   let editor = scrollView.documentView as? NativeCodeTextView,
-                  editor.textStorage === file.nativeTextStorage,
-                  offset >= 0, offset <= file.nativeTextStorage.length else { return false }
+                  let source = editor.textStorage, source === file.nativeDocument?.storage,
+                  offset >= 0, offset <= source.length else { return false }
             editor.scrollRangeToVisible(NSRange(location: offset, length: 0))
             guard let layout = editor.textLayoutManager,
                   let storage = editor.textContentStorage,
@@ -470,8 +475,8 @@ struct SourceTextEditor: NSViewRepresentable {
                   let scrollView, file.editorView === scrollView, let window = scrollView.window,
                   let container = scrollView.superview as? SourceEditorContainer, container.canFocus(),
                   let editor = scrollView.documentView as? NativeCodeTextView,
-                  editor.textStorage === file.nativeTextStorage,
-                  offset >= 0, offset <= file.nativeTextStorage.length else { return false }
+                  let source = editor.textStorage, source === file.nativeDocument?.storage,
+                  offset >= 0, offset <= source.length else { return false }
             editor.setSelectedRange(NSRange(location: offset, length: 0))
             editor.scrollRangeToVisible(NSRange(location: offset, length: 0))
             if window.isKeyWindow, NSApp.isActive { window.makeFirstResponder(editor) }
@@ -482,7 +487,8 @@ struct SourceTextEditor: NSViewRepresentable {
             guard let file, file.canPreviewMarkdown,
                   let mapping = file.currentMarkdownSnapshot?.document.sourceIndex,
                   let scrollView, scrollView.window != nil,
-                  let editor = scrollView.documentView as? NativeCodeTextView else { return }
+                  let editor = scrollView.documentView as? NativeCodeTextView,
+                  let source = editor.textStorage, source === file.nativeDocument?.storage else { return }
             guard let layout = editor.textLayoutManager,
                   let content = editor.textContentStorage else { return }
             let controller = layout.textViewportLayoutController
@@ -508,7 +514,7 @@ struct SourceTextEditor: NSViewRepresentable {
                 return false
             }
             guard let offset = firstVisible, offset >= 0,
-                  offset <= file.nativeTextStorage.length,
+                  offset <= source.length,
                   mapping.block(atUTF16Offset: offset) != nil,
                   offset != file.markdownSourceOffset else { return }
             file.markdownSourceOffset = offset

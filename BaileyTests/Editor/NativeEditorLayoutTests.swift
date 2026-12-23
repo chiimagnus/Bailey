@@ -362,10 +362,12 @@ final class NativeEditorLayoutTests: XCTestCase {
                 await file.save()
                 XCTAssertEqual(try Data(contentsOf: copy), original)
             }
+            let oldStorage = file.nativeTextStorage
             let closeStart = clock.now
             file.retireContent()
             let retired = clock.now
-            XCTAssertEqual(file.nativeTextStorage.length, 0)
+            XCTAssertNil(file.nativeDocument)
+            XCTAssertEqual(oldStorage.length, 0)
             XCTAssertNil(file.editorCoordinator)
             let reopened = FileTab(path: copy.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
             try await reopened.waitForText()
@@ -459,10 +461,12 @@ final class NativeEditorLayoutTests: XCTestCase {
                 pasteboard.releaseGlobally()
                 file.textFind.dismiss()
                 XCTAssertEqual(try Data(contentsOf: url), bytes)
+                let oldStorage = file.nativeTextStorage
                 file.retireContent()
                 XCTAssertNil(editor.syntaxCoordinator)
                 XCTAssertNil(file.textFind.target)
-                XCTAssertEqual(file.nativeTextStorage.length, 0)
+                XCTAssertNil(file.nativeDocument)
+                XCTAssertEqual(oldStorage.length, 0)
                 print("Source benchmark \(suffix), minified=\(minified), bytes=\(bytes.count): read/prep \(opened.duration(to: arrived)), native mount \(attach.duration(to: frame))")
             }
         }

@@ -227,9 +227,10 @@ final class NativeMediaFileTests: XCTestCase {
         project.append(pane)
         project.selectTab(neighbor.id)
         try await file.waitForText()
+        let oldStorage = file.nativeTextStorage
         let oldOwner = file.nativeContentStorage
         XCTAssertFalse(oldOwner.paragraphs.isEmpty)
-        XCTAssertEqual(file.nativeTextStorage.length, oldBytes.count)
+        XCTAssertEqual(oldStorage.length, oldBytes.count)
         let (window, host) = mountMediaDock(project)
         defer { window.close(); project.terminateAll() }
 
@@ -254,7 +255,8 @@ final class NativeMediaFileTests: XCTestCase {
         let player = try XCTUnwrap(file.mediaPlayer)
         XCTAssertTrue(oldOwner.paragraphs.isEmpty, "Accepting media must clear the old text paragraph projection.")
         XCTAssertNil(oldOwner.takeInitialIndex(), "The old line index must not stay attached to media.")
-        XCTAssertEqual(file.nativeTextStorage.length, 0)
+        XCTAssertNil(file.nativeDocument)
+        XCTAssertEqual(oldStorage.length, 0)
         XCTAssertFalse(file.isDirty)
 
         try FileManager.default.moveItem(at: audio, to: newText)

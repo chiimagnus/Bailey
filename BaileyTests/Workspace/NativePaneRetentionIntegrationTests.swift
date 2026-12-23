@@ -2051,7 +2051,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 try await reopened.waitForText()
                 XCTAssertEqual(Data(reopened.text.utf8), actual,
                                "Every size must round-trip its final saved bytes")
-                reopened.retireNativeEditor()
+                reopened.retireContent()
             } else {
                 XCTFail("The first native editor must be mounted")
             }
@@ -2147,7 +2147,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             // eventually discarding a cached NSHostingView by itself.
             let cachedScrolls = files.compactMap { $0.editorView as? NSScrollView }
             XCTAssertEqual(cachedScrolls.count, 5)
-            for file in files { file.retireNativeEditor() }
+            for file in files { file.retireContent() }
             XCTAssertTrue(files.allSatisfy { $0.editorView == nil })
             XCTAssertTrue(cachedScrolls.allSatisfy { $0.documentView == nil },
                           "Retired TextKit document must leave the cached scroll views")
@@ -2306,7 +2306,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer {
-            file.retireNativeEditor()
+            file.retireContent()
             window.contentView = nil
             window.close()
         }
@@ -2390,7 +2390,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let oldStorage = try XCTUnwrap(editor.textStorage)
         let layoutManager = try XCTUnwrap(editor.textLayoutManager)
         XCTAssertTrue(contentStorage.textLayoutManagers.contains { $0 === layoutManager })
-        file.retireNativeEditor()
+        file.retireContent()
         XCTAssertFalse(contentStorage.textLayoutManagers.contains { $0 === layoutManager },
                        "A retired view must no longer bind the old document to its layout manager")
         XCTAssertNil(file.editorView)
@@ -2480,7 +2480,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         // but AppKit may keep its views alive until the window is torn down.
         host?.removeFromSuperview()
         host = nil
-        file?.retireNativeEditor()
+        file?.retireContent()
         window.contentView = nil
         window.close()
         retiredScroll = nil

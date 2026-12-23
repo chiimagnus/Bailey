@@ -1450,7 +1450,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer {
-            file.retireNativeEditor()
+            file.retireContent()
             window.contentView = nil
             window.close()
         }

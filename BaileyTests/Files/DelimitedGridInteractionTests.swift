@@ -1099,10 +1099,12 @@ final class DelimitedGridInteractionTests: XCTestCase {
         grid.table.select(.init(row: 99_999, column: 1), reveal: true)
         XCTAssertEqual(grid.table.selection.caret, .init(row: 99_999, column: 1))
 
+        let oldStorage = file.nativeTextStorage
         project.close(tab)
         XCTAssertTrue(project.tabs.isEmpty)
         XCTAssertNil(file.delimitedTable.parsed)
-        XCTAssertEqual(file.nativeTextStorage.length, 0)
+        XCTAssertNil(file.nativeDocument)
+        XCTAssertEqual(oldStorage.length, 0)
         XCTAssertEqual(grid.table.numberOfRows, 0, "A retained native view must release the retired projection synchronously")
         XCTAssertEqual(grid.table.documentColumnCount, 0)
         XCTAssertEqual(grid.table.numberOfColumns, 0)
