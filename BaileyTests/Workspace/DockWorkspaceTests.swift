@@ -142,7 +142,7 @@ final class DockWorkspaceTests: XCTestCase {
         let dock = project.dock
         XCTAssertTrue(dock.compose(.files, with: .tab(original.id)))
         let composition = try XCTUnwrap(dock.composition(containing: .files))
-        dock.selectMember(.files)
+        dock.select(.files)
         project.browseFile(urls[1].path)
         let group = try XCTUnwrap(dock.group(containing: composition.item))
         let transient = try XCTUnwrap(group.browsingTabID)
@@ -245,7 +245,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.group(containing: .tab(retained.id))?.id, gitGroup.id)
         XCTAssertTrue(project.tabs.contains { $0 === retained })
         XCTAssertNotNil(dock.root.group(id: workGroup.id))
-        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [retained.id], "Pure tools are not work-tab candidates")
+        XCTAssertEqual(dock.workEntries.compactMap { $0.id.tabID }, [retained.id], "Pure tools are not work-tab candidates")
         XCTAssertFalse(window.dockLayout.availableTools.contains(.files))
         XCTAssertFalse(window.dockLayout.availableTools.contains(.git))
         XCTAssertFalse(dock.canCompose(.git, with: .files))
@@ -317,7 +317,7 @@ final class DockWorkspaceTests: XCTestCase {
         let composition = try XCTUnwrap(first.composition(containing: .git))
         XCTAssertEqual(commits, 1)
         XCTAssertEqual(second.composition(containing: .git)?.id, composition.id)
-        first.selectMember(.git)
+        first.select(.git)
         XCTAssertTrue(first.setMemberCollapsed(.files, in: composition.id, collapsed: true))
         XCTAssertTrue(first.isMemberCollapsed(.files, in: composition.id))
         XCTAssertFalse(second.isMemberCollapsed(.files, in: composition.id))
@@ -341,7 +341,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.place(.plugins, in: origin.id))
         dock.select(outer, extending: .toggle)
         XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
-        dock.selectMember(.git)
+        dock.select(.git)
         XCTAssertEqual(dock.activeMember, .git)
         XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
 
@@ -351,6 +351,49 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.group(containing: .plugins)?.id, origin.id)
         XCTAssertEqual(dock.composition(containing: .git), composition)
         XCTAssertEqual(dock.activeMember, .git)
+    }
+
+    func testEnteringWorkCompositionChoosesVisibleWorkBeforeRevealingRecentFoldedWork() throws {
+        let project = Project(customDirectory: "/fixture/stack navigation", layout: .init())
+        project.newBrowserTab(initialFocus: .none)
+        let first = try XCTUnwrap(project.selectedTab)
+        project.newBrowserTab(initialFocus: .none)
+        let second = try XCTUnwrap(project.selectedTab)
+        let firstItem = DockItem.tab(first.id)
+        let secondItem = DockItem.tab(second.id)
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(secondItem, with: firstItem))
+        let stack = try XCTUnwrap(dock.composition(containing: firstItem))
+        XCTAssertTrue(dock.compose(.files, with: stack.item))
+        let stackGroup = try XCTUnwrap(dock.group(containing: stack.item))
+        var snapshots = 0
+        project.onSnapshotChange = { snapshots += 1 }
+        project.selectTab(second.id)
+        XCTAssertTrue(dock.setMemberCollapsed(secondItem, in: stack.id, collapsed: true))
+        XCTAssertFalse(dock.activateVisibleMember(secondItem, in: stackGroup.id))
+        XCTAssertFalse(dock.activateVisibleMember(stack.item, in: stackGroup.id))
+
+        project.selectPanel(.git)
+        project.selectPanel(stack.item)
+        XCTAssertEqual(dock.activeMember, firstItem)
+        XCTAssertEqual(project.selectedTabID, first.id)
+        XCTAssertTrue(dock.isMemberCollapsed(secondItem, in: stack.id))
+
+        XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: stack.id, collapsed: true))
+        project.selectPanel(stack.item, extending: .replace)
+        XCTAssertEqual(dock.activeMember, .files, "Clicking the active stack must not steal input from Files")
+        project.selectPanel(.git)
+        dock.select(stack.item, activating: false)
+        XCTAssertEqual(dock.activeMember, .git)
+        XCTAssertTrue(dock.isMemberCollapsed(firstItem, in: stack.id))
+        project.selectPanel(stack.item)
+        XCTAssertEqual(dock.activeMember, firstItem)
+        XCTAssertFalse(dock.isMemberCollapsed(firstItem, in: stack.id))
+        XCTAssertTrue(dock.isMemberCollapsed(secondItem, in: stack.id))
+        XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: stack.id, collapsed: true))
+        project.selectPanel(stack.item)
+        XCTAssertEqual(dock.activeMember, firstItem, "An explicit work command may restore work in the active stack")
+        XCTAssertEqual(snapshots, 0, "Reentering displayed content must not write the layout")
     }
 
     func testCompositionAlwaysStacksAndFoldingReturnsTheBodyHeight() throws {
@@ -1248,7 +1291,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.selection(in: group.id), [items[2]])
     }
 
-    func testTabPointerDownPreservesDragSelectionAndOrdinaryReleaseCollapsesIt() throws {
+    func testDockDragUsesTheExistingSelectionAndOrdinaryClickClearsIt() throws {
         let layout = DockWindowLayout()
         let toolGroup = DockGroup(items: [.files, .git])
         layout.root = .split(DockSplit(axis: .horizontal, fraction: 0.5,
@@ -1259,9 +1302,8 @@ final class DockWorkspaceTests: XCTestCase {
         dock.select(.git, extending: .toggle)
         var snapshots = 0
         dock.onSnapshotChange = { snapshots += 1 }
-        dock.select(.git, extending: .preserve)
         XCTAssertEqual(dock.selection(in: group.id), [.files, .git])
-        XCTAssertEqual(snapshots, 0)
+        XCTAssertEqual(dock.commandTargets(for: .git), [.files, .git])
         dock.selectForContextMenu(.files)
         XCTAssertEqual(dock.commandTargets(for: .files), [.files, .git])
         dock.select(.git)
@@ -1602,11 +1644,11 @@ final class DockWorkspaceTests: XCTestCase {
         project.append(shell)
         let terminal = DockItem.tab(shell.id)
         XCTAssertTrue(dock.compose(terminal, with: composition.item))
-        dock.selectMember(terminal)
+        dock.select(terminal)
         XCTAssertEqual(dock.activeMember, terminal)
         let both = Set([first.path, second.path])
         XCTAssertEqual(project.displayedFilePaths, both, "The terminal does not hide an expanded editor")
-        dock.selectMember(secondItem)
+        dock.select(secondItem)
         XCTAssertEqual(project.displayedFilePaths, both, "Both independent Dock regions are still showing text")
         XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: composition.id, collapsed: true))
         XCTAssertEqual(project.displayedFilePaths, [second.path])
@@ -1711,7 +1753,6 @@ final class DockWorkspaceTests: XCTestCase {
         dock.select(items[0], preferred: recency())
         dock.select(items[1], extending: .toggle, preferred: recency())
         dock.select(items[2], extending: .range, preferred: recency())
-        dock.select(items[2], extending: .preserve, preferred: recency())
         XCTAssertEqual(calls, 0)
         dock.select(items[2], extending: .toggle, preferred: recency())
         XCTAssertEqual(calls, 1)
@@ -1808,7 +1849,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(onlyTab))
 
         project.newBrowserTab(initialFocus: .none)
-        let order = project.dock.workItemsInOrder.compactMap(\.tabID)
+        let order = project.dock.workEntries.compactMap { $0.id.tabID }
         XCTAssertEqual(order.count, 2)
 
         for (index, id) in order.enumerated() {
@@ -1830,7 +1871,7 @@ final class DockWorkspaceTests: XCTestCase {
         }
 
         project.dock.closeLayoutItems([.files])
-        XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), order)
+        XCTAssertEqual(project.dock.workEntries.compactMap { $0.id.tabID }, order)
         project.selectNextPanel()
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
     }
@@ -1840,7 +1881,7 @@ final class DockWorkspaceTests: XCTestCase {
         for _ in 0..<12 {
             project.newBrowserTab(initialFocus: .none)
         }
-        let ids = project.dock.workItemsInOrder.compactMap(\.tabID)
+        let ids = project.dock.workEntries.compactMap { $0.id.tabID }
         XCTAssertEqual(ids.count, 12)
         project.selectPanel(.tab(ids[11]))
         XCTAssertEqual(project.selectedTabID, ids[11])
@@ -2048,7 +2089,7 @@ final class DockWorkspaceTests: XCTestCase {
         first.selectedProjectID = b.id
         XCTAssertEqual(layout(b), shared)
         XCTAssertEqual(layout(c), independent)
-        XCTAssertEqual(Set(b.dock.workItemsInOrder.compactMap(\.tabID)), Set(b.tabs.map(\.id)))
+        XCTAssertEqual(Set(b.dock.workEntries.compactMap { $0.id.tabID }), Set(b.tabs.map(\.id)))
         guard b.dock.root.group(id: lower.id) != nil else { return XCTFail("Split must exist in every project in this window") }
         let retained = b.tabs[1]
         XCTAssertTrue(b.movePanels(.tab(retained.id), into: lower.id))
@@ -2061,14 +2102,14 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(layout(a), merged, "Closing content must not collapse the window layout")
         first.selectedProjectID = b.id
         XCTAssertEqual(layout(b), merged)
-        XCTAssertEqual(Set(b.dock.workItemsInOrder.compactMap(\.tabID)), Set(b.tabs.map(\.id)))
+        XCTAssertEqual(Set(b.dock.workEntries.compactMap { $0.id.tabID }), Set(b.tabs.map(\.id)))
         XCTAssertTrue(b.tabs.contains { $0 === retained })
         XCTAssertNotNil(b.dock.group(containing: .tab(retained.id)))
         XCTAssertEqual(layout(c), independent)
         first.projects.append(Project(customDirectory: "/fixture/New", layout: first.dockLayout))
         let new = try XCTUnwrap(first.projects.last)
         XCTAssertEqual(layout(new), merged)
-        XCTAssertTrue(new.dock.workItemsInOrder.compactMap(\.tabID).isEmpty)
+        XCTAssertTrue(new.dock.workEntries.compactMap { $0.id.tabID }.isEmpty)
     }
 
     func testOpeningAndClosingContentDirectlyInAGroupPreservesTheWindow() throws {
@@ -2555,7 +2596,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.move(.tab(pane.id), into: destination.id, edge: .bottom))
         await fulfillment(of: [rootChanged], timeout: 1)
         XCTAssertGreaterThan(snapshotChanges, 0)
-        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [pane.id])
+        XCTAssertEqual(dock.workEntries.compactMap { $0.id.tabID }, [pane.id])
         XCTAssertTrue(browser.webView === webView)
 
         let dragging = DockTabDragCoordinator()
@@ -2873,7 +2914,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.move(.tab(a), into: center, index: 2))
         XCTAssertEqual(dock.root.group(id: center)?.items, [.tab(b), .tab(a), .tab(c)])
         XCTAssertTrue(dock.move(.tab(c), into: center, index: 0))
-        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [c, b, a])
+        XCTAssertEqual(dock.workEntries.compactMap { $0.id.tabID }, [c, b, a])
 
         let data = try JSONEncoder().encode(dock.snapshot(tabIDs: [a, b, c]))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("region"))
@@ -2881,7 +2922,7 @@ final class DockWorkspaceTests: XCTestCase {
         let restored = DockWorkspaceModel(layout: .init())
         restored.layout.root = dock.layout.root
         restored.restore(saved, tabIDs: [a, b, c])
-        XCTAssertEqual(restored.workItemsInOrder.compactMap(\.tabID), [c, b, a])
+        XCTAssertEqual(restored.workEntries.compactMap { $0.id.tabID }, [c, b, a])
         XCTAssertFalse(restored.move(.files, into: UUID()))
     }
 

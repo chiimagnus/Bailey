@@ -93,6 +93,63 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertNotEqual(try shell(fixture.root.appendingPathComponent("dock-restored.pid")), before)
     }
 
+    func testClickingWorkCompositionRestoresItsFoldedEditorAndNativeInput() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let initial = "original stack document\n"
+        let file = try fixture.file("stack-source.txt", text: initial)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let fileTab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(fileTab.waitForExistence(timeout: 12))
+        try WorkspaceUITestSupport.dragTabToStack(files, on: fileTab, in: window)
+        let stack = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
+        XCTAssertTrue(stack.waitForExistence(timeout: 12))
+        let header = window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+            "bailey.dock.composition.member.", file.lastPathComponent)).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 8))
+        XCTAssertEqual(header.value as? String, "Expanded")
+        header.click()
+        XCTAssertEqual(header.value as? String, "Collapsed")
+
+        try WorkspaceUITestSupport.visibleDockTabPoint(git, id: "bailey.dock.git", in: window).click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(stack, id: "bailey.dock.composition", in: window).click()
+        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            header.value as? String == "Expanded"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 8), .completed,
+                       "Entering the stack by clicking its tab must restore its work member")
+        let editor = window.textViews.matching(NSPredicate(format: "value CONTAINS %@", initial)).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        func typeAndSave(_ text: String) {
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText(text)
+            app.typeKey("s", modifierFlags: .command)
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? String(contentsOf: file, encoding: .utf8)) == text
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed)
+        }
+        typeAndSave("The reopened stack received native input")
+
+        header.click()
+        XCTAssertEqual(header.value as? String, "Collapsed")
+        try WorkspaceUITestSupport.visibleDockTabPoint(stack, id: "bailey.dock.composition", in: window).click()
+        XCTAssertEqual(header.value as? String, "Collapsed", "Reselecting the active stack must not steal Files input")
+        app.typeKey("1", modifierFlags: .command)
+        let restoredByCommand = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            header.value as? String == "Expanded"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restoredByCommand], timeout: 8), .completed)
+        typeAndSave("The work-tab shortcut received native input")
+    }
+
     func testToolCompositionShortcutRestoresHiddenGitAndClosesOuterTab() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

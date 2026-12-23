@@ -190,8 +190,8 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(project.dock.compose(.files, with: work.item))
         let outside = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         project.append(outside)
-        XCTAssertEqual(PanelMenuEntry.entries(for: project).map(\.id), project.dock.workItemsInOrder)
-        XCTAssertEqual(project.dock.workItemsInOrder.count, 2)
+        XCTAssertEqual(PanelMenuEntry.entries(for: project).map(\.id), project.dock.workEntries.map(\.id))
+        XCTAssertEqual(project.dock.workEntries.count, 2)
         project.selectTab(document.id)
         project.selectTab(outside.id)
         let switcher = manager.tabSwitcher
@@ -212,7 +212,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         switcher.finish()
         XCTAssertTrue(project.focusedTab === outside)
         XCTAssertFalse(switcher.isPresented)
-        XCTAssertEqual(project.dock.workItemsInOrder.count, 3)
+        XCTAssertEqual(project.dock.workEntries.count, 3)
     }
 
     func testParkingDropsObsoleteHostActionsBeforeDelayedDismantle() async throws {
@@ -319,7 +319,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(project.tabs.first === tab)
         project.close(tab)
         XCTAssertTrue(project.tabs.isEmpty)
-        XCTAssertTrue(project.dock.workItemsInOrder.compactMap(\.tabID).isEmpty)
+        XCTAssertTrue(project.dock.workEntries.compactMap { $0.id.tabID }.isEmpty)
         XCTAssertNil(project.selectedTabID)
     }
 
@@ -2732,10 +2732,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let webView = browser.webView
         let source = try XCTUnwrap(project.dock.group(containing: .tab(pane.id)))
         XCTAssertTrue(project.dock.move(.files, into: source.id))
-        project.selectTab(pane.id)
-        project.selectTab(browserPane.id, extending: .toggle)
+        project.selectTab(browserPane.id)
         project.dock.select(.files, extending: .toggle)
-        project.selectTab(pane.id, extending: .preserve)
+        project.selectTab(pane.id, extending: .toggle)
         let host = NSHostingView(rootView: NativeSelectedFile(project: project))
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         host.frame = root.bounds
@@ -2784,7 +2783,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             return file.editorView === scroll && scroll.window === window
                 && scroll.bounds.height > 0 && scroll.bounds.height < heightBefore
         }
-        XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), [pane.id, browserPane.id])
+        XCTAssertEqual(project.dock.workEntries.compactMap { $0.id.tabID }, [pane.id, browserPane.id])
         XCTAssertEqual(project.dock.selection(in: try XCTUnwrap(project.dock.activeGroupID)), [.tab(pane.id), .tab(browserPane.id), .files])
         XCTAssertTrue(project.tabs.contains { $0 === browserPane })
         XCTAssertTrue(browser.webView === webView)
@@ -2939,7 +2938,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let presentation = MainMenuPresentation()
         let original = presentation.panelEntries(for: project)
         let last = try XCTUnwrap(original.last)
-        XCTAssertEqual(original.map(\.id), project.dock.workItemsInOrder.compactMap(\.tabID).map(DockItem.tab))
+        XCTAssertEqual(original.map(\.id), project.dock.workEntries.compactMap { $0.id.tabID }.map(DockItem.tab))
         XCTAssertEqual(last.index, 9)
         XCTAssertNil(ShortcutCommand.PositionFamily.tab.command(at: last.index))
         let target = try XCTUnwrap(project.dock.group(containing: last.id))
@@ -2952,7 +2951,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let first = try XCTUnwrap(after.first)
         XCTAssertEqual(first.id, last.id)
         XCTAssertEqual(ShortcutCommand.PositionFamily.tab.command(at: first.index)?.rawValue, "tab-position-1")
-        XCTAssertEqual(after.map(\.id), project.dock.workItemsInOrder.compactMap(\.tabID).map(DockItem.tab))
+        XCTAssertEqual(after.map(\.id), project.dock.workEntries.compactMap { $0.id.tabID }.map(DockItem.tab))
         XCTAssertEqual(after.count, 10)
         XCTAssertEqual(presentation.panelEntries(for: other).map(\.id), [.tab(otherTab.id)])
         XCTAssertEqual(presentation.panelEntries(for: other).map(\.index), [0])

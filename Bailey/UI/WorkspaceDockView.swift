@@ -1663,15 +1663,7 @@ struct DockTabGroupView: View {
     private func select(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .replace) {
         guard manager.selectedProject === project else { return }
         tabCursor = item
-        if case .tab(let id) = item { project.selectTab(id, extending: change) }
-        else {
-            let wasActive = project.dock.activeGroup?.id == group.id
-                && project.dock.activeGroup?.selected == item
-            project.dock.select(item, extending: change, preferred: project.tabsByRecency.map { .tab($0.id) })
-            if case .composition = item, !wasActive, project.dock.activeGroup?.selected == item {
-                manager.requestDockToolFocus(in: project)
-            }
-        }
+        manager.selectPanel(item, extending: change)
     }
 
     private func handleTabKey(_ event: NSEvent) -> Bool {

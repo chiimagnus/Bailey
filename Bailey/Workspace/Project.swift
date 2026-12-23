@@ -773,7 +773,7 @@ final class Project: nonisolated Identifiable {
         dock.restore(groups, tabIDs: tabs.map(\.id))
         if let id = selectedTabID, let group = dock.group(containing: .tab(id)),
            group.composition(containing: .tab(id))?.item == group.selected {
-            dock.selectMember(.tab(id))
+            dock.select(.tab(id))
         }
         for group in dock.root.groups {
             guard let id = group.browsingTabID else { continue }
@@ -1280,22 +1280,22 @@ final class Project: nonisolated Identifiable {
 
     // MARK: - Panel selection
 
-    func selectPanel(_ item: DockItem) {
-        switch item {
-        case .tab(let id): selectTab(id)
-        case .files, .git, .plugins, .workspaceBlank, .filePreview: dock.selectMember(item)
-        case .composition:
-            if let entry = dock.workEntries.first(where: { $0.id == item }) { selectWorkPanel(entry) }
-            else { dock.select(item) }
+    func selectPanel(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .focusWork) {
+        if let id = item.tabID {
+            selectTab(id, extending: change)
+        } else {
+            dock.select(item, extending: change, preferred: tabsByRecency.map { .tab($0.id) })
+            if item.compositionID != nil, dock.activeGroup?.selected == item,
+               let id = dock.activeMember?.tabID, selectedTabID != id {
+                selectedTabID = id
+            }
         }
     }
 
     @discardableResult
     func activateVisibleDockBody(_ item: DockItem, in groupID: UUID) -> Bool {
-        guard let group = dock.root.group(id: groupID), !dock.hiddenGroupIDs.contains(groupID),
-              dock.isMemberDisplayed(item, in: group) else { return false }
-        dock.activate(groupID, selecting: item)
-        if let tabID = item.tabID { selectedTabID = tabID }
+        guard dock.activateVisibleMember(item, in: groupID) else { return false }
+        if let tabID = item.tabID, selectedTabID != tabID { selectedTabID = tabID }
         return true
     }
 
@@ -1306,15 +1306,10 @@ final class Project: nonisolated Identifiable {
     private func shiftPanel(by offset: Int) {
         let entries = dock.workEntries
         guard let first = entries.first, let last = entries.last else { return }
-        let current = dock.activeWorkItem.flatMap { active in entries.firstIndex { $0.id == active } }
+        let active = dock.activeWorkItem
+        let current = active.flatMap { item in entries.firstIndex { $0.id == item } }
         let target = current.map { entries[($0 + offset + entries.count) % entries.count] } ?? (offset > 0 ? first : last)
-        if target.id != dock.activeWorkItem || target.id.tabID != nil { selectWorkPanel(target) }
-    }
-
-    private func selectWorkPanel(_ entry: DockWorkEntry) {
-        if let id = entry.id.tabID { selectTab(id); return }
-        let available = entry.displayedWhenSelected.isEmpty ? entry.tabIDs : entry.displayedWhenSelected
-        if let member = tabsByRecency.first(where: { available.contains($0.id) }) { selectTab(member.id) }
+        if target.id != active || target.id.tabID != nil { selectPanel(target.id) }
     }
 
     /// Freeze outer identities and use content recency only to choose their ordering and previews.

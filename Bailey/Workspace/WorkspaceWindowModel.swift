@@ -1542,10 +1542,12 @@ final class WorkspaceWindowModel {
         selectedProject?.selectPreviousPanel()
     }
 
-    func selectPanel(_ item: DockItem) {
+    func selectPanel(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .focusWork) {
         guard let project = selectedProject else { return }
-        project.selectPanel(item)
-        if case .composition = item {
+        let requestsStackInput = item.compositionID != nil
+            && (change == .focusWork || project.dock.activeGroup?.selected != item)
+        project.selectPanel(item, extending: change)
+        if requestsStackInput, project.dock.activeGroup?.selected == item {
             requestDockToolFocus(in: project)
         }
     }

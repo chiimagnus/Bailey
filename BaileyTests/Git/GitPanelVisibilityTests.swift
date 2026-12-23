@@ -948,7 +948,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             XCTAssertTrue(graphView() === graph)
             XCTAssertEqual(scroll.documentView?.frame.height ?? 0, beforeHeight, accuracy: 2)
             print("LOADED_GRAPH_COLLAPSE cycle=\(cycle) shown_ms=\((ProcessInfo.processInfo.systemUptime-collapsing)*1000)")
-            if let last = fixture.project.tabs.last { fixture.project.selectTab(last.id, extending: .preserve) }
+            if let last = fixture.project.tabs.last { fixture.project.selectTab(last.id) }
             layout()
             if cycle.isMultiple(of: 20) {
                 verifyVisibleParsers()

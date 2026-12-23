@@ -547,7 +547,7 @@ final class DockWindowLayout {
 @MainActor
 @Observable
 final class DockWorkspaceModel {
-    enum SelectionChange { case replace, preserve, toggle, range }
+    enum SelectionChange { case replace, toggle, range, focusWork }
     enum CommandScope { case selection, otherTabs }
     struct BrowsingPlacement {
         let id: UUID
@@ -687,7 +687,7 @@ final class DockWorkspaceModel {
               let composition = group.composition(containing: item), selected == composition.item else { return }
         let id = composition.id
         var presentation = compositionPresentation[id] ?? CompositionPresentation()
-        presentation.collapsed.remove(item)
+        guard presentation.collapsed.remove(item) != nil || presentation.member != item else { return }
         presentation.member = item
         compositionPresentation[id] = presentation
     }
@@ -836,16 +836,29 @@ final class DockWorkspaceModel {
         onActiveItemChange?(previous, current)
     }
 
-    func activate(_ groupID: UUID, selecting memberToReveal: DockItem? = nil) {
+    func activate(_ groupID: UUID) {
         let node = root
         guard let group = node.group(id: groupID) else { return }
+        activate(group, in: node)
+    }
+
+    func activateVisibleMember(_ item: DockItem, in groupID: UUID) -> Bool {
+        let node = root
+        guard item.compositionID == nil, let group = node.group(id: groupID),
+              !hiddenGroupIDs(in: node).contains(groupID), isMemberDisplayed(item, in: group)
+        else { return false }
+        activate(group, in: node, selecting: item)
+        return true
+    }
+
+    private func activate(_ group: DockGroup, in node: DockNode, selecting memberToReveal: DockItem? = nil) {
         let old = activeGroupID(in: node)
         let previous = member(in: old.flatMap(node.group(id:)))
-        revealGroup(groupID)
-        if old != groupID {
+        revealGroup(group.id)
+        if old != group.id {
             contextTarget = nil
             if let old { extendedSelections[old] = nil }
-            preferredGroupID = groupID
+            preferredGroupID = group.id
         }
         if let memberToReveal { revealMember(memberToReveal, in: group) }
         notifyMemberChange(from: previous, to: member(in: group))
@@ -853,21 +866,20 @@ final class DockWorkspaceModel {
 
     func group(containing item: DockItem) -> DockGroup? { root.group(containing: item) }
 
-    func select(_ item: DockItem, activating: Bool = true,
+    func select(_ requested: DockItem, activating: Bool = true,
                 extending change: SelectionChange = .replace, preferred: @autoclosure () -> [DockItem] = []) {
         let current = root
-        guard let owner = current.group(containing: item), let outer = owner.outerItem(containing: item) else { return }
-        let memberToReveal = item == outer ? nil : item
-        let item = outer
+        guard let owner = current.group(containing: requested),
+              let item = owner.outerItem(containing: requested) else { return }
         var selected = Set(selection(in: owner.id))
         var anchor = anchor(in: owner.id)
         var displayed = item
         switch change {
-        case .replace:
-            selected = [item]
-            anchor = nil
-        case .preserve:
-            if !selected.contains(item) { selected = [item]; anchor = nil }
+        case .replace, .focusWork:
+            if requested == item || owner.selected != item {
+                selected = [item]
+                anchor = nil
+            }
         case .toggle:
             if selected.contains(item) {
                 if selected.count == 1 { return }
@@ -896,20 +908,30 @@ final class DockWorkspaceModel {
         selected.insert(displayed)
         let state = ExtendedSelection(items: selected, anchor: anchor)
         extendedSelections[owner.id] = selected.count > 1 || anchor != nil ? state : nil
-        if activating { contextTarget = nil }
+        let memberToReveal: DockItem?
+        if activating && displayed == item {
+            if requested != item {
+                memberToReveal = requested
+            } else if let composition = item.compositionID.flatMap(owner.composition(id:)),
+                      change == .focusWork || owner.selected != item || activeGroupID(in: current) != owner.id,
+                      let entry = workEntry(for: composition) {
+                let candidates = (entry.displayedWhenSelected.isEmpty ? entry.tabIDs : entry.displayedWhenSelected)
+                    .map(DockItem.tab)
+                memberToReveal = preferred().first(where: candidates.contains) ?? candidates.first
+            } else {
+                memberToReveal = nil
+            }
+        } else {
+            memberToReveal = nil
+        }
+        if activating { clearContextTarget() }
         if owner.selected != displayed {
             update(current.editingGroup(owner.id) { $0.selected = displayed },
                    from: current, activating: activating ? owner.id : nil,
-                   selecting: activating && displayed == item ? memberToReveal : nil)
+                   selecting: memberToReveal)
         } else if activating {
-            activate(owner.id, selecting: displayed == item ? memberToReveal : nil)
+            activate(owner, in: current, selecting: memberToReveal)
         }
-    }
-
-    func selectMember(_ item: DockItem) {
-        let group = group(containing: item)
-        let composition = group?.composition(containing: item)
-        select(item, extending: composition != nil && group?.selected == composition?.item ? .preserve : .replace)
     }
 
     func isMemberCollapsed(_ item: DockItem, in compositionID: UUID) -> Bool {
@@ -1265,16 +1287,18 @@ final class DockWorkspaceModel {
         root.groups.flatMap { group in
             group.items.compactMap { item in
                 if let id = item.tabID { return DockWorkEntry(id: item, tabIDs: [id], displayedWhenSelected: [id]) }
-                guard let id = item.compositionID, let composition = group.composition(id: id) else { return nil }
-                let members = composition.members.compactMap(\.tabID)
-                guard !members.isEmpty else { return nil }
-                return DockWorkEntry(id: item, tabIDs: members,
-                                     displayedWhenSelected: members.filter { !isMemberCollapsed(.tab($0), in: id) })
+                return item.compositionID.flatMap(group.composition(id:)).flatMap(workEntry(for:))
             }
         }
     }
 
-    var workItemsInOrder: [DockItem] { workEntries.map(\.id) }
+    private func workEntry(for composition: DockComposition) -> DockWorkEntry? {
+        let members = composition.members.compactMap(\.tabID)
+        guard !members.isEmpty else { return nil }
+        return DockWorkEntry(id: composition.item, tabIDs: members, displayedWhenSelected: members.filter {
+            !isMemberCollapsed(.tab($0), in: composition.id)
+        })
+    }
 
     var activeWorkItem: DockItem? {
         guard let group = activeGroup, let selected = group.selected else { return nil }
