@@ -42,7 +42,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
                                  lineCount: rows.count,
                                  ghostBlocks: [0, 2, rows.count].map {
-            .init(anchorLine: $0, firstOldLine: $0 + 1, lines: [NSAttributedString(string: "deleted")])
+            .fixture(anchorLine: $0, firstOldLine: $0 + 1, lines: ["deleted"])
         })
         view.setFixedLayoutRowHeight(style.maximumLineHeight)
         pane.layoutSubtreeIfNeeded()
@@ -179,7 +179,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         let rows = DiffLineSplitter.lines(of: text).lines
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
                     lineCount: rows.count, ghostBlocks: [
-                        .init(anchorLine: 0, firstOldLine: 1, lines: [.init(string: "<main>before</main>")])
+                        .fixture(anchorLine: 0, firstOldLine: 1, lines: ["<main>before</main>"])
                     ])
         view.setFixedLayoutRowHeight(style.maximumLineHeight)
         window.orderFront(nil)
@@ -380,11 +380,32 @@ final class DiffGlyphWorkTests: XCTestCase {
         let first = "日本語 مرحبا 👩🏽‍💻 e\u{301} היי\t" + String(repeating: "אב cd ", count: 35) + "\r\n"
         let raw = "header\n" + first + String(repeating: "large neighbor שפה\t", count: 200) + "\n"
         let start = "header\n".utf16.count
-        let attr = NSAttributedString(string: first, attributes: [.font: font])
-        let bytes = try NSKeyedArchiver.archivedData(withRootObject: attr, requiringSecureCoding: true)
-        let built = await DiffGlyphDonor.prepare(raw, requests: [.init(id: UUID(), offset: start, archive: bytes)],
-                                                 width: 180, padding: 5)
+        let attr = NSMutableAttributedString(string: first, attributes: [
+            .font: font, .paragraphStyle: DiffTypography.paragraphStyle(for: font), .foregroundColor: NSColor.textColor
+        ])
+        attr.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: 15, weight: .semibold),
+                            .foregroundColor: NSColor.systemTeal],
+                           range: (first as NSString).range(of: "مرحبا"))
+        let styles = try DiffGlyphDonor.Styles(attr)
+        let stale = await DiffGlyphDonor.prepare(raw, requests: [
+            .init(id: UUID(), offset: start, text: first.replacingOccurrences(of: "cd ", with: "ef "), styles: styles)
+        ], width: 180, padding: 5)
+        XCTAssertNil(stale, "The same-sized but superseded row cannot accept archived attributes.")
+        let built = await DiffGlyphDonor.prepare(raw, requests: [
+            .init(id: UUID(), offset: start, text: first, styles: styles)
+        ], width: 180, padding: 5)
         let donor = try XCTUnwrap(built), row = try XCTUnwrap(donor.snapshot(at: start))
+        let storage = try XCTUnwrap(donor.content.textStorage)
+        let actual = storage.attributedSubstring(from: NSRange(location: start, length: attr.length))
+        XCTAssertTrue(actual.string.utf8.elementsEqual(attr.string.utf8))
+        // TextKit may substitute fallback fonts while laying out this multilingual row.
+        let rtl = (first as NSString).range(of: "مرحبا")
+        for offset in [0, rtl.location - 1, rtl.location, NSMaxRange(rtl) - 1, NSMaxRange(rtl)] {
+            XCTAssertEqual(actual.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor,
+                           attr.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor)
+            XCTAssertEqual(actual.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle,
+                           attr.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle)
+        }
         let following = try XCTUnwrap(donor.content.location(donor.content.documentRange.location,
                                                               offsetBy: start + first.utf16.count))
         let other = try XCTUnwrap(donor.layout.textLayoutFragment(for: following))
@@ -399,6 +420,16 @@ final class DiffGlyphWorkTests: XCTestCase {
                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         row.draw(at: .zero, in: ctx)
         XCTAssertEqual(other.state, .none, "Repainting native syntax must not pull adjacent paragraphs onto the main thread")
+    }
+
+    func testGlyphWorkerArchivesStyleRunsRatherThanLargeSourceText() throws {
+        let source = String(repeating: "日本語 مرحبا 👩🏽‍💻 e\u{301} היי\t", count: 50_000) + "\r\n"
+        let row = NSAttributedString(string: source, attributes: [.font: font])
+        let styles = try DiffGlyphDonor.Styles(row)
+        XCTAssertGreaterThan(source.utf8.count, 2 << 20)
+        XCTAssertEqual(styles.ranges, [NSRange(location: 0, length: row.length)])
+        XCTAssertLessThan(styles.archive.count, 16 << 10,
+                          "The sealed style transfer must not retain the multi-megabyte paragraph.")
     }
 
     func testTrueRetirementDropsPublishedGlyphGraphEvenWithRetainedNativePaneAndFragment() async throws {

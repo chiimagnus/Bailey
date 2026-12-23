@@ -122,6 +122,8 @@ Diff 比较真实视口和源范围，分别计两侧、折叠展开、删除占
 每次输入和撤销均比较全文 UTF-8 字节；字节核对与原生输入分别计时。
 原始 5 MiB 读取边界与解码后 5 MiB 解析树保留预算分别测，不以整篇投影查询替代滚动。
 密集短行把索引更新与原生编辑计时分开，进程累计峰值不能冒充单次编辑的分配量。
+`NativeEditorLayoutTests` 用真实原生文本校验同宽行缩短、失去最后一个最宽行、折叠与换行；100,000 行同宽文件的重复输入对照
+用 `TEST_RUNNER_BAILEY_LINE_WIDTH_BENCHMARK=1` 单独运行，仅记录行坐标及测宽更新的 CPU，不代替界面输入延迟。
 用 Instruments Time Profiler 查 CPU，卡顿但 CPU 不高时查等待；
 涉及并发调度时核对实际 actor／线程执行和任务拥塞，必要时使用 Swift Concurrency 仪器。
 用 Allocations 检查视图与缓冲生命周期。对照主线程最长连续占用、热输入尾延迟、
@@ -133,6 +135,8 @@ Diff 比较真实视口和源范围，分别计两侧、折叠展开、删除占
 Files 容量由 `FileTreeTests` 在真实 1k／10k／100k 本机文件目录中挂载原生 `FileTreePanel`，
 核对末项滚动、固定视口、非选中焦点与无意外打开，并分别记录创建、同步、挂载、滚动及宿主峰值 RSS；
 原生高对比浅／深外观的行背景与 Focus 边框也在该宿主类以位图验证。
+目录游标核对同批读取顺序、草稿、折叠路径及 Git Changes 共享投影；平铺根目录验证直接沿用行时的排序、符号链接和原值隔离。
+重复刷新保留选择且不重建未变行的索引，改名后核对新旧路径定位。
 这些是单次原生组件基线，不代替完整 App 的长期 Instruments 内存和帧间隔测量。
 本机事件压力样本另对比 1k／10k／100k 普通写入通知与 6,002 可见行的真实改名。
 每档采 30 次热样本，核对目录读取数、实际行和索引发布；合成批次不代表 FSEvents 的实测交付量。
@@ -184,7 +188,9 @@ CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractio
 
 - **性能与坐标**：`NativeEditorLayoutTests`、`TextCoordinateCorrectnessTests` 与 `TextCoordinateIndexTests` 覆盖 382／1,000／10,000／100,000 行，
   折行两态、文首／中／末各 30 次编辑，以及至少 17 次交错远跳；
-  检查滚动条、长行横滚、Unicode 命中及撤销后的真实字节。
+  检查滚动条、长行横滚、Unicode 命中及撤销后的真实字节；行索引另核对大段粘贴、删除跨块和 Git LF 快照隔离。
+  行号栏核对连续更新、切换真实字体、位数边界和折叠留槽，保持精确宽度。
+  `SourceFoldingTests` 核对大量同层单行节点后的折叠边界，以及编辑或切换语法后旧任务不会发布，涵盖 CRLF、单独 CR 和 Unicode。
 - **十万行真实工作区闭环**：
   `NativePaneRetentionIntegrationTests` 在真实原生工作区验证十万行的首／中／末定位、编辑、
   Undo／Redo、保存和关闭后的对象释放；

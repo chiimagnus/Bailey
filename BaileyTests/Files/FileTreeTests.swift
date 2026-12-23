@@ -2141,6 +2141,41 @@ final class FileTreeTests: FileTreeFixture {
         print("FILES_TREE_SCALE rows=\(original.count) remount_ms=\((CFAbsoluteTimeGetCurrent() - switchStart) * 1_000)")
     }
 
+    func testUnchangedDirectoryProjectionKeepsSelectionAndUpdatesLookupAfterRename() async throws {
+        let capacity = ProcessInfo.processInfo.environment["BAILEY_FILES_PROJECTION_BENCHMARK"] == "1"
+            ? 100_000 : 1_000
+        let root = fixture.appendingPathComponent("same-directory-projection")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try createEmptyFiles(in: root, count: capacity) { "entry-\($0).swift" }
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        let synced = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(synced)
+        let selected = tree.items[capacity / 2]
+        tree.select(selected)
+        let requests = await backend.requests
+        let original = tree.items
+        var cpu: [Double] = []
+        for _ in 0..<7 {
+            let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            await tree.refreshVisibility()
+            cpu.append(Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start) / 1e6)
+            XCTAssertEqual(tree.displayRowIndex(of: selected.path, includingDraft: true), capacity / 2)
+            XCTAssertEqual(tree.selectedPath, selected.path)
+        }
+        XCTAssertEqual(tree.items, original)
+        let after = await backend.requests
+        XCTAssertEqual(after, requests, "An identical visible projection does not reread disk")
+        let named = root.appendingPathComponent("renamed.swift")
+        try FileManager.default.moveItem(atPath: selected.path, toPath: named.path)
+        let resynced = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(resynced)
+        XCTAssertNil(tree.displayRowIndex(of: selected.path, includingDraft: true))
+        XCTAssertEqual(tree.displayRowIndex(of: named.path, includingDraft: true), capacity - 1)
+        cpu.sort()
+        print("FILES_UNCHANGED_PROJECT rows=\(capacity) cpu_p50_ms=\(cpu[3]) cpu_max_ms=\(cpu.last!)")
+    }
+
     func testColdFoldersReleaseListingsAndReopenFromDisk() async throws {
         let root = fixture.appendingPathComponent("bounded-listings")
         let folders = (0..<12).map { root.appendingPathComponent("folder-\($0)") }
@@ -5576,6 +5611,75 @@ final class FileTreeCacheTests: FileTreeFixture {
                     .isExpanded, false)
             }
         }
+    }
+
+    func testFlatRootRetainsLeafMetadataAndDoesNotShareMutations() {
+        let root = "/root"
+        let draft = TreeDisplayModel.Row(name: "", path: root + "/draft", isDirectory: false, isDraft: true)
+        let alias = TreeDisplayModel.Row(name: "alias", path: root + "/alias", isDirectory: false,
+                                         isSymlink: true, status: .renamed, namespace: "changes:")
+        var listing = [draft, alias]
+        var flat = TreeDisplayModel.Traversal(root: root, inspectDirectory: { _ in
+            XCTFail("Leaf rows are not directories")
+            return false
+        }) { _ in
+            XCTFail("Leaf rows are not expandable")
+            return false
+        }
+        XCTAssertEqual(flat.nextDirectory(), root)
+        flat.receive(listing)
+        listing[1].status = .deleted
+        XCTAssertNil(flat.nextDirectory())
+        XCTAssertTrue(flat.rootReadable)
+        XCTAssertEqual(flat.rows, [draft, alias])
+
+        listing[1].depth = 9
+        listing[1].isExpanded = true
+        var unnormalized = TreeDisplayModel.Traversal(root: root) { _ in true }
+        XCTAssertEqual(unnormalized.nextDirectory(), root)
+        unnormalized.receive(listing)
+        XCTAssertNil(unnormalized.nextDirectory())
+        XCTAssertEqual(unnormalized.rows.map(\.depth), [0, 0])
+        XCTAssertEqual(unnormalized.rows.map(\.isExpanded), [false, false])
+        XCTAssertEqual(unnormalized.rows.last?.status, .deleted)
+
+        for supplied in [Optional<[TreeDisplayModel.Row]>.none, []] {
+            var empty = TreeDisplayModel.Traversal(root: root) { _ in true }
+            XCTAssertEqual(empty.nextDirectory(), root)
+            empty.receive(supplied)
+            XCTAssertNil(empty.nextDirectory())
+            XCTAssertEqual(empty.rootReadable, supplied != nil)
+            XCTAssertTrue(empty.rows.isEmpty)
+        }
+    }
+
+    func testTreeTraversalKeepsBatchOrderAndCompactReadBeforePendingSiblings() {
+        func directory(_ name: String, _ path: String, draft: Bool = false) -> TreeDisplayModel.Row {
+            .init(name: name, path: path, isDirectory: true, isDraft: draft)
+        }
+        let root = "/top"
+        var traversal = TreeDisplayModel.Traversal(root: root) { $0 == "/top/a/inner" }
+        XCTAssertEqual(traversal.nextDirectory(), root)
+        traversal.receive([
+            directory("", "/top/\u{1}draft", draft: true), directory("a", "/top/a"),
+            directory("b", "/top/b"), directory("c", "/top/c"),
+        ])
+        XCTAssertEqual(traversal.pendingDirectories, ["/top/c", "/top/b", "/top/a"])
+        XCTAssertEqual(traversal.nextDirectory(), "/top/a")
+        traversal.receive([directory("inner", "/top/a/inner")])
+        XCTAssertEqual(traversal.pendingDirectories, ["/top/c", "/top/b", "/top/a/inner"])
+        XCTAssertEqual(traversal.nextDirectory(), "/top/a/inner")
+        traversal.receive([.init(name: "note.txt", path: "/top/a/inner/note.txt", isDirectory: false)])
+        XCTAssertEqual(traversal.nextDirectory(), "/top/b")
+        traversal.receive(nil)
+        XCTAssertEqual(traversal.nextDirectory(), "/top/c")
+        traversal.receive([])
+        XCTAssertNil(traversal.nextDirectory())
+        XCTAssertEqual(traversal.rows.map(\.depth), [0, 0, 1, 0, 0])
+        XCTAssertEqual(traversal.rows.map(\.path), [
+            "/top/\u{1}draft", "/top/a/inner", "/top/a/inner/note.txt", "/top/b", "/top/c",
+        ])
+        XCTAssertEqual(traversal.rows[1].compactPrefix.map(\.path), ["/top/a"])
     }
 
     func testSharedTreePreservesExistingFileRowIdentityAndCompaction() {

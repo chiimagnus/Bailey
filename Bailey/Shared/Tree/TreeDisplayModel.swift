@@ -110,7 +110,13 @@ nonisolated enum TreeDisplayModel {
             case row(Row, compactDepth: Int)
         }
 
-        private var pending: [Step]
+        private struct Siblings {
+            var unvisited: ArraySlice<Row>
+            let depth: Int
+        }
+
+        private var next: Step?
+        private var siblings: [Siblings] = []
         private var reading: Step?
         private let expanded: (String) -> Bool
         private let inspectDirectory: (String) -> Bool
@@ -122,11 +128,16 @@ nonisolated enum TreeDisplayModel {
         /// Only directories whose entries are already known or explicitly
         /// expanded may enter the next read batch.
         var pendingDirectories: [String] {
-            pending.compactMap { step in
-                guard case .row(let row, _) = step, row.isDirectory, !row.isDraft,
-                      inspectDirectory(row.path) else { return nil }
-                return row.path
+            var directories: [String] = []
+            func append(_ row: Row) {
+                if row.isDirectory, !row.isDraft, inspectDirectory(row.path) { directories.append(row.path) }
             }
+            // Preserve the old pending-stack order used for batched reads.
+            for frame in siblings {
+                for row in frame.unvisited.reversed() { append(row) }
+            }
+            if case .row(let row, _) = next { append(row) }
+            return directories
         }
 
         init(
@@ -135,15 +146,27 @@ nonisolated enum TreeDisplayModel {
             foldDirectory: @escaping (String) -> Bool = { _ in true },
             expanded: @escaping (String) -> Bool
         ) {
-            pending = [.root(root)]
+            next = .root(root)
             self.directoryDepthLimit = directoryDepthLimit
             self.inspectDirectory = inspectDirectory
             self.foldDirectory = foldDirectory
             self.expanded = expanded
         }
 
+        private mutating func takeNext() -> Step? {
+            if let step = next {
+                next = nil
+                return step
+            }
+            guard let group = siblings.indices.last,
+                  var row = siblings[group].unvisited.popFirst() else { return nil }
+            row.depth = siblings[group].depth
+            if siblings[group].unvisited.isEmpty { siblings.removeLast() }
+            return .row(row, compactDepth: 0)
+        }
+
         mutating func nextDirectory() -> String? {
-            while let step = pending.popLast() {
+            while let step = takeNext() {
                 switch step {
                 case .root(let path):
                     reading = step
@@ -167,7 +190,15 @@ nonisolated enum TreeDisplayModel {
             switch reading {
             case .root:
                 rootReadable = children != nil
-                enqueue(children ?? [], depth: 0)
+                if let children {
+                    // A normalized flat listing is already its complete projection.
+                    if children.allSatisfy({ !$0.isDirectory && $0.depth == 0 && !$0.isExpanded }) {
+                        rows = children
+                    } else {
+                        rows.reserveCapacity(children.count)
+                        enqueue(children, depth: 0)
+                    }
+                }
             case .row(var row, let compactDepth):
                 if (directoryDepthLimit.map({ compactDepth < $0 }) ?? true),
                    foldDirectory(row.path),
@@ -175,7 +206,7 @@ nonisolated enum TreeDisplayModel {
                    child.isDirectory, !child.isDraft, inspectDirectory(child.path) {
                     child.depth = row.depth
                     child.compactPrefix = row.compactComponents
-                    pending.append(.row(child, compactDepth: compactDepth + 1))
+                    next = .row(child, compactDepth: compactDepth + 1)
                 } else {
                     row.isExpanded = expanded(row.path)
                     rows.append(row)
@@ -187,15 +218,12 @@ nonisolated enum TreeDisplayModel {
         }
 
         private mutating func enqueue(_ children: [Row], depth: Int) {
-            for var row in children.reversed() {
-                row.depth = depth
-                pending.append(.row(row, compactDepth: 0))
-            }
+            if !children.isEmpty { siblings.append(Siblings(unvisited: children[...], depth: depth)) }
         }
     }
 
-    static func sortedChildren(_ rows: [Row]) -> [Row] {
-        rows.sorted { first, second in
+    static func sortChildren(_ rows: inout [Row]) {
+        rows.sort { first, second in
             if first.isDraft != second.isDraft { return first.isDraft }
             if first.isDirectory != second.isDirectory { return first.isDirectory }
             return first.name.localizedStandardCompare(second.name) == .orderedAscending
@@ -230,7 +258,11 @@ nonisolated enum TreeDisplayModel {
                     parent = path
                 }
             }
-            let sorted = directories.mapValues { sortedChildren(Array($0.values)) }
+            let sorted = directories.mapValues {
+                var entries = Array($0.values)
+                sortChildren(&entries)
+                return entries
+            }
             // Compaction, sibling order and depth are properties of the
             // immutable source. Compute them once with the shared traversal.
             var traversal = Traversal(root: "") { _ in true }

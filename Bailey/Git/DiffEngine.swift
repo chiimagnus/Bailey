@@ -17,45 +17,73 @@ nonisolated struct DiffSourceLine {
     let utf16Range: NSRange
 }
 
-nonisolated enum DiffLineSplitter {
-    typealias Result = (lines: [DiffSourceLine], hasTrailingNewline: Bool)
+/// One original string and its LF boundaries. Slices are borrowed on demand
+/// instead of retaining the same backing string separately for every row.
+nonisolated struct DiffSourceLines: RandomAccessCollection {
+    fileprivate struct End {
+        let index: String.Index
+        let utf16Offset: Int
+    }
 
-    /// Git Diff keeps raw text by default. Dirty source markers can compare
-    /// CRLF as LF without changing original UTF-16 ranges or a standalone CR.
-    /// A trailing LF is a terminator, not an extra empty line.
+    fileprivate let source: String
+    fileprivate let ends: [End]
+    fileprivate let normalizingCRLF: Bool
+
+    var startIndex: Int { ends.startIndex }
+    var endIndex: Int { ends.endIndex }
+
+    fileprivate func rawRange(at position: Int) -> NSRange {
+        let start = position == 0 ? 0 : ends[position - 1].utf16Offset + 1
+        return NSRange(location: start, length: ends[position].utf16Offset - start)
+    }
+
+    /// Borrow consecutive original rows, including internal LF terminators.
+    /// DiffCore's review receives raw rows, not the CRLF-normalized marker index.
+    fileprivate func rawSpan(_ range: Range<Int>, includingFinalLF: Bool = true) -> Substring {
+        let start = range.lowerBound == 0
+            ? source.startIndex : source.utf8.index(after: ends[range.lowerBound - 1].index)
+        let end = ends[range.upperBound - 1].index
+        let limit = includingFinalLF && end != source.endIndex ? source.utf8.index(after: end) : end
+        return source[start..<limit]
+    }
+
+    fileprivate var endsWithLF: Bool {
+        guard let last = ends.last else { return false }
+        return last.index != source.endIndex
+    }
+
+    subscript(position: Int) -> DiffSourceLine {
+        let end = ends[position]
+        let start: End
+        if position == 0 {
+            start = End(index: source.startIndex, utf16Offset: 0)
+        } else {
+            let previous = ends[position - 1]
+            start = End(index: source.utf8.index(after: previous.index), utf16Offset: previous.utf16Offset + 1)
+        }
+        let content = source[start.index..<end.index]
+        return DiffSourceLine(
+            text: normalizingCRLF && end.index != source.endIndex && content.last == "\r" ? content.dropLast() : content,
+            utf16Range: NSRange(location: start.utf16Offset, length: end.utf16Offset - start.utf16Offset)
+        )
+    }
+}
+
+nonisolated enum DiffLineSplitter {
+    typealias Result = (lines: DiffSourceLines, hasTrailingNewline: Bool)
+
+    /// LF delimits Git lines even inside CRLF. Raw UTF-16 offsets include CR;
+    /// normalization only drops it from the text of an LF-terminated line.
     static func lines(of text: String, normalizingCRLF: Bool = false) -> Result {
-        var lines: [DiffSourceLine] = []
-        var lineStart = text.startIndex
-        var utf16Offset = 0
-        // CRLF is one Swift Character but two Unicode scalars. Git splits at
-        // the LF code point; retain the CR and the original UTF-16 offsets.
-        let scalars = text.unicodeScalars
-        let end = scalars.endIndex
-        var index = scalars.startIndex
-        while index < end {
-            if scalars[index] == "\n" {
-                let content = text[lineStart..<index]
-                let length = content.utf16.count
-                lines.append(DiffSourceLine(
-                    text: normalizingCRLF && content.last == "\r" ? content.dropLast() : content,
-                    utf16Range: NSRange(location: utf16Offset, length: length)
-                ))
-                utf16Offset += length + 1
-                index = scalars.index(after: index)
-                lineStart = index
-            } else {
-                index = scalars.index(after: index)
-            }
+        var ends: [DiffSourceLines.End] = []
+        let offset = GitLFScan.scan(text) { index, offset in
+            ends.append(.init(index: index, utf16Offset: offset))
+        }! // A scan without cancellation always finishes.
+        let hasTrailingNewline = ends.last?.utf16Offset == offset - 1
+        if offset > 0 && !hasTrailingNewline {
+            ends.append(.init(index: text.endIndex, utf16Offset: offset))
         }
-        let hasTrailingNewline = !text.isEmpty && lineStart == end
-        if !hasTrailingNewline && !text.isEmpty {
-            let content = text[lineStart..<end]
-            lines.append(DiffSourceLine(
-                text: content,
-                utf16Range: NSRange(location: utf16Offset, length: content.utf16.count)
-            ))
-        }
-        return (lines, hasTrailingNewline)
+        return (DiffSourceLines(source: text, ends: ends, normalizingCRLF: normalizingCRLF), hasTrailingNewline)
     }
 }
 
@@ -124,8 +152,24 @@ nonisolated enum GitWorktreeComparison {
         var newCursor = 0
         var oldRemaining = 0
         var newRemaining = 0
-        var projected = oldLines.map(\.text)
-        var canonical: [Substring] = []
+        // Untouched ranges already belong to the originals. Only patch rows
+        // need individual storage until a canonical document is requested.
+        enum CanonicalRun {
+            case unchanged(oldStart: Int, rawStart: Int, count: Int)
+            case hunk(Range<Int>)
+        }
+        var runs: [CanonicalRun] = []
+        var hunkRows: [Substring] = []
+
+        func appendHunk(_ row: Substring) {
+            let next = hunkRows.count
+            hunkRows.append(row)
+            if case .hunk(let run) = runs.last {
+                runs[runs.count - 1] = .hunk(run.lowerBound..<hunkRows.count)
+            } else {
+                runs.append(.hunk(next..<hunkRows.count))
+            }
+        }
         var lastChangedOldEnd = 0
         var newTrailing = oldTrailing
         var operations = DiffEngine.OpsBuilder()
@@ -147,11 +191,8 @@ nonisolated enum GitWorktreeComparison {
                   oldEnd - oldCursor == newEnd - newCursor else { return false }
             operations.equal(oldStart: oldCursor, newStart: newCursor,
                              count: oldEnd - oldCursor)
-            for offset in 0..<(oldEnd - oldCursor) {
-                canonical.append(oldLines[oldCursor + offset].text)
-                if newCursor + offset < rawLines.count {
-                    projected[oldCursor + offset] = rawLines[newCursor + offset].text
-                }
+            if oldEnd > oldCursor {
+                runs.append(.unchanged(oldStart: oldCursor, rawStart: newCursor, count: oldEnd - oldCursor))
             }
             oldCursor = oldEnd
             newCursor = newEnd
@@ -197,7 +238,7 @@ nonisolated enum GitWorktreeComparison {
                 case "+":
                     guard newRemaining > 0 else { return nil }
                     operations.insert(newStart: newCursor, count: 1)
-                    canonical.append(content)
+                    appendHunk(content)
                     newCursor += 1
                     newRemaining -= 1
                 default:
@@ -205,7 +246,7 @@ nonisolated enum GitWorktreeComparison {
                           oldCursor < oldLines.count,
                           oldLines[oldCursor].text == content else { return nil }
                     operations.equal(oldStart: oldCursor, newStart: newCursor, count: 1)
-                    canonical.append(content)
+                    appendHunk(content)
                     oldCursor += 1
                     newCursor += 1
                     oldRemaining -= 1
@@ -233,27 +274,94 @@ nonisolated enum GitWorktreeComparison {
 
         // Patch rows already carry LF boundaries. A final empty row without
         // its own terminator becomes the preceding LF, not a second row.
-        let emptyTail = !newTrailing && canonical.last?.isEmpty == true
-        let cleanedTrailing = !canonical.isEmpty && (newTrailing || (emptyTail && canonical.count > 1))
-        let cleanedCount = canonical.count - (emptyTail ? 1 : 0)
-        var normalizesCRLF = false
-        let rawMatchesGit = rawTrailing == cleanedTrailing && rawLines.count == cleanedCount
-            && zip(rawLines, canonical).allSatisfy { raw, cleaned in
-                if DiffEngine.haveSameUTF8(raw.text, cleaned) { return true }
-                if raw.text.last == "\r", DiffEngine.haveSameUTF8(raw.text.dropLast(), cleaned) {
+        let lastRow: Substring? = switch runs.last {
+        case .unchanged(let start, _, let count): oldLines[start + count - 1].text
+        case .hunk(let range): hunkRows[range.upperBound - 1]
+        case nil: nil
+        }
+        let emptyTail = !newTrailing && lastRow?.isEmpty == true
+        let cleanedTrailing = lastRow != nil && (newTrailing || (emptyTail && newCursor > 1))
+        let cleanedCount = newCursor - (emptyTail ? 1 : 0)
+
+        func rawMatchesCanonical(normalizesCRLF: inout Bool) -> Bool {
+            guard rawTrailing == cleanedTrailing, rawLines.count == cleanedCount else { return false }
+            var cursor = 0
+            func rowMatches(_ canonical: Substring) -> Bool {
+                guard cursor < cleanedCount else { return true }
+                let raw = rawLines[cursor].text
+                cursor += 1
+                if DiffEngine.haveSameUTF8(raw, canonical) { return true }
+                if raw.last == "\r", DiffEngine.haveSameUTF8(raw.dropLast(), canonical) {
                     normalizesCRLF = true
                     return true
                 }
                 return false
             }
-        func canonicalText() -> String {
-            canonical.joined(separator: "\n") + (!canonical.isEmpty && newTrailing ? "\n" : "")
+            for run in runs {
+                switch run {
+                case .unchanged(let oldStart, _, let count):
+                    let matching = min(cleanedCount - cursor, count)
+                    let oldRange = oldStart..<(oldStart + matching)
+                    let rawRange = cursor..<(cursor + matching)
+                    if matching > 0,
+                       DiffEngine.haveSameUTF8(oldLines.rawSpan(oldRange, includingFinalLF: false),
+                                               rawLines.rawSpan(rawRange, includingFinalLF: false)) {
+                        cursor += matching
+                    } else {
+                        for index in oldStart..<(oldStart + matching) {
+                            guard rowMatches(oldLines[index].text) else { return false }
+                        }
+                    }
+                case .hunk(let range):
+                    for index in range {
+                        guard rowMatches(hunkRows[index]) else { return false }
+                    }
+                }
+            }
+            return true
         }
-        if rawMatchesGit {
+
+        func canonicalText() -> String {
+            var pieces: [Substring] = []
+            for run in runs {
+                switch run {
+                case .unchanged(let start, _, let count):
+                    pieces.append(oldLines.rawSpan(start..<(start + count), includingFinalLF: false))
+                case .hunk(let range):
+                    pieces.append(contentsOf: hunkRows[range])
+                }
+            }
+            if newTrailing, !pieces.isEmpty { pieces.append("") }
+            return pieces.joined(separator: "\n")
+        }
+
+        func projectOriginal(trailing: Bool) -> String {
+            var pieces: [Substring] = []
+            var cursor = 0
+            func appendOriginal(until end: Int) {
+                guard end > cursor else { return }
+                pieces.append(oldLines.rawSpan(cursor..<end, includingFinalLF: false))
+                cursor = end
+            }
+            for case .unchanged(let oldStart, let rawStart, let count) in runs {
+                let rawCount = min(count, max(0, rawLines.count - rawStart))
+                guard rawCount > 0 else { continue }
+                appendOriginal(until: oldStart)
+                pieces.append(rawLines.rawSpan(rawStart..<(rawStart + rawCount), includingFinalLF: false))
+                cursor = oldStart + rawCount
+            }
+            appendOriginal(until: oldLines.count)
+            if trailing { pieces.append("") }
+            return pieces.joined(separator: "\n")
+        }
+
+        var normalizesCRLF = false
+        if rawMatchesCanonical(normalizesCRLF: &normalizesCRLF) {
             let projectedTrailing = lastChangedOldEnd < oldLines.count ? rawTrailing : oldTrailing
-            let projectedOld = projected.joined(separator: "\n") + (projectedTrailing ? "\n" : "")
+            let knownOriginal = !normalizesCRLF && projectedTrailing == oldTrailing
+            let projectedOld = knownOriginal ? old : projectOriginal(trailing: projectedTrailing)
             if !DiffEngine.haveSameUTF8(projectedOld, worktree) {
-                let reuseOriginal = DiffEngine.haveSameUTF8(projectedOld, old)
+                let reuseOriginal = knownOriginal || DiffEngine.haveSameUTF8(projectedOld, old)
                 return Content(
                     old: reuseOriginal ? old : projectedOld, new: worktree, editBaseline: nil,
                     canonicalNew: (normalizesCRLF ? canonicalText() : worktree, newOID),
@@ -300,7 +408,7 @@ nonisolated enum DiffEngine {
     private static let myersLimit = 700
     private static let largeGapEditLimit = 96
 
-    static func lineOps(old: [DiffSourceLine], new: [DiffSourceLine]) -> [DiffLineOp] {
+    static func lineOps(old: DiffSourceLines, new: DiffSourceLines) -> [DiffLineOp] {
         // Only cancellation can throw; this synchronous API cannot cancel.
         do {
             return try computeLineOps(old: old, new: new, cancellation: { false })
@@ -310,14 +418,14 @@ nonisolated enum DiffEngine {
     }
 
     static func lineOpsIfActive(
-        old: [DiffSourceLine], new: [DiffSourceLine], cancellation: @escaping () -> Bool
+        old: DiffSourceLines, new: DiffSourceLines, cancellation: @escaping () -> Bool
     ) -> [DiffLineOp]? {
         // CancellationError is the only thrown error; no partial ops escape.
         try? computeLineOps(old: old, new: new, cancellation: cancellation)
     }
 
     private static func computeLineOps(
-        old: [DiffSourceLine], new: [DiffSourceLine], cancellation: @escaping () -> Bool
+        old: DiffSourceLines, new: DiffSourceLines, cancellation: @escaping () -> Bool
     ) throws -> [DiffLineOp] {
         guard !cancellation() else { throw CancellationError() }
         var builder = OpsBuilder()
@@ -341,7 +449,7 @@ nonisolated enum DiffEngine {
     }
 
     private static func hashes(
-        for lines: [DiffSourceLine], cancellation: () -> Bool
+        for lines: DiffSourceLines, cancellation: () -> Bool
     ) throws -> [Int] {
         var result: [Int] = []
         result.reserveCapacity(lines.count)
@@ -352,8 +460,9 @@ nonisolated enum DiffEngine {
         return result
     }
 
-    /// Don't pay for an owned UTF-8 copy, or mistake normalized String
-    /// equality for exact decoded bytes. Foreign storage keeps the scalar-safe fallback.
+    /// Compare exact decoded bytes, not normalized String equality.
+    /// Compare the UTF-16 view of Cocoa storage to avoid scalar-by-scalar
+    /// UTF-8 transcoding. Both encodings preserve the exact scalar sequence.
     static func haveSameUTF8<First: StringProtocol, Second: StringProtocol>(
         _ first: First, _ second: Second
     ) -> Bool {
@@ -364,14 +473,14 @@ nonisolated enum DiffEngine {
                 return a.isEmpty || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0
             }
         }) ?? nil { return equal }
-        return lhs.elementsEqual(rhs)
+        return first.utf16.elementsEqual(second.utf16)
     }
 
     private struct Context {
         let oldHashes: [Int]
         let newHashes: [Int]
-        let oldLines: [DiffSourceLine]
-        let newLines: [DiffSourceLine]
+        let oldLines: DiffSourceLines
+        let newLines: DiffSourceLines
         let cancellation: () -> Bool
 
         func checkCancellation() throws {
@@ -1151,7 +1260,7 @@ nonisolated struct DiffEditFold: Equatable {
 /// to the new-file line it precedes. Mirrors Pierre's editable diffs, where
 /// the buffer holds only the new file and deletions are render-layer rows.
 nonisolated struct DiffEditGhostBlock {
-    struct Line {
+    struct Line: Equatable {
         /// The line's content range in the *old* file (UTF-16, no terminator).
         let sourceRange: NSRange
         /// Word-level changed spans, relative to the line's own content.
@@ -1238,8 +1347,8 @@ nonisolated struct DiffSideDocument {
 /// trailing-newline adjustment — computed once per old/new pair and cached so
 /// expanding a folded run only rebuilds documents, not the diff itself.
 nonisolated struct DiffCore {
-    let oldLines: [DiffSourceLine]
-    let newLines: [DiffSourceLine]
+    let oldLines: DiffSourceLines
+    let newLines: DiffSourceLines
     let ops: [DiffLineOp]
     let oldMissingNewline: Bool
     let newMissingNewline: Bool
@@ -1313,7 +1422,7 @@ nonisolated struct DiffCore {
     }
 
     private static func assemble(
-        oldLines: [DiffSourceLine], newLines: [DiffSourceLine],
+        oldLines: DiffSourceLines, newLines: DiffSourceLines,
         oldTrailing: Bool, newTrailing: Bool, ops sourceOps: [DiffLineOp]
     ) -> DiffCore {
         var ops = sourceOps
@@ -1364,13 +1473,13 @@ nonisolated struct DiffComputation {
         let split: Split?
     }
 
-    /// Read-only save conflict comparison uses the same rows and emphasis,
-    /// without allocating the split and editable projections it never shows.
-    static func unifiedReview(core: DiffCore) -> DiffSideDocument {
+    /// Save conflicts and a normalized Review beside the raw editor only use Unified.
+    static func unifiedReview(core: DiffCore, revealedLines: [Range<Int>]? = nil) -> DiffSideDocument {
         buildUnified(blocks: DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines),
                      oldLines: core.oldLines, newLines: core.newLines,
-                     oldMissingNewline: core.oldMissingNewline, newMissingNewline: core.newMissingNewline,
-                     revealedLines: nil)
+                     oldMissingNewline: core.oldMissingNewline,
+                     newMissingNewline: core.newMissingNewline,
+                     revealedLines: revealedLines)
     }
 
     /// Revealed ranges are anchored to the immutable original file.
@@ -1389,9 +1498,9 @@ nonisolated struct DiffComputation {
             oldMissingNewline: core.oldMissingNewline,
             newMissingNewline: core.newMissingNewline,
             revealedLines: revealedLines,
-            appendRight: { right.append($0, text: $1) }
+            appendRight: { right.append($0) }
         )
-        return DiffComputation(unified: unified, splitLeft: left, splitRight: right.document())
+        return DiffComputation(unified: unified, splitLeft: left, splitRight: right.document(old: core.oldLines, new: core.newLines))
     }
 
     /// The editable native document already holds the entire new source.
@@ -1531,7 +1640,7 @@ nonisolated struct DiffComputation {
     /// (`anchorLine == line count` marks a deletion at end-of-file). Rebuilt
     /// live (debounced) as the user types.
     private static func editState(
-        blocks: DiffBlocks, oldLines: [DiffSourceLine], needsGhosts: Bool
+        blocks: DiffBlocks, oldLines: DiffSourceLines, needsGhosts: Bool
     ) -> DiffEditState {
         var added: [Int] = []
         var addedEmphasis: [Int: [NSRange]] = [:]
@@ -1580,7 +1689,7 @@ nonisolated struct DiffComputation {
         }
         var items: [Item] = []
 
-        init(ops: [DiffLineOp], oldLines: [DiffSourceLine], newLines: [DiffSourceLine]) {
+        init(ops: [DiffLineOp], oldLines: DiffSourceLines, newLines: DiffSourceLines) {
             var pending = Block()
             func flush() {
                 if !pending.deletes.isEmpty || !pending.inserts.isEmpty {
@@ -1611,7 +1720,7 @@ nonisolated struct DiffComputation {
 
     /// Intraline emphasis for a block, pairing removed/added lines by index.
     private static func blockEmphasis(
-        _ block: DiffBlocks.Block, oldLines: [DiffSourceLine], newLines: [DiffSourceLine]
+        _ block: DiffBlocks.Block, oldLines: DiffSourceLines, newLines: DiffSourceLines
     ) -> (old: [Int: [NSRange]], new: [Int: [NSRange]]) {
         var old: [Int: [NSRange]] = [:]
         var new: [Int: [NSRange]] = [:]
@@ -1630,31 +1739,60 @@ nonisolated struct DiffComputation {
     }
 
     private struct DocumentBuilder {
-        private var parts: [Substring] = []
         private(set) var rows: [DiffRow] = []
         private(set) var lineStartOffsets: [Int] = []
         private var utf16Length = 0
 
-        mutating func append(_ row: DiffRow, text: Substring) {
+        mutating func append(_ row: DiffRow) {
             lineStartOffsets.append(utf16Length)
             rows.append(row)
-            parts.append(text)
-            utf16Length += text.utf16.count + 1
+            utf16Length += row.sourceRange.length + 1
         }
 
-        func document() -> DiffSideDocument {
-            var rendered = parts.joined(separator: "\n")
-            if !parts.isEmpty { rendered.append("\n") }
-            return DiffSideDocument(
-                text: rendered,
-                rows: rows,
-                lineStartOffsets: lineStartOffsets
-            )
+        func document(old: DiffSourceLines, new: DiffSourceLines) -> DiffSideDocument {
+            func coordinate(_ row: DiffRow) -> Int? {
+                switch row.source {
+                case .old: row.oldLine
+                case .new: row.newLine
+                case .none: nil
+                }
+            }
+            func output(_ text: String) -> DiffSideDocument {
+                return .init(text: text, rows: rows, lineStartOffsets: lineStartOffsets)
+            }
+            // Adjacent rows from the same raw source can share one slice.
+            // Only a separator, filler or source-line gap starts a new part.
+            var parts: [Substring] = []
+            var index = 0
+            while index < rows.count {
+                let row = rows[index]
+                var end = index + 1
+                if let firstLine = coordinate(row) {
+                    while end < rows.count, rows[end].source == row.source,
+                          coordinate(rows[end]) == firstLine + end - index {
+                        end += 1
+                    }
+                    let lines = row.source == .old ? old : new
+                    let range = (firstLine - 1)..<(firstLine - 1 + end - index)
+                    let reachesEOF = range.upperBound == lines.count
+                    if index == 0, end == rows.count, range.lowerBound == 0, reachesEOF,
+                       lines.endsWithLF {
+                        return output(lines.source)
+                    }
+                    parts.append(lines.rawSpan(range))
+                    if reachesEOF && !lines.endsWithLF { parts.append("\n") }
+                } else {
+                    while end < rows.count, rows[end].source == .none { end += 1 }
+                    parts.append(String(repeating: "\n", count: end - index)[...])
+                }
+                index = end
+            }
+            return output(parts.joined())
         }
     }
 
     private static func buildUnified(
-        blocks: DiffBlocks, oldLines: [DiffSourceLine], newLines: [DiffSourceLine],
+        blocks: DiffBlocks, oldLines: DiffSourceLines, newLines: DiffSourceLines,
         oldMissingNewline: Bool, newMissingNewline: Bool,
         revealedLines: [Range<Int>]?
     ) -> DiffSideDocument {
@@ -1679,11 +1817,10 @@ nonisolated struct DiffComputation {
                                     oldLine: oldStart + offset + 1,
                                     newLine: newIndex + 1,
                                     source: .new,
-                                    sourceRange: newLines[newIndex].utf16Range,
+                                    sourceRange: newLines.rawRange(at: newIndex),
                                     emphasis: [],
                                     missingNewline: false
-                                ),
-                                text: newLines[newIndex].text
+                                )
                             )
                         }
                     case .fold(let hidden, let direction):
@@ -1691,8 +1828,7 @@ nonisolated struct DiffComputation {
                             collapsedRow(
                                 baselineRange: (oldStart + hidden.lowerBound)..<(oldStart + hidden.upperBound),
                                 direction: direction
-                            ),
-                            text: ""
+                            )
                         )
                     }
                 }
@@ -1704,11 +1840,10 @@ nonisolated struct DiffComputation {
                             oldLine: oldIndex + 1,
                             newLine: nil,
                             source: .old,
-                            sourceRange: oldLines[oldIndex].utf16Range,
+                            sourceRange: oldLines.rawRange(at: oldIndex),
                             emphasis: block.oldEmphasis[oldIndex] ?? [],
                             missingNewline: oldMissingNewline && oldIndex == oldLines.count - 1
-                        ),
-                        text: oldLines[oldIndex].text
+                        )
                     )
                 }
                 for newIndex in block.inserts {
@@ -1718,22 +1853,21 @@ nonisolated struct DiffComputation {
                             oldLine: nil,
                             newLine: newIndex + 1,
                             source: .new,
-                            sourceRange: newLines[newIndex].utf16Range,
+                            sourceRange: newLines.rawRange(at: newIndex),
                             emphasis: block.newEmphasis[newIndex] ?? [],
                             missingNewline: newMissingNewline && newIndex == newLines.count - 1
-                        ),
-                        text: newLines[newIndex].text
+                        )
                     )
                 }
             }
         }
-        return builder.document()
+        return builder.document(old: oldLines, new: newLines)
     }
 
     private static func buildSplitLeft(
-        blocks: DiffBlocks, oldLines: [DiffSourceLine], newLines: [DiffSourceLine],
+        blocks: DiffBlocks, oldLines: DiffSourceLines, newLines: DiffSourceLines,
         oldMissingNewline: Bool, newMissingNewline: Bool,
-        revealedLines: [Range<Int>]?, appendRight: ((DiffRow, Substring) -> Void)?
+        revealedLines: [Range<Int>]?, appendRight: ((DiffRow) -> Void)?
     ) -> DiffSideDocument {
         var left = DocumentBuilder()
 
@@ -1766,11 +1900,10 @@ nonisolated struct DiffComputation {
                                     oldLine: oldIndex + 1,
                                     newLine: newIndex + 1,
                                     source: .old,
-                                    sourceRange: oldLines[oldIndex].utf16Range,
+                                    sourceRange: oldLines.rawRange(at: oldIndex),
                                     emphasis: [],
                                     missingNewline: false
-                                ),
-                                text: oldLines[oldIndex].text
+                                )
                             )
                             appendRight?(
                                 DiffRow(
@@ -1778,11 +1911,10 @@ nonisolated struct DiffComputation {
                                     oldLine: oldIndex + 1,
                                     newLine: newIndex + 1,
                                     source: .new,
-                                    sourceRange: newLines[newIndex].utf16Range,
+                                    sourceRange: newLines.rawRange(at: newIndex),
                                     emphasis: [],
                                     missingNewline: false
-                                ),
-                                newLines[newIndex].text
+                                )
                             )
                         }
                     case .fold(let hidden, let direction):
@@ -1791,8 +1923,8 @@ nonisolated struct DiffComputation {
                             baselineRange: (oldStart + hidden.lowerBound)..<(oldStart + hidden.upperBound),
                             direction: direction
                         )
-                        left.append(separator, text: "")
-                        appendRight?(separator, "")
+                        left.append(separator)
+                        appendRight?(separator)
                     }
                 }
             case .block(let block):
@@ -1806,14 +1938,13 @@ nonisolated struct DiffComputation {
                                 oldLine: oldIndex + 1,
                                 newLine: nil,
                                 source: .old,
-                                sourceRange: oldLines[oldIndex].utf16Range,
+                                sourceRange: oldLines.rawRange(at: oldIndex),
                                 emphasis: block.oldEmphasis[oldIndex] ?? [],
                                 missingNewline: oldMissingNewline && oldIndex == oldLines.count - 1
-                            ),
-                            text: oldLines[oldIndex].text
+                            )
                         )
                     } else {
-                        left.append(filler(), text: "")
+                        left.append(filler())
                     }
                     if rowOffset < block.inserts.count {
                         let newIndex = block.inserts[rowOffset]
@@ -1823,18 +1954,17 @@ nonisolated struct DiffComputation {
                                 oldLine: nil,
                                 newLine: newIndex + 1,
                                 source: .new,
-                                sourceRange: newLines[newIndex].utf16Range,
+                                sourceRange: newLines.rawRange(at: newIndex),
                                 emphasis: block.newEmphasis[newIndex] ?? [],
                                 missingNewline: newMissingNewline && newIndex == newLines.count - 1
-                            ),
-                            newLines[newIndex].text
+                            )
                         )
                     } else {
-                        appendRight?(filler(), "")
+                        appendRight?(filler())
                     }
                 }
             }
         }
-        return left.document()
+        return left.document(old: oldLines, new: newLines)
     }
 }

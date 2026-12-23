@@ -172,12 +172,51 @@ nonisolated struct GitDiffHunk: Equatable, Sendable {
     /// Arbitrary Git filters or mixed endings are not guessed.
     @concurrent static func restoreEnding(raw: String, canonical: String) async -> String? {
         if DiffEngine.haveSameUTF8(raw, canonical) { return "\n" }
-        guard !canonical.utf8.contains(13) else { return nil }
-        let bytes = raw.utf8
-        guard bytes.indices.allSatisfy({ i in
-            bytes[i] != 10 || (i != bytes.startIndex && bytes[bytes.index(before: i)] == 13)
-        }), DiffEngine.haveSameUTF8(raw.replacingOccurrences(of: "\r\n", with: "\n"), canonical)
-        else { return nil }
-        return "\r\n"
+        if let matches = raw.utf8.withContiguousStorageIfAvailable({ original in
+            canonical.utf8.withContiguousStorageIfAvailable { normalized in
+                matchesNormalizedCRLF(original, normalized)
+            }
+        }) ?? nil {
+            return matches ? "\r\n" : nil
+        }
+        // Cocoa already owns UTF-16. Comparing its code units preserves the
+        // same decoded scalars without transcoding or allocating another file.
+        var original = raw.utf16.makeIterator()
+        var normalized = canonical.utf16.makeIterator()
+        while let unit = original.next() {
+            if unit == 13 {
+                guard original.next() == 10, normalized.next() == 10 else { return nil }
+            } else {
+                guard unit != 10, normalized.next() == unit else { return nil }
+            }
+        }
+        return normalized.next() == nil ? "\r\n" : nil
+    }
+
+    private static func matchesNormalizedCRLF(_ raw: UnsafeBufferPointer<UInt8>,
+                                              _ canonical: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard let source = raw.baseAddress, let target = canonical.baseAddress else { return false }
+        var rawOffset = 0
+        var canonicalOffset = 0
+        while rawOffset < raw.count {
+            let start = source + rawOffset
+            let remaining = raw.count - rawOffset
+            let cr = memchr(start, 13, remaining)?.assumingMemoryBound(to: UInt8.self)
+            let count = cr.map { start.distance(to: $0) } ?? remaining
+            // Everything before the next CR must be the original text,
+            // including Unicode. Reject even one standalone LF.
+            guard count <= canonical.count - canonicalOffset,
+                  memchr(start, 10, count) == nil,
+                  memcmp(start, target + canonicalOffset, count) == 0 else { return false }
+            rawOffset += count
+            canonicalOffset += count
+            if cr != nil {
+                guard rawOffset + 1 < raw.count, source[rawOffset + 1] == 10,
+                      canonicalOffset < canonical.count, target[canonicalOffset] == 10 else { return false }
+                rawOffset += 2
+                canonicalOffset += 1
+            }
+        }
+        return canonicalOffset == canonical.count
     }
 }

@@ -45,10 +45,24 @@ final class NativeSourceFolding {
         guard self.language != language || self.offSide != offSide else { return false }
         self.language = language
         self.offSide = offSide
-        // Retain actual collapsed anchors until the new provider validates them.
+        // Retain collapsed anchors for the new provider, but never let an
+        // old detached plan publish while the new parser is being prepared.
+        discardPlan()
+        return true
+    }
+
+    private func discardPlan() {
+        generation &+= 1
+        pending = false
+        work?.cancel()
         regions = []
         edits = []
-        return true
+    }
+
+    func invalidateUnlocatedEdit() {
+        discardPlan()
+        closed = [:]
+        apply()
     }
 
     func refresh() {
@@ -72,11 +86,9 @@ final class NativeSourceFolding {
     }
 
     private func startRefresh() {
-        guard work == nil, pending, !suspended,
-              let editor, let storage = editor.textStorage else { return }
+        guard work == nil, pending, !suspended, let editor else { return }
         pending = false
         let expected = generation
-        let text = storage.string
         let client = editor.syntaxCoordinator?.tsClient
         let offSide = offSide, language = language
         work = Task { [weak self, weak editor] in
@@ -85,14 +97,22 @@ final class NativeSourceFolding {
                 self?.startRefresh()
             }
             let snapshot = try? await client?.syntaxSnapshot()
-            guard !Task.isCancelled else { return }
-            let tree = snapshot?.tree
-            let computation = Task.detached(priority: .userInitiated) {
-                SourceFolding.regions(in: text, tree: tree, offSide: offSide, language: language)
+            // Borrow after the parser wait, not for the lifetime of the parse.
+            guard !Task.isCancelled, self?.generation == expected,
+                  let input = editor?.sourceFoldInput() else { return }
+            let result: [SourceFoldRegion]
+            if input.lines.lineCount > 1 {
+                let tree = snapshot?.tree
+                let computation = Task.detached(priority: .userInitiated) {
+                    SourceFolding.regions(in: input.text, lines: input.lines, tree: tree,
+                                          offSide: offSide, language: language)
+                }
+                result = await withTaskCancellationHandler {
+                    await computation.value
+                } onCancel: { computation.cancel() }
+            } else {
+                result = []
             }
-            let result = await withTaskCancellationHandler {
-                await computation.value
-            } onCancel: { computation.cancel() }
             guard !Task.isCancelled, let self, let editor,
                   self.generation == expected else { return }
             self.regions = result

@@ -223,13 +223,18 @@ private actor StagedTransitionBackend: WorkspaceBackend {
     }
 }
 
-/// Exercises real Git objects and patches while supplying a Windows ANSI code page.
-private struct WindowsCodePageGitBackend: WorkspaceBackend {
+/// Use real Git and files with the platform metadata a test needs to control.
+private struct LocalDiffGitBackend: WorkspaceBackend {
+    var windowsCodePage = false
+    var codePageLookup: @Sendable () -> Void = {}
+    var statAvailable: @Sendable (String) -> Bool = { _ in true }
+
     func list(directory: String) async throws -> [WorkspaceEntry] {
         try await LocalWorkspaceBackend.shared.list(directory: directory)
     }
     func stat(path: String) async throws -> WorkspaceStat? {
-        try await LocalWorkspaceBackend.shared.stat(path: path)
+        guard statAvailable(path) else { return nil }
+        return try await LocalWorkspaceBackend.shared.stat(path: path)
     }
     func readSymlinkDestination(path: String) async throws -> String? {
         try await LocalWorkspaceBackend.shared.readSymlinkDestination(path: path)
@@ -262,7 +267,8 @@ private struct WindowsCodePageGitBackend: WorkspaceBackend {
         argv: [String], cwd: String?, env: [String: String]?,
         stdin: Data?, timeout: TimeInterval?
     ) async throws -> WorkspaceRunResult {
-        if argv.first == "powershell.exe" {
+        if windowsCodePage, argv.first == "powershell.exe" {
+            codePageLookup()
             return .init(status: 0, stdout: Data("936\n".utf8), stderr: Data())
         }
         let executable = argv.first == "git" ? ["/usr/bin/git"] + argv.dropFirst() : argv
@@ -1566,8 +1572,8 @@ final class NativeDiffTabTests: XCTestCase {
 
     func testSplitAndUnifiedDiffRowTintsAndWordHighlightsReachPixelsInBothThemes() throws {
         let compared = DiffComputation.compute(
-            oldText: "header\nold value\nold name\nfooter\n",
-            newText: "header\nnew value\nnew name\nfooter\n"
+            oldText: "header\u{2028}continued 😀\r\n😀 old value\r\n😀 old name\r\nfooter\n",
+            newText: "header\u{2028}continued 😀\r\n😀 new value\r\n😀 new name\r\nfooter\n"
         )
         for dark in [false, true] {
             let scheme = DiffColorScheme.current(dark: dark)
@@ -1622,8 +1628,17 @@ final class NativeDiffTabTests: XCTestCase {
                 XCTAssertGreaterThan(body.filter { matches($0, background) }.count, 8,
                                      "Unchanged rows keep the theme background")
                 let start = Int((pane.scrollView.frame.minX + 2) * scale)
-                let end = Int((pane.scrollView.frame.minX + 45) * scale)
+                let end = Int((pane.scrollView.frame.minX + 76) * scale)
                 let glyphArea = (start..<end).flatMap { sRGBColumn(bitmap, x: $0) }
+                let rendered = pane.textView.string as NSString
+                let decorations = pane.decorations
+                for (index, row) in decorations.rows.enumerated() where !row.emphasis.isEmpty {
+                    let words = row.emphasis.map {
+                        rendered.substring(with: NSRange(location: decorations.lineStartOffsets[index] + $0.location,
+                                                         length: $0.length))
+                    }
+                    XCTAssertEqual(words, [row.kind == .added ? "new" : "old"])
+                }
                 for emphasis in requiredEmphasis {
                     let color = try XCTUnwrap(emphasis.usingColorSpace(.sRGB))
                     XCTAssertGreaterThan(glyphArea.filter { matches($0, color) }.count, 8,
@@ -1680,7 +1695,7 @@ final class NativeDiffTabTests: XCTestCase {
                     pane.setEditBufferText(current)
                     pane.setEditingFolds([], baseDecorations: .edit(
                         state: comparison.editState, lineCount: core.newLines.count, ghostBlocks: [
-                            .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "old value")])
+                            .fixture(anchorLine: 0, firstOldLine: 1, lines: ["old value"])
                         ]), revision: 1)
                 }
                 pane.layoutSubtreeIfNeeded()
@@ -1759,10 +1774,6 @@ final class NativeDiffTabTests: XCTestCase {
         let current = "survivor\n"
         let core = DiffCore.compute(oldText: old, newText: current)
         let state = DiffComputation.editing(core: core, revealedLines: nil, split: false).state
-        let ghostLines = (0..<500).map { NSAttributedString(string: "removed line \($0)") }
-        let trailingLines = (0..<500).map {
-            NSAttributedString(string: "trailing removed line \($0)")
-        }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(
             contentRect: NSRect(x: -920, y: -920, width: 680, height: 300),
@@ -1778,10 +1789,7 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditBufferText(current)
         pane.decorations = .edit(
             state: state, lineCount: 1,
-            ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: ghostLines),
-                .init(anchorLine: 1, firstOldLine: 502, lines: trailingLines),
-            ]
+            ghostBlocks: DiffDecorations.GhostBlock.fixture(state.ghosts, original: old)
         )
         pane.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -2013,8 +2021,8 @@ final class NativeDiffTabTests: XCTestCase {
                                                             direction: .both))
         }
         let ghosts = stride(from: 10, to: count, by: 200).map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor,
-                                       lines: [NSAttributedString(string: "deleted \(anchor)")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor,
+                                       lines: ["deleted \(anchor)"])
         }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 800, height: 330),
@@ -2050,7 +2058,7 @@ final class NativeDiffTabTests: XCTestCase {
                 $0 + ($1.range.upperBound <= target ? $1.range.count - 1 : 0)
             }
             let deleted = ghosts.reduce(0) {
-                $0 + ($1.anchorLine <= target ? $1.lines.count : 0)
+                $0 + ($1.anchorLine <= target ? $1.lineCount : 0)
             }
             let start = CFAbsoluteTimeGetCurrent()
             pane.setVerticalScrollOffset(CGFloat(target - hidden + deleted) * rowHeight)
@@ -2079,8 +2087,8 @@ final class NativeDiffTabTests: XCTestCase {
                                                      direction: .both))
         }
         let ghosts = stride(from: 10, to: count, by: 200).map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor,
-                                       lines: [NSAttributedString(string: "deleted \(anchor)")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor,
+                                       lines: ["deleted \(anchor)"])
         }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 800, height: 330),
@@ -2155,15 +2163,7 @@ final class NativeDiffTabTests: XCTestCase {
         let folds = DiffEditFold.sourceFolds(in: computation.unified,
                                              lineCount: core.newLines.count)
         let offsets = core.newLines.map(\.utf16Range.location)
-        let originalText = original as NSString
-        let ghosts = computation.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map {
-                    NSAttributedString(string: originalText.substring(with: $0.sourceRange))
-                }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(computation.editState.ghosts, original: original)
         XCTAssertGreaterThan(folds.count, 50)
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 800, height: 330),
@@ -2186,7 +2186,7 @@ final class NativeDiffTabTests: XCTestCase {
         let visibleSourceRows = core.newLines.count - folds.reduce(0) {
             $0 + max(0, $1.range.count - 1)
         }
-        let expected = CGFloat(visibleSourceRows + ghosts.reduce(0) { $0 + $1.lines.count })
+        let expected = CGFloat(visibleSourceRows + ghosts.reduce(0) { $0 + $1.lineCount })
             * rowHeight
         pane.layoutSubtreeIfNeeded()
         // Verify a fresh native viewport without warming its paragraph cache
@@ -2196,7 +2196,7 @@ final class NativeDiffTabTests: XCTestCase {
             $0 + max(0, $1.range.count - 1)
         }
         let ghostsBeforeFirst = ghosts.filter { $0.anchorLine <= firstSourceRow }.reduce(0) {
-            $0 + $1.lines.count
+            $0 + $1.lineCount
         }
         pane.setVerticalScrollOffset(CGFloat(firstSourceRow - foldedBeforeFirst + ghostsBeforeFirst)
                                      * rowHeight)
@@ -2231,7 +2231,7 @@ final class NativeDiffTabTests: XCTestCase {
                 $0 + max(0, $1.range.count - 1)
             }
             let deleted = ghosts.filter { $0.anchorLine <= sourceRow }.reduce(0) {
-                $0 + $1.lines.count
+                $0 + $1.lineCount
             }
             let y = CGFloat(sourceRow - hidden + deleted) * rowHeight
             pane.setVerticalScrollOffset(y)
@@ -2296,7 +2296,7 @@ final class NativeDiffTabTests: XCTestCase {
         let expandedRows = core.newLines.count - expandedFolds.reduce(0) {
             $0 + max(0, $1.range.count - 1)
         }
-        let expandedHeight = CGFloat(expandedRows + ghosts.reduce(0) { $0 + $1.lines.count })
+        let expandedHeight = CGFloat(expandedRows + ghosts.reduce(0) { $0 + $1.lineCount })
             * rowHeight
         XCTAssertEqual(try XCTUnwrap(pane.textView.overrideContentHeight),
                        expandedHeight, accuracy: rowHeight,
@@ -2870,12 +2870,12 @@ final class NativeDiffTabTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: gitLines.count,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1,
-                      lines: [NSAttributedString(string: "leading deletion")]),
-                .init(anchorLine: 1, firstOldLine: 2,
-                      lines: [NSAttributedString(string: "middle deletion")]),
-                .init(anchorLine: 2, firstOldLine: 3,
-                      lines: [NSAttributedString(string: "end deletion")])
+                .fixture(anchorLine: 0, firstOldLine: 1,
+                      lines: ["leading deletion"]),
+                .fixture(anchorLine: 1, firstOldLine: 2,
+                      lines: ["middle deletion"]),
+                .fixture(anchorLine: 2, firstOldLine: 3,
+                      lines: ["end deletion"])
             ]
         )
         let started = CFAbsoluteTimeGetCurrent()
@@ -2927,8 +2927,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditingFolds(folds, baseDecorations: .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: gitCount,
-            ghostBlocks: ghostAnchors.map { .init(anchorLine: $0, firstOldLine: $0 + 1,
-                lines: [NSAttributedString(string: "deleted")]) }), revision: 1)
+            ghostBlocks: ghostAnchors.map { .fixture(anchorLine: $0, firstOldLine: $0 + 1,
+                lines: ["deleted"]) }), revision: 1)
         let started = CFAbsoluteTimeGetCurrent()
         pane.layoutSubtreeIfNeeded()
         let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1_000
@@ -2978,10 +2978,10 @@ final class NativeDiffTabTests: XCTestCase {
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: lineCount,
             ghostBlocks: [
-                .init(anchorLine: 20, firstOldLine: 20,
-                      lines: [NSAttributedString(string: "one deletion")]),
-                .init(anchorLine: lineCount, firstOldLine: lineCount,
-                      lines: [NSAttributedString(string: "end deletion")])
+                .fixture(anchorLine: 20, firstOldLine: 20,
+                      lines: ["one deletion"]),
+                .fixture(anchorLine: lineCount, firstOldLine: lineCount,
+                      lines: ["end deletion"])
             ]
         )
         let started = CFAbsoluteTimeGetCurrent()
@@ -3052,8 +3052,8 @@ final class NativeDiffTabTests: XCTestCase {
                 baselineRange: range, direction: .both))
         }
         let ghosts = [0, 85, 1_250, gitCount].map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor + 1,
-                                       lines: [NSAttributedString(string: "deleted")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                                       lines: ["deleted"])
         }
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: CGRect(x: -950, y: -950, width: 720, height: 300),
@@ -3155,8 +3155,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditBufferText(source)
         let lines = DiffLineSplitter.lines(of: source).lines
         let ghosts = ghostAnchors.map { anchor in
-            DiffDecorations.GhostBlock(anchorLine: anchor, firstOldLine: anchor + 1,
-                                       lines: [NSAttributedString(string: "deleted")])
+            DiffDecorations.GhostBlock.fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                                       lines: ["deleted"])
         }
         pane.setEditingFolds(folds, baseDecorations: .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
@@ -3468,15 +3468,7 @@ final class NativeDiffTabTests: XCTestCase {
         let folds = DiffEditFold.sourceFolds(in: presentation.unified,
                                               lineCount: core.newLines.count)
         let starts = core.newLines.map(\.utf16Range.location)
-        let oldText = original as NSString
-        let ghosts = presentation.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map {
-                    NSAttributedString(string: oldText.substring(with: $0.sourceRange))
-                }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(presentation.editState.ghosts, original: original)
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 360),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -4289,13 +4281,7 @@ final class NativeDiffTabTests: XCTestCase {
         let folds = DiffEditFold.sourceFolds(in: compared.unified,
                                               lineCount: core.newLines.count)
         XCTAssertFalse(folds.isEmpty)
-        let previous = before as NSString
-        let ghostBlocks = compared.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map { NSAttributedString(string: previous.substring(with: $0.sourceRange)) }
-            )
-        }
+        let ghostBlocks = DiffDecorations.GhostBlock.fixture(compared.editState.ghosts, original: before)
 
         func foldedOverlay(dark: Bool, editable: Bool) throws -> NSBitmapImageRep {
             let window = NSWindow(
@@ -5127,7 +5113,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(
             originalRows,
             tab.editDecorations.rows.count
-                + tab.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count },
+                + tab.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lineCount },
             "An empty editor already owns one real cursor row; Split must not add a fourth row"
         )
         XCTAssertEqual(try Data(contentsOf: path), Data())
@@ -5155,13 +5141,12 @@ final class NativeDiffTabTests: XCTestCase {
             pane.applyTypography(font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font),
                                  textColor: foreground)
             pane.setEditBufferText(current)
+            let ghostSource = DiffDecorations.GhostBlock.Source(
+                id: UUID(), text: old as NSString, foreground: foreground, emphasis: scheme.removedEmphasis
+            )
             pane.decorations = .edit(
                 state: state, lineCount: starts.count,
-                ghostBlocks: state.ghosts.map { block in
-                    .removed(block, source: old as NSString,
-                             base: [.font: font, .foregroundColor: foreground],
-                             emphasisColor: scheme.removedEmphasis)
-                }
+                ghostBlocks: state.ghosts.map { .removed($0, source: ghostSource) }
             )
             XCTAssertEqual(state.ghosts.first?.lines.count, 1)
             XCTAssertFalse(state.addedEmphasis.isEmpty)
@@ -5225,8 +5210,8 @@ final class NativeDiffTabTests: XCTestCase {
 
         func applyGhost(anchor: Int?, count: Int) {
             let ghosts: [DiffDecorations.GhostBlock] = anchor.map { anchor in
-                [.init(anchorLine: anchor, firstOldLine: anchor + 1,
-                       lines: (0..<count).map { NSAttributedString(string: "deleted \($0)") })]
+                [.fixture(anchorLine: anchor, firstOldLine: anchor + 1,
+                       lines: (0..<count).map { "deleted \($0)" })]
             } ?? []
             pane.decorations = .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
@@ -5288,8 +5273,8 @@ final class NativeDiffTabTests: XCTestCase {
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: offsets.count,
-            ghostBlocks: [.init(anchorLine: 12, firstOldLine: 12,
-                                lines: (0..<8).map { NSAttributedString(string: "deleted \($0)") })]
+            ghostBlocks: [.fixture(anchorLine: 12, firstOldLine: 12,
+                                lines: (0..<8).map { "deleted \($0)" })]
         )
         pane.layoutSubtreeIfNeeded()
         let content = pane.textView.nativeContentManager
@@ -5379,14 +5364,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(block.lines.count, 18)
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let style = DiffTypography.paragraphStyle(for: font)
-        let oldText = before as NSString
-        let ghost = DiffDecorations.GhostBlock(
-            anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-            lines: block.lines.map {
-                NSAttributedString(string: oldText.substring(with: $0.sourceRange),
-                                   attributes: [.font: font, .paragraphStyle: style])
-            }
-        )
+        let ghost = try XCTUnwrap(DiffDecorations.GhostBlock.fixture([block], original: before).first)
         let empty = DiffDecorations.edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
             lineCount: core.newLines.count, ghostBlocks: []
@@ -5483,10 +5461,8 @@ final class NativeDiffTabTests: XCTestCase {
         let base = DiffDecorations.edit(
             state: state, lineCount: offsets.count,
             ghostBlocks: [
-                .init(anchorLine: removed.anchorLine, firstOldLine: removed.firstOldLine,
-                      lines: [NSAttributedString(string: "line 250", attributes: [
-                        .font: font, .foregroundColor: NSColor.textColor,
-                      ])]),
+                .fixture(anchorLine: removed.anchorLine, firstOldLine: removed.firstOldLine,
+                         lines: ["line 250"]),
             ]
         )
         pane.setEditingFolds(folds, baseDecorations: base, revision: 1)
@@ -5540,8 +5516,8 @@ final class NativeDiffTabTests: XCTestCase {
             folds,
             baseDecorations: .edit(state: state,
                                    lineCount: starts.count, ghostBlocks: [
-                .init(anchorLine: 400, firstOldLine: 401,
-                      lines: (0..<500).map { NSAttributedString(string: "deleted \($0)") }),
+                .fixture(anchorLine: 400, firstOldLine: 401,
+                      lines: (0..<500).map { "deleted \($0)" }),
             ]),
             revision: 1
         )
@@ -5589,9 +5565,7 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setEditBufferText(current)
         pane.decorations = .edit(
             state: state, lineCount: starts.count,
-            ghostBlocks: [.init(anchorLine: 1, firstOldLine: 2, lines: [
-                NSAttributedString(string: "removed")
-            ])]
+            ghostBlocks: [.fixture(anchorLine: 1, firstOldLine: 2, lines: ["removed"])]
         )
         pane.layoutSubtreeIfNeeded()
 
@@ -5643,8 +5617,8 @@ final class NativeDiffTabTests: XCTestCase {
         let state = DiffComputation.editing(core: core, revealedLines: nil, split: false).state
         let starts = DiffLineSplitter.lines(of: full).lines.map(\.utf16Range.location)
         pane.decorations = .edit(state: state, lineCount: starts.count,
-        ghostBlocks: [.init(anchorLine: 1, firstOldLine: 2,
-                            lines: [NSAttributedString(string: "removed")])])
+        ghostBlocks: [.fixture(anchorLine: 1, firstOldLine: 2,
+                            lines: ["removed"])])
         pane.layoutSubtreeIfNeeded()
         let editor = pane.textView
         XCTAssertEqual(editor.frame.width, 12_288, accuracy: 1)
@@ -5766,7 +5740,7 @@ final class NativeDiffTabTests: XCTestCase {
             state: state,
             lineCount: split.count,
             ghostBlocks: [
-                .init(anchorLine: 1, firstOldLine: 1, lines: [NSAttributedString(string: "deleted")])
+                .fixture(anchorLine: 1, firstOldLine: 1, lines: ["deleted"])
             ]
         )
         pane.layoutSubtreeIfNeeded()
@@ -5842,14 +5816,11 @@ final class NativeDiffTabTests: XCTestCase {
         pane.decorations = .edit(
             state: state, lineCount: 0,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: [
-                    NSAttributedString(string: "deleted one"),
-                    NSAttributedString(string: "deleted two"),
-                ])
+                .fixture(anchorLine: 0, firstOldLine: 1, lines: ["deleted one", "deleted two"])
             ]
         )
         XCTAssertEqual(pane.decorations.rows.count, 1, "Empty editable buffer keeps its virtual row")
-        XCTAssertEqual(pane.decorations.ghostsByAnchor[1]?.lines.count, 2,
+        XCTAssertEqual(pane.decorations.ghostsByAnchor[1]?.lineCount, 2,
                        "Deletions from an empty buffer belong after its virtual row")
         XCTAssertGreaterThanOrEqual(
             pane.textView.overrideContentHeight ?? 0,
@@ -5887,7 +5858,7 @@ final class NativeDiffTabTests: XCTestCase {
             state: state,
             lineCount: split.lines.count,
             ghostBlocks: [
-                .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "deleted")])
+                .fixture(anchorLine: 0, firstOldLine: 1, lines: ["deleted"])
             ]
         )
         let attributed = try XCTUnwrap(pane.textView.textStorage)
@@ -5905,8 +5876,8 @@ final class NativeDiffTabTests: XCTestCase {
             state: state,
             lineCount: split.lines.count,
             ghostBlocks: [
-                .init(anchorLine: split.lines.count, firstOldLine: 1,
-                      lines: [NSAttributedString(string: "deleted")])
+                .fixture(anchorLine: split.lines.count, firstOldLine: 1,
+                      lines: ["deleted"])
             ]
         )
         let endAttributes = try XCTUnwrap(pane.textView.textStorage)
@@ -7296,7 +7267,7 @@ final class NativeDiffTabTests: XCTestCase {
         try XCTUnwrap(TextFileEncoding.gbk.encoded(new)).write(to: path)
         let tab = DiffTab(
             repoRoot: directory.path, path: name, source: .worktree,
-            untracked: false, origPath: nil, backend: WindowsCodePageGitBackend(),
+            untracked: false, origPath: nil, backend: LocalDiffGitBackend(windowsCodePage: true),
             workspaceIdentity: "ssh:windows", preferences: try isolatedPreferences()
         )
         try await wait { !tab.isLoading }
@@ -7518,7 +7489,10 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(GitCommandExecution.run(["add", "abaqus.rpy"], in: directory.path).status, 0)
         try XCTUnwrap(TextFileEncoding.gbk.encoded(worktreeText)).write(to: path)
 
-        let backend = WindowsCodePageGitBackend()
+        let codePageLookups = OSAllocatedUnfairLock(initialState: 0)
+        let backend = LocalDiffGitBackend(windowsCodePage: true, codePageLookup: {
+            codePageLookups.withLock { $0 += 1 }
+        })
         let staged = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .staged,
             untracked: false, origPath: nil, backend: backend,
@@ -7532,6 +7506,8 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(staged.hasChanges)
         XCTAssertFalse(staged.isEditing)
         try await wait { staged.display != nil }
+        let afterStaged = codePageLookups.withLock { $0 }
+        XCTAssertEqual(afterStaged, 2)
 
         let worktree = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .worktree,
@@ -7545,6 +7521,8 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(worktree.fileEncoding, .gbk)
         XCTAssertTrue(worktree.hasChanges)
         try await wait { worktree.display != nil }
+        XCTAssertEqual(codePageLookups.withLock { $0 } - afterStaged, 2,
+                       "Only the two newly read text versions need an encoding lookup.")
         try replaceNativeDiffText(worktree, with: worktreeText + "# 新增一行\n")
         await worktree.save()
         XCTAssertNil(worktree.saveError)
@@ -7566,7 +7544,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(GitCommandExecution.run(["add", "abaqus.rpy"], in: directory.path).status, 0)
         let diff = DiffTab(
             repoRoot: directory.path, path: "abaqus.rpy", source: .staged,
-            untracked: false, origPath: nil, backend: WindowsCodePageGitBackend(),
+            untracked: false, origPath: nil, backend: LocalDiffGitBackend(windowsCodePage: true),
             workspaceIdentity: "ssh:windows", preferences: try isolatedPreferences()
         )
         try await wait({ !diff.isLoading && diff.display != nil }, timeout: 30)
@@ -7609,6 +7587,102 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(diff.canChangeLayout)
         XCTAssertTrue(diff.canReopenWithEncoding)
         XCTAssertFalse(diff.canSaveWithEncoding, "Staged bytes are read-only")
+    }
+
+    func testCompactWorktreeFindReplacesTheOriginalLongLineTailAndSavesExactBytes() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "minified.html"
+        let file = root.appendingPathComponent(name)
+        let originalMarker = "BAILEY_RAW_LONG_LINE_TAIL"
+        let replacement = "BAILEY_SAVED_TAIL_尾🎼"
+        let chunk = #"<span data-k="10">ASCII 日本語 👩🏽‍💻 é שלום</span>"# + "\t"
+        let longLine = String(repeating: chunk, count: ((5 << 20) - 1_024) / chunk.utf8.count)
+        let head = "<html>\r\n" + longLine + "<!--"
+        let tail = "-->\r\n</html>" // Keep the original CRLF and missing final LF.
+        let changed = head + originalMarker + tail
+        let original = head + originalMarker + "-->\r\n<p>gone in worktree</p>\r\n</html>"
+        let changedBytes = Data(changed.utf8)
+        let expected = head + replacement + tail
+        XCTAssertGreaterThan(changedBytes.count, 4 << 20)
+        XCTAssertLessThan(original.utf8.count, 5 << 20)
+        try Data("minified.html -text -filter -working-tree-encoding\n".utf8)
+            .write(to: root.appendingPathComponent(".gitattributes"))
+        try Data(original.utf8).write(to: file)
+        for arguments in [["add", ".gitattributes", name], ["commit", "-qm", "baseline"]] {
+            XCTAssertEqual(GitCommandExecution.run(arguments, in: root.path).status, 0)
+        }
+        let indexedBlob = GitCommandExecution.run(["rev-parse", ":\(name)"], in: root.path)
+        XCTAssertEqual(indexedBlob.status, 0)
+        try changedBytes.write(to: file, options: .atomic)
+
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .split
+        let diff = DiffTab(repoRoot: root.path, path: name, source: .worktree,
+                           untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil, preferences: preferences)
+        defer { diff.retireContent() }
+        diff.autoSaveSuspendedForClose = true
+        try await wait({ diff.canPresentNativeContent && diff.editableBaseline != nil }, timeout: 20)
+        XCTAssertTrue(diff.isEditing && diff.isEditableNow)
+        let window = NSWindow(contentRect: NSRect(x: -920, y: -920, width: 800, height: 390),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let surface = DiffNativeSurface(diff: diff)
+        diff.nativeSurface = surface
+        window.contentView = surface
+        surface.render()
+        let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        XCTAssertEqual(panes.count, 2)
+        let editor = try XCTUnwrap(panes.first(where: { $0.textView.isEditable })?.textView)
+        let baselinePane = try XCTUnwrap(panes.first(where: { !$0.textView.isEditable }))
+        let baseline = baselinePane.textView
+        let viewport = baseline.nativeLayoutManager.textViewportLayoutController
+        XCTAssertNil(viewport.viewportRange)
+        XCTAssertNil(baselinePane.firstVisibleRowIndex)
+        XCTAssertNil(viewport.viewportRange, "Reading an anchor must not lay out the old projection")
+        let font = TerminalFont.editor()
+        let paragraph = DiffTypography.paragraphStyle(for: font)
+        for pane in panes {
+            pane.applyTypography(font: font, paragraphStyle: paragraph,
+                                 textColor: pane.textView.textColor ?? .textColor,
+                                 longLineDisplayWidth: .compact)
+        }
+        surface.layoutSubtreeIfNeeded()
+        XCTAssertTrue(editor.truncatesLongLines)
+        XCTAssertTrue(window.makeFirstResponder(baseline))
+
+        surface.presentFind(replacing: true)
+        let find = diff.textFind
+        XCTAssertTrue(find.target === editor && find.isPresented && find.showsReplace)
+        find.query = originalMarker
+        let requiredRange = (changed as NSString).range(of: originalMarker)
+        XCTAssertGreaterThan(requiredRange.location, 16_384)
+        try await wait({ find.total == 1 && find.currentMatch == requiredRange }, timeout: 12)
+        XCTAssertEqual(editor.selectedRange(), requiredRange)
+        find.replacement = replacement
+        find.replace(all: true)
+        try await wait({ diff.isDirty }, timeout: 12)
+        XCTAssertTrue(editor.truncatesLongLines)
+        XCTAssertEqual(Data(editor.string.utf8), Data(expected.utf8))
+        XCTAssertEqual(try Data(contentsOf: file), changedBytes)
+        await diff.save()
+        XCTAssertNil(diff.saveError)
+        XCTAssertFalse(diff.isDirty)
+        XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
+        let indexAfterSave = GitCommandExecution.run(["rev-parse", ":\(name)"], in: root.path)
+        XCTAssertEqual(indexAfterSave.status, 0)
+        XCTAssertEqual(indexAfterSave.stdout, indexedBlob.stdout)
+
+        find.dismiss()
+        diff.setDiffStyle(.unified)
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        let visible = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        XCTAssertEqual(visible.count, 1)
+        XCTAssertTrue(visible.first?.textView === editor)
+        XCTAssertEqual(Data(editor.string.utf8), Data(expected.utf8))
     }
 
     func testTextContainingGitBinaryPatchWordsOpensAndSavesInWorktreeDiff() async throws {
@@ -8845,13 +8919,7 @@ final class NativeDiffTabTests: XCTestCase {
         let reviewed = DiffDecorations.review(projection.unified)
         let state = projection.editState
         let offsets = core.newLines.map(\.utf16Range.location)
-        let source = old as NSString
-        let ghosts = state.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map { NSAttributedString(string: source.substring(with: $0.sourceRange)) }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(state.ghosts, original: old)
         let editable = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 380),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -8874,7 +8942,7 @@ final class NativeDiffTabTests: XCTestCase {
                        editRows.compactMap { $0.kind == .added ? $0.newLine : nil })
         XCTAssertEqual(reviewed.rows.compactMap { $0.kind == .removed ? $0.oldLine : nil },
                        ghosts.flatMap { block in
-                           (0..<block.lines.count).map { block.firstOldLine + $0 }
+                           (0..<block.lineCount).map { block.firstOldLine + $0 }
                        })
         XCTAssertEqual(reviewed.rows.compactMap { $0.collapsed?.hiddenLines },
                        editRows.compactMap { $0.collapsed?.hiddenLines })
@@ -9818,7 +9886,7 @@ final class NativeDiffTabTests: XCTestCase {
                 && normal.editedNewContent == edited
         }
         XCTAssertEqual(normal.editDecorations.rows.filter { $0.kind == .added }.count, 1)
-        XCTAssertEqual(normal.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count }, 1)
+        XCTAssertEqual(normal.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lineCount }, 1)
         await normal.save()
         XCTAssertNil(normal.saveError)
         XCTAssertEqual(try Data(contentsOf: ordinary), Data(edited.utf8))
@@ -9903,10 +9971,15 @@ final class NativeDiffTabTests: XCTestCase {
                              untracked: false, origPath: nil,
                              backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
                              preferences: prefs)
+        let statVisible = OSAllocatedUnfairLock(initialState: true)
+        let filteredPath = lines.path
+        let backend = LocalDiffGitBackend(statAvailable: { path in
+            path != filteredPath || statVisible.withLock { $0 }
+        })
         let filtered = DiffTab(repoRoot: root.path, path: "lines.txt", source: .worktree,
                                untracked: false, origPath: nil,
-                               backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
-                               preferences: prefs)
+                               backend: backend, workspaceIdentity: nil, preferences: prefs)
+        defer { filtered.retireContent() }
         try await wait { !simple.isLoading && !filtered.isLoading }
         XCTAssertNil(simple.error)
         XCTAssertNil(filtered.error)
@@ -9935,11 +10008,45 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(filtered.newContent, "changed\nTRANSIENT\n",
                        "Editable buffer must remain the original unfiltered worktree bytes")
         let visible = try XCTUnwrap(filtered.display)
-        XCTAssertEqual(visible.computation.unified.rows.filter { $0.kind == .removed }.count, 1)
-        XCTAssertEqual(visible.computation.unified.rows.filter { $0.kind == .added }.count, 1)
-        XCTAssertTrue(visible.computation.unified.text.contains("changed"))
-        XCTAssertFalse(visible.computation.unified.text.contains("TRANSIENT"),
+        let review = try XCTUnwrap(visible.review)
+        XCTAssertEqual(review.kind, .normalized)
+        XCTAssertNil(review.layouts)
+        XCTAssertEqual(review.unified.rows.filter { $0.kind == .removed }.count, 1)
+        XCTAssertEqual(review.unified.rows.filter { $0.kind == .added }.count, 1)
+        XCTAssertTrue(review.unified.text.contains("changed"))
+        XCTAssertFalse(review.unified.text.contains("TRANSIENT"),
                        "Review must show exactly the Git-cleaned comparison")
+        let surface = filtered.mountNativeSurface()
+        for style in [DiffLayoutStyle.split, .unified, .split] {
+            prefs.diffStyle = style
+            surface.render()
+            let visible = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+            XCTAssertEqual(Set(visible.compactMap { $0.textView.accessibilityIdentifier() }),
+                           ["bailey.diff.canonical", "bailey.diff.worktree"])
+            XCTAssertEqual(visible.first { $0.textView.accessibilityIdentifier() == "bailey.diff.canonical" }?.textView.string,
+                           review.unified.text)
+        }
+        let editablePane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+            $0.textView.accessibilityIdentifier() == "bailey.diff.worktree"
+        })
+        statVisible.withLock { $0 = false }
+        filtered.reload()
+        try await wait { !filtered.isLoading && filtered.display?.review?.kind == .selectable }
+        XCTAssertFalse(filtered.isEditing)
+        XCTAssertNotNil(filtered.display?.review?.layouts)
+        surface.render()
+        XCTAssertTrue(editablePane.isHidden)
+        let readOnlyPanes = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        XCTAssertEqual(Set(readOnlyPanes.compactMap { $0.textView.accessibilityIdentifier() }),
+                       ["bailey.diff.baseline", "bailey.diff.readonly-new"])
+
+        statVisible.withLock { $0 = true }
+        filtered.reload()
+        try await wait { !filtered.isLoading && filtered.display?.review?.kind == .normalized }
+        surface.render()
+        XCTAssertFalse(editablePane.isHidden)
+        XCTAssertNil(filtered.display?.review?.layouts)
+        XCTAssertEqual(editablePane.textView.string, "changed\nTRANSIENT\n")
         XCTAssertEqual(filtered.editedNewContent, "changed\nTRANSIENT\n")
         XCTAssertEqual(try Data(contentsOf: lines), Data("changed\nTRANSIENT\n".utf8))
     }
@@ -10124,6 +10231,107 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(tab.newContent, "second raw\n",
                            "A matching canonical Git OID cannot validate older raw worktree bytes")
         }
+    }
+
+    func testInvalidWorktreeReplacementDuringGitCleanKeepsAcceptedEditor() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("filtered.txt")
+        let script = root.appendingPathComponent("clean-binary-once.sh")
+        let marker = root.appendingPathComponent(".git/clean-binary-ran")
+        try Data("original\n".utf8).write(to: file)
+        try Data("filtered.txt filter=rewrite diff\n".utf8)
+            .write(to: root.appendingPathComponent(".gitattributes"))
+        for args in [["add", "."], ["commit", "-qm", "baseline"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        try Data("accepted raw\n".utf8).write(to: file)
+        let tab = DiffTab(repoRoot: root.path, path: "filtered.txt", source: .worktree,
+                          untracked: false, origPath: nil,
+                          backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                          preferences: try isolatedPreferences())
+        defer { tab.retireContent() }
+        try await wait { !tab.isLoading && tab.display != nil }
+        XCTAssertNil(tab.error)
+        let surface = tab.mountNativeSurface()
+        surface.render()
+        let accepted = try XCTUnwrap(tab.display?.id)
+        let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+            $0.textView.accessibilityIdentifier() == "bailey.diff.worktree"
+        })
+        XCTAssertEqual(pane.textView.string, "accepted raw\n")
+
+        try Data("""
+        #!/bin/sh
+        if [ ! -e '\(marker.path)' ]; then
+            : > '\(marker.path)'
+            printf '\\000\\000\\001\\377\\376\\000\\000' > '\(file.path)'
+        fi
+        printf 'canonical text\\n'
+        """.utf8).write(to: script)
+        let configured = GitCommandExecution.run(
+            ["config", "filter.rewrite.clean", "sh '\(script.path)'"], in: root.path
+        )
+        XCTAssertEqual(configured.status, 0, configured.stderr)
+        try Data("provisional raw\n".utf8).write(to: file)
+        tab.reload()
+        try await wait { !tab.isLoading && tab.error != nil }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertEqual(try Data(contentsOf: file), Data([0, 0, 1, 255, 254, 0, 0]))
+        XCTAssertEqual(tab.error, TextFileEncoding.DecodeFailure.binary.message)
+        surface.render()
+        XCTAssertEqual(tab.display?.id, accepted, "The failed reread must not publish the provisional snapshot.")
+        XCTAssertEqual(pane.textView.string, "accepted raw\n")
+        XCTAssertFalse(pane.textView.isEditable)
+    }
+
+    func testWorktreeLinkReplacedWithIdenticalFileBytesStillValidatesEncoding() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("filtered.txt")
+        let script = root.appendingPathComponent("clean-replace-link-once.sh")
+        let marker = root.appendingPathComponent(".git/clean-replaced-link")
+        let encoding = "bailey-unknown-test-encoding"
+        let contents = "# coding: \(encoding)"
+        try Data("original\n".utf8).write(to: file)
+        try Data("filtered.txt filter=rewrite diff\n".utf8)
+            .write(to: root.appendingPathComponent(".gitattributes"))
+        for args in [["add", "."], ["commit", "-qm", "baseline"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: contents)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), contents)
+        try Data("""
+        #!/bin/sh
+        set -e
+        if [ ! -e '\(marker.path)' ]; then
+            /bin/rm -- '\(file.path)'
+            printf '%s' '\(contents)' > '\(file.path)'
+            : > '\(marker.path)'
+        fi
+        /bin/cat
+        """.utf8).write(to: script)
+        let configured = GitCommandExecution.run(
+            ["config", "filter.rewrite.clean", "sh '\(script.path)'"], in: root.path
+        )
+        XCTAssertEqual(configured.status, 0, configured.stderr)
+
+        let tab = DiffTab(repoRoot: root.path, path: "filtered.txt", source: .worktree,
+                          untracked: false, origPath: nil,
+                          backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                          preferences: try isolatedPreferences())
+        defer { tab.retireContent() }
+        try await wait { !tab.isLoading }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertThrowsError(try FileManager.default.destinationOfSymbolicLink(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: file), Data(contents.utf8))
+        XCTAssertEqual(tab.error, TextFileEncoding.DecodeFailure.unsupportedEncoding(encoding).message)
+        XCTAssertFalse(tab.isEditableNow)
+        XCTAssertNil(tab.display)
     }
 
     func testAuthorizedWindowsSSHLegacyMBCSFileAndStagedDiffKeepCP936Bytes() async throws {
@@ -10334,11 +10542,12 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(filtered.newContent, "changed\nTRANSIENT\n")
             XCTAssertTrue(filtered.hasChanges)
             try await wait({ filtered.display != nil }, timeout: 30)
-            let review = try XCTUnwrap(filtered.display)
-            XCTAssertTrue(review.computation.unified.text.contains("changed"))
-            XCTAssertFalse(review.computation.unified.text.contains("TRANSIENT"))
-            XCTAssertEqual(review.computation.unified.rows.filter { $0.kind == .removed }.count, 1)
-            XCTAssertEqual(review.computation.unified.rows.filter { $0.kind == .added }.count, 1)
+            let review = try XCTUnwrap(filtered.display?.review)
+            XCTAssertEqual(review.kind, .normalized)
+            XCTAssertTrue(review.unified.text.contains("changed"))
+            XCTAssertFalse(review.unified.text.contains("TRANSIENT"))
+            XCTAssertEqual(review.unified.rows.filter { $0.kind == .removed }.count, 1)
+            XCTAssertEqual(review.unified.rows.filter { $0.kind == .added }.count, 1)
 
             XCTAssertTrue(filtered.isEditing)
             try replaceNativeDiffText(filtered, with: "changed again\nTRANSIENT\n")
@@ -10349,10 +10558,10 @@ final class NativeDiffTabTests: XCTestCase {
             try await wait({
                 !filtered.isLoading && !filtered.isDirty
                     && filtered.newContent == "changed again\nTRANSIENT\n"
-                    && filtered.display?.computation.unified.text.contains("changed again") == true
+                    && filtered.display?.review?.unified.text.contains("changed again") == true
             }, timeout: 90)
             XCTAssertNil(filtered.error)
-            XCTAssertEqual(filtered.display?.computation.unified.rows.filter {
+            XCTAssertEqual(filtered.display?.review?.unified.rows.filter {
                 $0.kind == .added
             }.count, 1)
             let after = try await execute(["git", "diff", "--numstat", "--", "filtered.txt"])
@@ -10525,7 +10734,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait { self.findNativeTextView(in: host, editable: true) != nil }
         let editor = try XCTUnwrap(findNativeTextView(in: host, editable: true))
         XCTAssertEqual(Data(editor.string.utf8), Data(new.utf8))
-        try await wait { diff.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count } == 1 }
+        try await wait { diff.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lineCount } == 1 }
         let surface = try XCTUnwrap(diff.nativeSurface)
         diff.setDiffStyle(.split)
         try await wait {
@@ -10641,13 +10850,7 @@ final class NativeDiffTabTests: XCTestCase {
         let projection = DiffComputation.build(core: core, revealedLines: [])
         let offsets = core.newLines.map(\.utf16Range.location)
         let folds = DiffEditFold.sourceFolds(in: projection.unified, lineCount: offsets.count)
-        let oldText = old as NSString
-        let ghosts = projection.editState.ghosts.map { block in
-            DiffDecorations.GhostBlock(
-                anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                lines: block.lines.map { NSAttributedString(string: oldText.substring(with: $0.sourceRange)) }
-            )
-        }
+        let ghosts = DiffDecorations.GhostBlock.fixture(projection.editState.ghosts, original: old)
         XCTAssertTrue(ghosts.contains { $0.anchorLine == 0 },
                       "The AX regression must include a genuine leading deletion")
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
@@ -10837,7 +11040,111 @@ final class NativeDiffTabTests: XCTestCase {
                     }
                 }
             }
+            if source == .staged {
+                let hidden = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter(\.isHidden)
+                XCTAssertEqual(hidden.count, 2)
+                XCTAssertTrue(hidden.allSatisfy { !$0.decorations.rows.isEmpty },
+                              "A same-revision layout switch must keep its rows warm")
+                let previousID = try XCTUnwrap(diff.display?.id)
+                try Data("tiny replacement\n".utf8).write(to: file)
+                XCTAssertEqual(GitCommandExecution.run(["add", "overview.txt"], in: root.path).status, 0)
+                diff.reload()
+                try await wait { !diff.isLoading && (diff.display?.id).map { $0 != previousID } == true }
+                surface.render()
+                XCTAssertTrue(hidden.allSatisfy { $0.isHidden && $0.decorations.rows.isEmpty },
+                              "Hidden panes must release only the superseded row projection")
+                diff.setDiffStyle(.split)
+                surface.render()
+                for pane in hidden {
+                    XCTAssertFalse(pane.isHidden)
+                    XCTAssertEqual(pane.renderedDisplayID, diff.display?.id)
+                    XCTAssertFalse(pane.decorations.rows.isEmpty)
+                    XCTAssertTrue(pane.superview === surface)
+                }
+                let updated = try XCTUnwrap(hidden.first {
+                    $0.textView.accessibilityIdentifier() == "bailey.diff.readonly-new"
+                })
+                XCTAssertTrue(updated.textView.string.contains("tiny replacement"))
+            }
         }
+    }
+
+    func testDiscardedHiddenReviewRowsCanBeReinstalledForTheSameOwner() throws {
+        let review = DiffComputation.unifiedReview(core: .compute(oldText: "old word\n", newText: "new word\n"))
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let id = UUID()
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let paragraphStyle = DiffTypography.paragraphStyle(for: font)
+        func install() {
+            pane.presentReview(review, id: id, font: font, paragraphStyle: paragraphStyle, color: .labelColor)
+        }
+        install()
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        pane.isHidden = true
+
+        pane.discardStaleReviewRows(keeping: id)
+        XCTAssertEqual(pane.renderedDisplayID, id)
+        XCTAssertEqual(pane.decorations.rows.count, review.rows.count)
+
+        pane.discardStaleReviewRows(keeping: UUID())
+        XCTAssertNil(pane.renderedDisplayID)
+        XCTAssertTrue(pane.decorations.rows.isEmpty)
+        XCTAssertTrue(pane.textView.textStorage === storage)
+
+        install()
+        XCTAssertEqual(pane.renderedDisplayID, id)
+        XCTAssertEqual(pane.decorations.rows.count, review.rows.count)
+        XCTAssertEqual(pane.textView.string, review.text)
+        XCTAssertTrue(pane.textView.textStorage === storage)
+    }
+
+    func testHiddenReviewReloadRetainsLogicalReadingAnchorAfterEarlierReflow() throws {
+        func makeReview(firstLineRepeats: Int) -> DiffSideDocument {
+            let first = String(repeating: "scrolled out header ", count: firstLineRepeats)
+            let rest = (1...160).map { "line \($0)\n" }.joined()
+            return DiffComputation.unifiedReview(core: .compute(oldText: "", newText: first + "\n" + rest))
+        }
+        let original = makeReview(firstLineRepeats: 50)
+        let updated = makeReview(firstLineRepeats: 190)
+        let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 540, height: 250),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = pane
+        window.orderFront(nil)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let style = DiffTypography.paragraphStyle(for: font)
+        func install(_ document: DiffSideDocument, id: UUID) {
+            pane.presentReview(document, id: id, font: font, paragraphStyle: style, color: .labelColor,
+                               wrapLines: true)
+        }
+        install(original, id: UUID())
+        pane.layoutSubtreeIfNeeded()
+        pane.scrollToRow(90)
+        pane.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let before = try XCTUnwrap(pane.firstVisibleRowIndex)
+        XCTAssertGreaterThanOrEqual(before, 88)
+        XCTAssertLessThanOrEqual(before, 91)
+        let previousY = pane.scrollOffset.y
+
+        pane.isHidden = true
+        let replacementID = UUID()
+        pane.discardStaleReviewRows(keeping: replacementID)
+        XCTAssertTrue(pane.decorations.rows.isEmpty)
+        pane.layout()
+        install(updated, id: replacementID)
+        pane.layout()
+        pane.isHidden = false
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        XCTAssertEqual(pane.firstVisibleRowIndex, before,
+                       "The hidden old projection must restore its logical line, not its old pixel offset")
+        XCTAssertGreaterThan(pane.scrollOffset.y, previousY + 15)
+        XCTAssertEqual(pane.textView.string, updated.text)
     }
 
     func testNativeDiffSplitLayoutPreservesPaneIdentity() async throws {

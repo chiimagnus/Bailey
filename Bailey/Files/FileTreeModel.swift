@@ -235,7 +235,8 @@ final class FileTreeModel {
                 children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,
                                      isSymlink: entry.isSymlink))
             }
-            self.children = TreeDisplayModel.sortedChildren(children)
+            TreeDisplayModel.sortChildren(&children)
+            self.children = children
         }
 
         var singleDirectoryChild: Item? {
@@ -1690,8 +1691,9 @@ final class FileTreeModel {
                 rebuildPending = true
             }
             if !rebuildPending, projected.rootReadable {
-                let rows = projected.visible.rows
-                let positions = projected.visible.positions
+                let visible = projected.visible ?? presentation
+                let rows = visible.rows
+                let positions = visible.positions
                 if let contextMenuTargetPath,
                    positions[contextMenuTargetPath] == nil,
                    !rows.contains(where: {
@@ -1721,7 +1723,7 @@ final class FileTreeModel {
                 if let anchor = selectionAnchorPath, positions[anchor] == nil {
                     selectionAnchorPath = self.selectedPath
                 }
-                if projected.rowsChanged { publish(projected.visible) }
+                if let updated = projected.visible { publish(updated) }
                 if visibleDirectorySymlinks != projected.visibleSymlinks {
                     visibleDirectorySymlinks = projected.visibleSymlinks
                 }
@@ -1770,8 +1772,8 @@ final class FileTreeModel {
 
     private nonisolated struct Projection: Sendable {
         let directories: [String: DirectoryListing]
-        let visible: VisibleRows
-        let rowsChanged: Bool
+        /// Only changed rows need a new selection and path lookup index.
+        let visible: VisibleRows?
         let visibleSymlinks: Set<String>
         let rootReadable: Bool
         let readFailed: Bool
@@ -1876,7 +1878,7 @@ final class FileTreeModel {
             traversal.receive(children)
         }
         let rows = traversal.rows
-        let visible = VisibleRows(rows)
+        let visible = traversal.rootReadable && rows != previousRows ? VisibleRows(rows) : nil
         // The same visible links (including compacted ancestors) decide
         // watcher coverage and presentation. None of this re-reads a path.
         var visibleSymlinks: Set<String> = []
@@ -1890,8 +1892,7 @@ final class FileTreeModel {
             trimDirectoryCache(&directories, keeping: requiredDirectories(root: root, rows: rows))
         }
         return Projection(
-            directories: directories, visible: visible, rowsChanged: rows != previousRows,
-            visibleSymlinks: visibleSymlinks,
+            directories: directories, visible: visible, visibleSymlinks: visibleSymlinks,
             rootReadable: traversal.rootReadable, readFailed: readFailed,
             contentChanged: contentChanged
         )

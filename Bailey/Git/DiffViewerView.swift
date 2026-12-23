@@ -55,12 +55,38 @@ enum DiffLayoutStyle: String {
 /// change this identity or reinstall a native review document.
 @MainActor
 final class DiffDisplay {
+    nonisolated enum Review: Sendable {
+        enum Kind: Sendable, Equatable { case normalized, selectable }
+
+        case normalized(DiffSideDocument)
+        case selectable(DiffComputation)
+
+        var kind: Kind {
+            switch self {
+            case .normalized: .normalized
+            case .selectable: .selectable
+            }
+        }
+
+        var unified: DiffSideDocument {
+            switch self {
+            case .normalized(let document): document
+            case .selectable(let comparison): comparison.unified
+            }
+        }
+
+        var layouts: DiffComputation? {
+            guard case .selectable(let comparison) = self else { return nil }
+            return comparison
+        }
+    }
+
     let id = UUID()
     let core: DiffCore
-    let review: DiffComputation?
+    let review: Review?
     let hunks: [GitDiffHunk]
 
-    fileprivate init(core: DiffCore, review: DiffComputation?, hunks: [GitDiffHunk]) {
+    fileprivate init(core: DiffCore, review: Review?, hunks: [GitDiffHunk]) {
         self.core = core
         self.review = review
         self.hunks = hunks
@@ -297,6 +323,10 @@ final class DiffTab: nonisolated Identifiable {
     }
     /// A non-invertible clean filter needs Git's canonical Review alongside the raw editor.
     var showsCanonicalComparison: Bool { isEditing && editComparisonOld != nil }
+    private var reviewKind: DiffDisplay.Review.Kind? {
+        if !isEditing { return .selectable }
+        return showsCanonicalComparison ? .normalized : nil
+    }
 
     private nonisolated static let maxBytes = 5 << 20
     @ObservationIgnored private var savedNewContent = ""
@@ -784,7 +814,8 @@ final class DiffTab: nonisolated Identifiable {
                     root: root, oldOID: oldOID, oldIsLFS: git.oldIsLFS,
                     old: git.old, worktree: new,
                     oldEncoding: git.oldEncoding, newEncoding: newEncoding,
-                    worktreeBytes: worktreeBytes, override: chosenEncoding, backend: backend
+                    worktreeBytes: worktreeBytes, worktreeWasDecoded: sourceVersion != nil,
+                    override: chosenEncoding, backend: backend
                 )
                 if let content = projected.content {
                     baseline = content.old
@@ -876,6 +907,7 @@ final class DiffTab: nonisolated Identifiable {
                 self.nativeSurface?.setWorktreeEditable(false)
                 return
             }
+            let previousReviewKind = self.reviewKind
             self.hasLoadedContent = true
             self.isUnmerged = result.unmerged
             self.isEditable = result.editable
@@ -904,8 +936,11 @@ final class DiffTab: nonisolated Identifiable {
                 || result.encodingOnlyChange != nil
             self.rawBaselineSyntax = rawBaseline.input
             self.newContent = result.new
-            let needsReview = !self.isEditing || self.showsCanonicalComparison
-            let changedPresentation = self.display.map { ($0.review != nil) != needsReview } ?? false
+            let reviewKind = self.reviewKind
+            // An accepted editability change must cancel an older projection
+            // even when its first result has not reached display yet.
+            let changedPresentation = previousReviewKind != reviewKind
+                || (self.display.map { $0.review?.kind != reviewKind } ?? false)
             if changed || changedPresentation {
                 if baselineChanged { self.revealedOldLines.removeAll() }
                 self.editFoldsReady = false
@@ -1053,7 +1088,7 @@ final class DiffTab: nonisolated Identifiable {
         let before = comparisonOld
         let after = comparisonNew
         let revealed = revealedOldLines
-        let needsReview = !isEditing || showsCanonicalComparison
+        let reviewKind = self.reviewKind
         let supportsHunks = hunkSnapshot != nil
         let coreTask = Task.detached(priority: .userInitiated) { () -> DiffCore? in
             guard !Task.isCancelled else { return nil }
@@ -1070,12 +1105,17 @@ final class DiffTab: nonisolated Identifiable {
                 }
             }
             guard let core = await coreTask.value, !Task.isCancelled else { return }
-            let review: DiffComputation?
-            if needsReview {
-                guard let computation = await Self.runBackgroundDiffWork({
-                    DiffComputation.review(core: core, revealedLines: revealed)
+            let review: DiffDisplay.Review?
+            if let reviewKind {
+                guard let projection = await Self.runBackgroundDiffWork({
+                    switch reviewKind {
+                    case .normalized:
+                        DiffDisplay.Review.normalized(DiffComputation.unifiedReview(core: core, revealedLines: revealed))
+                    case .selectable:
+                        DiffDisplay.Review.selectable(DiffComputation.review(core: core, revealedLines: revealed))
+                    }
                 }) else { return }
-                review = computation
+                review = projection
             } else {
                 review = nil
             }
@@ -1129,18 +1169,16 @@ final class DiffTab: nonisolated Identifiable {
         guard !isRetired else { return }
         editGeneration &+= 1
         let generation = editGeneration
-        let before = editComparisonOld ?? comparisonOld
+        let originalInput = syntaxInput(.editOld)
+        let before = originalInput?.text ?? ""
         let revealedLines = revealedOldLines
         let prepareSplit = isEditing && preferences.diffStyle == .split
             && editComparisonOld == nil
         let matchingReviewSnapshot = !isDirty && editComparisonOld == nil
         let inFlightCore = matchingReviewSnapshot ? displayCoreTask : nil
         let cachedCore = matchingReviewSnapshot ? display?.core : nil
-        let font = TerminalFont.editor()
-        let style = DiffTypography.paragraphStyle(for: font)
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let theme = Theme.terminal(dark: dark)
-        let color = theme.foregroundNSColor
+        let color = Theme.terminal(dark: dark).foregroundNSColor
         let emphasis = DiffColorScheme.current(dark: dark).removedEmphasis
         editTask?.cancel()
         editTask = Task { [weak self] in
@@ -1151,8 +1189,8 @@ final class DiffTab: nonisolated Identifiable {
                       current.editGeneration == generation else { return }
                 after = current.editedNewContent
             }
-            // Pure edit-line diff remains in the background; AppKit ghost
-            // attributed strings and view decorations remain on MainActor.
+            // Background diff prepares source ranges. The native pane only
+            // attaches text attributes for rendered or measured ghost lines.
             let prepared: DiffComputation.Editing? =
                 await Self.runBackgroundDiffWork {
                     let core: DiffCore
@@ -1175,9 +1213,6 @@ final class DiffTab: nonisolated Identifiable {
             guard let prepared, let self, !Task.isCancelled,
                   self.editGeneration == generation else { return }
             let lineCount = prepared.lineCount
-            let base: [NSAttributedString.Key: Any] = [
-                .font: font, .foregroundColor: color, .paragraphStyle: style,
-            ]
             let ghosts: [DiffDecorations.GhostBlock]
             if let split = prepared.split {
                 var missing = split.padding
@@ -1185,20 +1220,17 @@ final class DiffTab: nonisolated Identifiable {
                     // The empty TextKit buffer already supplies the first filler row.
                     missing[1] = count - 1
                 }
-                let empty = NSAttributedString(string: "")
                 ghosts = missing.sorted(by: { $0.key < $1.key }).map { anchor, count in
-                    DiffDecorations.GhostBlock(
-                        anchorLine: anchor, firstOldLine: 0,
-                        lines: Array(repeating: empty, count: count), kind: .filler
-                    )
+                    .filler(anchorLine: anchor, count: count)
                 }
                 self.editableBaseline = DiffEditableBaseline(document: split.left)
             } else {
-                let source = before as NSString
-                ghosts = prepared.state.ghosts.map { block in
-                    DiffDecorations.GhostBlock.removed(
-                        block, source: source, base: base, emphasisColor: emphasis
-                    )
+                if let originalInput, !prepared.state.ghosts.isEmpty {
+                    let source = DiffDecorations.GhostBlock.Source(id: originalInput.id, text: before as NSString,
+                                                                  foreground: color, emphasis: emphasis)
+                    ghosts = prepared.state.ghosts.map { .removed($0, source: source) }
+                } else {
+                    ghosts = []
                 }
                 self.editableBaseline = nil
             }
@@ -2308,7 +2340,7 @@ final class DiffTab: nonisolated Identifiable {
         source: Source, oldPath: String, path: String, worktreePath: String,
         oldFromIndex: Bool, root: String, oldOID: String, oldIsLFS: Bool, old: String,
         worktree: String, oldEncoding: TextFileEncoding?, newEncoding: TextFileEncoding,
-        worktreeBytes: Data?, override: TextFileEncoding?, backend: WorkspaceBackend
+        worktreeBytes: Data?, worktreeWasDecoded: Bool, override: TextFileEncoding?, backend: WorkspaceBackend
     ) async -> (content: GitWorktreeComparison.Content?, core: DiffCore?,
                 error: String?, outdated: Bool) {
         let pointerOnly = worktreeBytes.flatMap { lfsPointer(in: $0) } != nil
@@ -2328,6 +2360,11 @@ final class DiffTab: nonisolated Identifiable {
         }
         guard let bytes = worktreeBytes else {
             return (.init(old: old, new: worktree, editBaseline: nil), nil, nil, false)
+        }
+        let filePath = (root as NSString).appendingPathComponent(worktreePath)
+        func confirmWorktreeBytes() async -> (error: String?, outdated: Bool) {
+            await revalidateWorktreeBytes(bytes, initialWasDecoded: worktreeWasDecoded, path: filePath,
+                                          backend: backend, override: override)
         }
         let currentUsesLFS: Bool
         if oldIsLFS {
@@ -2354,11 +2391,10 @@ final class DiffTab: nonisolated Identifiable {
             // Git's patch describes a pointer instead of the actual media.
             // Never run a clean filter on LFS worktree bytes just to render Diff.
             if pointerOnly { return (nil, nil, checkoutError, false) }
-            let current = await readWorktreeFile(
-                root: root, path: worktreePath, backend: backend, override: override
-            )
-            if let error = current.error { return (nil, nil, error, false) }
-            guard current.bytes == bytes else { return (nil, nil, nil, true) }
+            let current = await confirmWorktreeBytes()
+            if current.error != nil || current.outdated {
+                return (nil, nil, current.error, current.outdated)
+            }
             let location: GitLocation
             switch source {
             case .worktree:
@@ -2393,11 +2429,10 @@ final class DiffTab: nonisolated Identifiable {
             guard newOID == oldOID else {
                 return (.init(old: old, new: worktree, editBaseline: nil), nil, nil, false)
             }
-            let current = await readWorktreeFile(
-                root: root, path: worktreePath, backend: backend, override: override
-            )
-            if let error = current.error { return (nil, nil, error, false) }
-            guard current.bytes == bytes else { return (nil, nil, nil, true) }
+            let current = await confirmWorktreeBytes()
+            if current.error != nil || current.outdated {
+                return (nil, nil, current.error, current.outdated)
+            }
             return (.init(old: worktree, new: worktree, editBaseline: nil), nil, nil, false)
         }
         let patch = await GitCommandExecution.runData(
@@ -2420,22 +2455,16 @@ final class DiffTab: nonisolated Identifiable {
             // when a clean filter discards or rewrites their bytes. The filter
             // itself may have replaced the worktree during hash-object/diff.
             // Confirm the editable source, not just the canonical Git patch.
-            let current = await readWorktreeFile(
-                root: root, path: worktreePath, backend: backend, override: override
-            )
-            if let error = current.error { return (nil, nil, error, false) }
-            guard current.bytes == bytes else {
-                return (nil, nil, nil, true)
+            let current = await confirmWorktreeBytes()
+            if current.error != nil || current.outdated {
+                return (nil, nil, current.error, current.outdated)
             }
             guard !Task.isCancelled else { return (nil, nil, nil, false) }
             return (content, content.verifiedCore(), nil, false)
         }
         // Git diff reads a live file. A different index OID or file content
         // means the patch does not describe the snapshot we already loaded.
-        let refreshed = await readWorktreeFile(
-            root: root, path: worktreePath, backend: backend, override: override
-        )
-        let worktreeMoved = refreshed.error == nil && refreshed.bytes != bytes
+        let worktreeMoved = await confirmWorktreeBytes().outdated
         let indexLine = DiffLineSplitter.lines(of: text).lines
             .first(where: { $0.text.hasPrefix("index ") })?.text
         let patchIDs = indexLine?.dropFirst(6).split(separator: " ").first?
@@ -2452,36 +2481,75 @@ final class DiffTab: nonisolated Identifiable {
     ) async -> (text: String, error: String?, encoding: TextFileEncoding?,
                 bytes: Data?, version: WorkspaceFileVersion?) {
         let filePath = (root as NSString).appendingPathComponent(path)
-        let symlink = (try? await backend.readSymlinkDestination(path: filePath)) ?? nil
-        if let symlink {
-            guard symlink.utf8.count <= maxBytes else {
-                return ("", String(localized: "File is too large to diff", table: "Git"), nil, nil, nil)
-            }
-            return (symlink, nil, .utf8, Data(symlink.utf8), nil)
-        }
-        do {
-            let data = try await backend.read(path: filePath, maxBytes: maxBytes)
+        switch await rawWorktreeFile(path: filePath, backend: backend) {
+        case .file(let data):
             switch await TextFileEncoding.decode(data, path: filePath, backend: backend, override: override) {
             case .success(let document):
-                return (document.text, nil, document.encoding, data,
-                        WorkspaceFileVersion(data: data))
+                return (document.text, nil, document.encoding, data, WorkspaceFileVersion(data: data))
             case .failure(let failure):
                 return ("", failure.message, nil, nil, nil)
             }
-        } catch WorkspaceError.tooLarge {
-            return ("", String(localized: "File is too large to diff", table: "Git"), nil, nil, nil)
-        } catch WorkspaceError.notFound {
-            // Deleted from the worktree: an empty "after" side is the diff.
+        case .link(let destination):
+            return (destination, nil, .utf8, Data(destination.utf8), nil)
+        case .absent:
             return ("", nil, .utf8, Data(), nil)
+        case .failure(let message):
+            return ("", message, nil, nil, nil)
+        }
+    }
+
+    private nonisolated static func revalidateWorktreeBytes(
+        _ initial: Data, initialWasDecoded: Bool, path: String, backend: WorkspaceBackend, override: TextFileEncoding?
+    ) async -> (error: String?, outdated: Bool) {
+        switch await rawWorktreeFile(path: path, backend: backend) {
+        case .file(let current):
+            let changed = current != initial
+            // Link targets and missing sides never pass through the file decoder.
+            if !changed, initialWasDecoded { return (nil, false) }
+            if case .failure(let failure) = await TextFileEncoding.decode(
+                current, path: path, backend: backend, override: override
+            ) {
+                return (failure.message, false)
+            }
+            return (nil, changed)
+        case .link(let destination):
+            return (nil, Data(destination.utf8) != initial)
+        case .absent:
+            return (nil, !initial.isEmpty)
+        case .failure(let message):
+            return (message, false)
+        }
+    }
+
+    private enum RawWorktreeFile: Sendable {
+        case file(Data)
+        case link(String)
+        case absent
+        case failure(String)
+    }
+
+    private nonisolated static func rawWorktreeFile(
+        path: String, backend: WorkspaceBackend
+    ) async -> RawWorktreeFile {
+        lazy var tooLarge = String(localized: "File is too large to diff", table: "Git")
+        if let destination = try? await backend.readSymlinkDestination(path: path) {
+            return destination.utf8.count <= maxBytes ? .link(destination) : .failure(tooLarge)
+        }
+        do {
+            return .file(try await backend.read(path: path, maxBytes: maxBytes))
+        } catch WorkspaceError.tooLarge {
+            return .failure(tooLarge)
+        } catch WorkspaceError.notFound {
+            return .absent
         } catch {
             // Git can report deletion when a new directory occupies the old file path.
-            if let stat = try? await backend.stat(path: filePath), stat.isDirectory {
-                return ("", nil, .utf8, Data(), nil)
+            if let stat = try? await backend.stat(path: path), stat.isDirectory {
+                return .absent
             }
-            return ("", String(
+            return .failure(String(
                 localized: "Unable to read file: \(error.localizedDescription)", table: "Git",
                 comment: "Diff error followed by a system-provided error description."
-            ), nil, nil, nil)
+            ))
         }
     }
 }

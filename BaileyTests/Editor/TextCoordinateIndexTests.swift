@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SwiftTreeSitter
 import XCTest
 @testable import Bailey
@@ -197,12 +197,16 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
     func testPreparedParserCoordinatesAreExactAndCancellable() throws {
         let text = "中文👩🏽‍💻\r\na\rb\u{2028}e\u{301}\u{2029}\n"
             + String(repeating: "x\r\n", count: 10_000)
-        var checkpoints = 0
-        XCTAssertNil(NativeTextLineIndex.prepareGitLF(text, isCancelled: {
-            checkpoints += 1
-            return checkpoints == 3
-        }))
-        XCTAssertEqual(checkpoints, 3, "Cancellation after starting the scan must not publish a partial index")
+        let longParagraph = NSTextStorage(string: String(repeating: "中文👩🏽‍💻", count: 5_000))
+        XCTAssertFalse(longParagraph.string.isContiguousUTF8)
+        for source in [text, longParagraph.string] {
+            var checkpoints = 0
+            XCTAssertNil(NativeTextLineIndex.prepareGitLF(source, isCancelled: {
+                checkpoints += 1
+                return checkpoints == 3
+            }))
+            XCTAssertEqual(checkpoints, 3, "Cancellation must not publish a partial index, even without LF")
+        }
         let prepared = try XCTUnwrap(NativeTextLineIndex.prepareGitLF(text))
         var index = prepared
         var row = 0, column = 0
@@ -362,6 +366,41 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
                 XCTAssertEqual(starts, (0..<index.lineCount).map(index.offset(atLine:)))
                 XCTAssertEqual(index.length, source.utf16.count)
             }
+        }
+    }
+
+    func testCrossBlockPasteAndDeleteKeepNativeAndBorrowedLFCoordinatesIndependent() throws {
+        let original = String(repeating: "开头👋\r\n", count: 620)
+        let storage = NSMutableString(string: original)
+        var native = NativeTextLineIndex(storage)
+        var lf = try XCTUnwrap(native.sharingGitLF())
+        let frozen = native
+        for (first, count, replacement) in [
+            (73, 0, String(repeating: "a\u{85}b\u{2028}c\u{2029}尾\r\n", count: 190)),
+            (27, 593, "中间👋\r\n"),
+            (1, 59, String(repeating: "restore\n", count: 149)),
+            (0, 110, ""),
+        ] {
+            let start = native.offset(atLine: first)
+            let end = native.offset(atLine: first + count)
+            let range = NSRange(location: start, length: end - start)
+            storage.replaceCharacters(in: range, with: replacement)
+            native.replace(in: range, replacementLength: replacement.utf16.count, text: storage)
+            lf.replace(in: range, replacementLength: replacement.utf16.count, text: storage)
+
+            var expected = [0], location = 0
+            while location < storage.length {
+                var end = 0, body = 0
+                storage.getLineStart(nil, end: &end, contentsEnd: &body,
+                                     for: NSRange(location: location, length: 0))
+                if end > body { expected.append(end) }
+                location = end
+            }
+            XCTAssertEqual((0..<native.lineCount).map(native.offset(atLine:)), expected)
+            XCTAssertEqual((0..<lf.lineCount).map(lf.offset(atLine:)), fullLFStarts(storage))
+            XCTAssertEqual(native.row(at: storage.length), expected.count - 1)
+            XCTAssertEqual(frozen.offset(atLine: 533), 533 * "开头👋\r\n".utf16.count)
+            XCTAssertEqual(frozen.lineCount, 621)
         }
     }
 

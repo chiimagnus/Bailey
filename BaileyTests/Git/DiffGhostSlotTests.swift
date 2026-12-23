@@ -4,6 +4,94 @@ import XCTest
 
 @MainActor
 final class DiffGhostSlotTests: XCTestCase {
+    func testDeletedProjectionKeepsExactOldRangeAndPlainWidthText() throws {
+        let original = "A\r\r\nB😀\u{2028}\tC\r\n\r\nlast\r"
+        let core = DiffCore.compute(oldText: original, newText: "")
+        let removed = DiffComputation.editing(core: core, revealedLines: nil, split: false).state.ghosts
+        let real = try XCTUnwrap(removed.first)
+        let shared = DiffDecorations.GhostBlock.Source(id: UUID(), text: original as NSString,
+                                                       foreground: .systemPurple, emphasis: .systemRed)
+        let result = DiffDecorations.GhostBlock.removed(real, source: shared)
+        let expected = ["A\r", "B😀\u{2028}\tC", "", "last\r"]
+        XCTAssertEqual(result.lineCount, expected.count)
+        for (i, text) in expected.enumerated() {
+            let range = try XCTUnwrap(result.sourceRange(at: i))
+            XCTAssertTrue((original as NSString).substring(with: range).utf8.elementsEqual(text.utf8))
+            let line = try XCTUnwrap(result.attributedLine(at: i))
+            XCTAssertTrue(line.string.utf8.elementsEqual(text.utf8))
+            if !text.isEmpty {
+                XCTAssertEqual(line.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                               .systemPurple)
+            }
+        }
+        XCTAssertTrue(result.widthSource().utf8.elementsEqual(expected.joined(separator: "\n").utf8))
+        let trimmed = DiffEditGhostBlock.Line(sourceRange: real.lines[0].sourceRange,
+                                              emphasis: [NSRange(location: 1, length: 2)])
+        let one = DiffDecorations.GhostBlock.removed(
+            .init(anchorLine: 2, firstOldLine: 1, lines: [trimmed]), source: shared)
+        let marked = try XCTUnwrap(one.attributedLine(at: 0))
+        XCTAssertEqual(marked.length, 2)
+        XCTAssertEqual(marked.attribute(.backgroundColor, at: 1, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertNil(marked.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+        let filler = DiffDecorations.GhostBlock.filler(anchorLine: 1, count: 10_000)
+        XCTAssertEqual(filler.lineCount, 10_000)
+        XCTAssertNil(filler.sourceRange(at: 5_000))
+        XCTAssertNil(filler.attributedLine(at: 5_000))
+    }
+
+    func testGhostViewportRepaintsReplacedOldSourceAndColorAtTheSameScreenRows() throws {
+        let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
+        let window = NSWindow(contentRect: NSRect(x: -920, y: -920, width: 430, height: 130),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { pane.retireNativeDocument(); window.close() }
+        window.contentView = pane
+        window.orderFront(nil)
+        let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        let style = DiffTypography.paragraphStyle(for: font)
+        pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor,
+                             longLineDisplayWidth: .showAll)
+        pane.setEditBufferText("survivor\n")
+        let firstInk = NSColor(srgbRed: 0.94, green: 0.03, blue: 0.91, alpha: 1)
+        let secondInk = NSColor(srgbRed: 0.03, green: 0.89, blue: 0.94, alpha: 1)
+        func install(_ text: String, ink: NSColor, revision: UInt) {
+            let ghost = DiffDecorations.GhostBlock.fixture(anchorLine: 0, firstOldLine: 1, lines: [text], foreground: ink)
+            let state = DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: [])
+            pane.setEditingFolds([], baseDecorations: .edit(state: state, lineCount: 1, ghostBlocks: [ghost]),
+                                 revision: revision)
+            pane.layoutSubtreeIfNeeded()
+        }
+        func colors(at x: CGFloat) throws -> (magenta: Int, cyan: Int) {
+            pane.setScrollOffset(NSPoint(x: x, y: 0))
+            pane.layoutSubtreeIfNeeded()
+            XCTAssertEqual(pane.scrollView.contentView.bounds.minX, x, accuracy: 1)
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
+                .retagging(with: .sRGB))
+            pane.cacheDisplay(in: pane.bounds, to: bitmap)
+            var magenta = 0, cyan = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let ink = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if ink.redComponent > 0.72 && ink.blueComponent > 0.72 && ink.greenComponent < 0.25 { magenta += 1 }
+                    if ink.greenComponent > 0.72 && ink.blueComponent > 0.72 && ink.redComponent < 0.25 { cyan += 1 }
+                }
+            }
+            return (magenta, cyan)
+        }
+        install(String(repeating: "MMMM", count: 160), ink: firstInk, revision: 1)
+        let firstHome = try colors(at: 0)
+        XCTAssertGreaterThan(firstHome.magenta, 25)
+        let first = try colors(at: 144)
+        XCTAssertGreaterThan(first.magenta, 25)
+        XCTAssertEqual(first.cyan, 0)
+        install(String(repeating: "WWWW", count: 160), ink: secondInk, revision: 2)
+        _ = try colors(at: 0)
+        let replacement = try colors(at: 144)
+        XCTAssertGreaterThan(replacement.cyan, 25)
+        XCTAssertEqual(replacement.magenta, 0)
+    }
+
     func testCaretRequestDuringFoldPublicationUsesTheNewRowGeometry() throws {
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
         pane.frame = NSRect(x: 0, y: 0, width: 480, height: 160)
@@ -20,8 +108,8 @@ final class DiffGhostSlotTests: XCTestCase {
         let offset = try XCTUnwrap(editor.liveGitOffset(forLine: 1))
         let range = try XCTUnwrap(NSTextRange(NSRange(location: offset, length: 1),
                                               in: editor.nativeContentManager))
-        let ghost = DiffDecorations.GhostBlock(anchorLine: 1, firstOldLine: 2,
-                                               lines: [NSAttributedString(string: "current_task_id = \"P1-T43\"")])
+        let ghost = DiffDecorations.GhostBlock.fixture(anchorLine: 1, firstOldLine: 2,
+                                                       lines: ["current_task_id = \"P1-T43\""])
         let fold = DiffEditFold(range: 3..<5,
                                 separator: .init(baselineRange: 3..<5, direction: .both))
         pane.setEditingFolds([fold],
@@ -49,10 +137,7 @@ final class DiffGhostSlotTests: XCTestCase {
         let source = "before\nafter\nlast"
         let removed = String(repeating: "deleted visible word ", count: 14)
         func install(_ text: String, revision: UInt) {
-            let ghost = DiffDecorations.GhostBlock(anchorLine: 1, firstOldLine: 2,
-                lines: [NSAttributedString(string: text, attributes: [
-                    .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: style
-                ])])
+            let ghost = DiffDecorations.GhostBlock.fixture(anchorLine: 1, firstOldLine: 2, lines: [text])
             pane.setEditingFolds([], baseDecorations: .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
                 lineCount: 3, ghostBlocks: [ghost]), revision: revision)
@@ -152,7 +237,7 @@ final class DiffGhostSlotTests: XCTestCase {
             let rowHeight = try XCTUnwrap(native.defaultParagraphStyle).maximumLineHeight
             let ghost = try XCTUnwrap(pane.decorations.positionedGhosts.first { $0.block.anchorLine == 1 }, phase)
             let top = CGFloat(ghost.visibleStartRow) * rowHeight
-            let bottom = top + CGFloat(ghost.block.lines.count) * rowHeight
+            let bottom = top + CGFloat(ghost.block.lineCount) * rowHeight
             let rows = DiffRowGeometry.visibleRows(textView: native, decorations: pane.decorations)
             let replacement = try XCTUnwrap(rows.first { $0.index == 1 && !$0.isContinuation }, phase)
             let next = try XCTUnwrap(rows.first { $0.index == 2 && !$0.isContinuation }, phase)
@@ -405,10 +490,10 @@ final class DiffGhostSlotTests: XCTestCase {
                 XCTAssertEqual(ghost.block.firstOldLine, oldLine, label)
                 let ghostTop = try XCTUnwrap(editor.ghostStartY?(ghost), label)
                 let start = ghost.visibleStartRow
-                let ghostHeight = CGFloat(editor.virtualRowExpansion.count(in: start..<(start + ghost.block.lines.count))) * rowHeight
+                let ghostHeight = CGFloat(editor.virtualRowExpansion.count(in: start..<(start + ghost.block.lineCount))) * rowHeight
                 XCTAssertEqual(ghostTop + ghostHeight, current.frame.minY, accuracy: 0.5, label)
                 if !editor.wrapsAtViewport {
-                    XCTAssertEqual(CGFloat(start + ghost.block.lines.count) * rowHeight,
+                    XCTAssertEqual(CGFloat(start + ghost.block.lineCount) * rowHeight,
                                    current.frame.minY, accuracy: 0.5, label)
                 }
                 try assertPaint(rightImage, of: right, y: y - rowHeight,
@@ -483,5 +568,26 @@ final class DiffGhostSlotTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         _ = try XCTUnwrap(predicate() ? true : nil, "The expected Git projection was not published")
+    }
+}
+
+
+extension DiffDecorations.GhostBlock {
+    static func fixture(anchorLine: Int, firstOldLine: Int, lines: [String], foreground: NSColor = .textColor) -> Self {
+        var offset = 0
+        let ranges = lines.map { line in
+            let length = line.utf16.count
+            let item = DiffEditGhostBlock.Line(sourceRange: NSRange(location: offset, length: length), emphasis: [])
+            offset += length + 1
+            return item
+        }
+        return .removed(.init(anchorLine: anchorLine, firstOldLine: firstOldLine, lines: ranges),
+                        source: .init(id: UUID(), text: lines.joined(separator: "\n") as NSString,
+                                      foreground: foreground, emphasis: .systemRed))
+    }
+
+    static func fixture(_ blocks: [DiffEditGhostBlock], original: String) -> [Self] {
+        let source = Source(id: UUID(), text: original as NSString, foreground: .textColor, emphasis: .systemRed)
+        return blocks.map { .removed($0, source: source) }
     }
 }

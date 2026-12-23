@@ -11,20 +11,24 @@ nonisolated struct SourceFoldRegion: Equatable, Sendable {
 }
 
 nonisolated enum SourceFolding {
-    static func regions(in source: String, tree: Tree? = nil, offSide: Bool = false, language: SyntaxLanguage? = nil) -> [SourceFoldRegion] {
+    static func regions(in source: String, lines: NativeTextLineIndex? = nil, tree: Tree? = nil,
+                        offSide: Bool = false, language: SyntaxLanguage? = nil) -> [SourceFoldRegion] {
+        guard !Task.isCancelled else { return [] }
         let text = source as NSString
-        let index = NativeTextLineIndex(text)
-        guard index.lineCount > 1, !Task.isCancelled else { return [] }
+        let index = lines ?? NativeTextLineIndex(text)
+        guard index.lineCount > 1 else { return [] }
         let root = tree?.rootNode
         let isJSON = language == .bundled(.json)
         // An accepted JSON tree is the sole provider; do not build and discard
         // the indentation candidates. Other languages can combine both.
         var ranges = isJSON && root != nil ? [:] : indentationRanges(in: text, index: index, offSide: offSide)
         if let root, !Task.isCancelled {
-            var cursorNode: Node? = root
-            while let node = cursorNode, !Task.isCancelled {
+            let cursor = root.treeCursor
+            walk: while let node = cursor.currentNode, !Task.isCancelled {
+                let points = node.pointRange
+                let canSpanNativeLines = index.hasNativeOnlySeparators || points.lowerBound.row != points.upperBound.row
                 let range = node.range
-                if node.isNamed, range.length > 0, NSMaxRange(range) <= text.length {
+                if canSpanNativeLines, node.isNamed, range.length > 0, NSMaxRange(range) <= text.length {
                     let kind = node.nodeType ?? ""
                     let first = index.row(at: range.location)
                     let last = index.row(at: NSMaxRange(range) - 1)
@@ -44,16 +48,11 @@ nonisolated enum SourceFolding {
                         if end > first { ranges[first] = max(ranges[first] ?? first, end) }
                     }
                 }
-                // Walk by depth instead of retaining a stack of every sibling
-                // in a huge flat document. A single-line subtree has no folds.
-                if node.pointRange.lowerBound.row != node.pointRange.upperBound.row
-                    || index.hasNativeOnlySeparators,
-                   let child = node.namedChild(at: 0) {
-                    cursorNode = child
-                } else {
-                    var cursor: Node? = node
-                    while let current = cursor, current.nextNamedSibling == nil { cursor = current.parent }
-                    cursorNode = cursor?.nextNamedSibling
+                // Single-line subtrees cannot fold. A cursor carries each
+                // parent's child position instead of finding it again.
+                if canSpanNativeLines && cursor.goToFirstChild() { continue }
+                while !cursor.gotoNextSibling() {
+                    guard cursor.gotoParent() else { break walk }
                 }
             }
         }
@@ -83,31 +82,26 @@ nonisolated enum SourceFolding {
     /// Without an accepted JSON tree, it also supplies the temporary fallback.
     private static func indentationRanges(in text: NSString, index: NativeTextLineIndex,
                                           offSide: Bool) -> [Int: Int] {
-        var indent = [Int]()
-        index.forEachLineRange { start, end in
-            var width = 0
-            var cursor = start
-            while cursor < end {
-                let ch = text.character(at: cursor)
-                if ch == 32 { width += 1 }
-                else if ch == 9 { width += 4 - width % 4 }
-                else { break }
-                cursor += 1
-            }
-            let blank = cursor == end || [10, 13, 12, 0x85, 0x2028, 0x2029].contains(text.character(at: cursor))
-            indent.append(blank ? -1 : width)
-            return !Task.isCancelled
-        }
-        guard !Task.isCancelled, indent.count > 1 else { return [:] }
         var ranges = [Int: Int]()
         struct Previous { var indent: Int; var endAbove: Int }
-        var previous = [Previous(indent: -1, endAbove: indent.count)]
-        for line in indent.indices.reversed() {
-            guard !Task.isCancelled else { return [:] }
-            let level = indent[line]
+        var previous = [Previous(indent: -1, endAbove: index.lineCount)]
+        index.forEachLineRangeReversed { line, start, end in
+            guard !Task.isCancelled else { return false }
+            var at = start, level = 0
+            scan: while at < end {
+                switch text.character(at: at) {
+                case 32: level += 1
+                case 9: level += 4 - level % 4
+                case 10, 13, 12, 0x85, 0x2028, 0x2029: level = -1; break scan
+                default: break scan
+                }
+                at += 1
+                if (at - start).isMultiple(of: 4_096), Task.isCancelled { return false }
+            }
+            if at == end { level = -1 }
             if level < 0 {
                 if offSide { previous[previous.count - 1].endAbove = line }
-                continue
+                return true
             }
             if previous.last!.indent > level {
                 repeat { previous.removeLast() } while previous.last!.indent > level
@@ -119,7 +113,8 @@ nonisolated enum SourceFolding {
             } else {
                 previous.append(Previous(indent: level, endAbove: line))
             }
+            return true
         }
-        return ranges
+        return Task.isCancelled ? [:] : ranges
     }
 }

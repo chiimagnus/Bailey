@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import Bailey
@@ -21,6 +22,92 @@ class DiffEngineFixture: XCTestCase {
 }
 
 final class DiffEngineTests: DiffEngineFixture {
+    func testExactDecodedComparisonPreservesForeignUnicodeAndSurrogateRepair() {
+        let sample = String(repeating: "café 👩🏽‍💻\u{2028}\u{0000}\r\n", count: 257)
+        let first = NSTextStorage(string: sample)
+        let second = NSTextStorage(string: sample)
+        let decomposed = NSTextStorage(string: sample.replacingOccurrences(of: "é", with: "e\u{301}"))
+        let foreign = first.string
+        XCTAssertNil(foreign.utf8.withContiguousStorageIfAvailable { _ in true },
+                     "The fixture must exercise Cocoa's non-contiguous encoding")
+        XCTAssertTrue(DiffEngine.haveSameUTF8(foreign, second.string))
+        XCTAssertTrue(DiffEngine.haveSameUTF8(foreign[...], sample[...]))
+        XCTAssertFalse(DiffEngine.haveSameUTF8(foreign, decomposed.string))
+        XCTAssertFalse(DiffEngine.haveSameUTF8(foreign[...], decomposed.string[...]))
+
+        // Cocoa can preserve an unpaired surrogate after editing one half of
+        // a pair. Swift's encoding views both decode it to U+FFFD.
+        let raw = NSMutableString(string: "line 😀 end")
+        raw.deleteCharacters(in: NSRange(location: 5, length: 1))
+        let copied = raw.copy() as! NSString
+        XCTAssertEqual(copied.character(at: 5), 0xDE00)
+        let repaired = copied as String
+        let replacement = "line \u{FFFD} end"
+        XCTAssertTrue(repaired.utf8.elementsEqual(replacement.utf8))
+        XCTAssertTrue(DiffEngine.haveSameUTF8(repaired, replacement))
+        XCTAssertFalse(DiffEngine.haveSameUTF8(repaired, "line X end"))
+    }
+
+    func testReviewRendersBorrowedSourceRunsWithExactBytesAndOffsets() throws {
+        let common = (1...45).map { "同一行 \($0) 🎼\r\n" }
+        let before = common[..<22].joined() + "老🐈\u{2028}e\u{301}\r\n\r\n"
+        let after = common[22...].joined()
+        let pairs = [
+            ("", ""), ("", "新增🎹\r\n\n尾巴"), ("删除\r\n行\r", ""),
+            ("same\r\nlast\r\n", "same\r\nlast\r"),
+            ("café\r\n尾\u{2028}行", "cafe\u{301}\r\n尾\u{2028}行"),
+            (before + "older\r\n" + after, before + "new\n变化\r\n" + after),
+            (common.joined(), common.joined()),
+        ]
+
+        for (old, new) in pairs {
+            for materialized in [true, false] {
+                let oldStore = NSTextStorage(string: old)
+                let newStore = NSTextStorage(string: new)
+                let core = DiffCore.compute(oldText: materialized ? old : oldStore.string,
+                                            newText: materialized ? new : newStore.string)
+                let rawBefore = old as NSString
+                let rawAfter = new as NSString
+                func check(_ projection: DiffSideDocument) {
+                    var expected = ""
+                    var cursor = 0
+                    XCTAssertEqual(projection.lineStartOffsets.count, projection.rows.count)
+                    for (index, row) in projection.rows.enumerated() {
+                        let slice: String
+                        switch row.source {
+                        case .old: slice = rawBefore.substring(with: row.sourceRange)
+                        case .new: slice = rawAfter.substring(with: row.sourceRange)
+                        case .none:
+                            XCTAssertTrue(row.kind == .collapsed || row.kind == .filler)
+                            slice = ""
+                        }
+                        XCTAssertEqual(projection.lineStartOffsets[index], cursor)
+                        XCTAssertEqual(DiffSideDocument.rowIndex(in: projection.lineStartOffsets, at: cursor), index)
+                        expected += slice + "\n"
+                        cursor += slice.utf16.count + 1
+                    }
+                    XCTAssertTrue(projection.text.utf8.elementsEqual(expected.utf8),
+                                  "Projection must preserve exact CR/LF and canonically distinct Unicode bytes")
+                }
+                let layouts: [[Range<Int>]?] = [nil, [], [4..<11, 25..<36]]
+                for revealed in layouts {
+                    let result = DiffComputation.review(core: core, revealedLines: revealed)
+                    check(result.unified)
+                    check(result.splitLeft)
+                    check(result.splitRight)
+                    check(DiffComputation.unifiedReview(core: core, revealedLines: revealed))
+                    let editing = DiffComputation.editing(core: core, revealedLines: revealed, split: true)
+                    check(try XCTUnwrap(editing.split).left)
+                }
+                if old.utf8.elementsEqual(new.utf8) {
+                    let unfolded = DiffComputation.review(core: core, revealedLines: nil)
+                    XCTAssertTrue(unfolded.splitLeft.text.utf8.elementsEqual(old.utf8))
+                    XCTAssertTrue(unfolded.splitRight.text.utf8.elementsEqual(new.utf8))
+                }
+            }
+        }
+    }
+
     func testSharedTokenIntralineBoundaryKeepsExactEmphasis() throws {
         for tokenCount in [399, 400, 401] {
             let changedCount = tokenCount / 2
@@ -217,6 +304,49 @@ final class DiffEngineTests: DiffEngineFixture {
         }
         elapsed.sort()
         print("AUDIT_DIFF_INTRA_BLOCK pairs=180 medianMs=\(elapsed[3]) worstMs=\(elapsed[6])")
+    }
+
+
+    @MainActor
+    func testIndexedGitLinesMatchRawUTF16BoundariesInBothStorageKinds() {
+        let pieces = ["\n", "\r", "\r\n", "a", "é", "e\u{301}", "甲", "𝄞", "\u{2028}", "\u{85}", "🧑‍💻", "\0"]
+        var state: UInt64 = 374
+        let chunkBoundaries = [4_094, 4_095, 4_096, 8_191].map {
+            String(repeating: "a", count: $0) + "👩\r\n\u{2028}尾\0\n末\r"
+        }
+        let fixtures = ["", "\n\n", "\r", "\r\n\r", "a\r\nb🚀\u{2028}\r"] + chunkBoundaries + (0..<240).map { count in
+            (0..<(count % 47)).map { _ in
+                state = state &* 2_862_933_555_777_941_757 &+ 3_037_000_493
+                return pieces[Int((state >> 32) % UInt64(pieces.count))]
+            }.joined()
+        }
+        for original in fixtures {
+            let storage = NSTextStorage(string: original)
+            for text in [original, storage.string] {
+                let units = Array(text.utf16)
+                var start = 0
+                var ranges: [Range<Int>] = []
+                for (end, unit) in units.enumerated() where unit == 10 {
+                    ranges.append(start..<end)
+                    start = end + 1
+                }
+                if start < units.count { ranges.append(start..<units.count) }
+                for normalize in [false, true] {
+                    let (rows, trailing) = DiffLineSplitter.lines(of: text, normalizingCRLF: normalize)
+                    XCTAssertEqual(trailing, units.last == 10)
+                    XCTAssertEqual(rows.count, ranges.count)
+                    for (index, range) in ranges.enumerated().reversed() {
+                        guard index < rows.count else { continue }
+                        var expected = units[range]
+                        if normalize, range.upperBound < units.count, expected.last == 13 {
+                            expected = expected.dropLast()
+                        }
+                        XCTAssertEqual(Array(rows[index].text.utf16), Array(expected))
+                        XCTAssertEqual(rows[index].utf16Range, NSRange(range))
+                    }
+                }
+            }
+        }
     }
 
     func testLargeUTF8GitLineSplitterRetainsScalarAndUTF16Ranges() {
@@ -697,6 +827,50 @@ final class DiffEngineCorrectnessTests: DiffEngineFixture {
         XCTAssertEqual(old, "alpha\nold\nlast\n", "Original stored blob must stay untouched")
     }
 
+    @MainActor
+    func testVerifiedProjectionKeepsMixedCRLFAndExactRangesAcrossSeparateHunks() throws {
+        let prefix = String(repeating: "keep 👋 ", count: 2_000)
+        let interior = "甲\u{2028}e\u{301}"
+        let original = "\(prefix)\ncontext\nold A\n\(interior)\n\nold B\n尾"
+        let worktree = "\(prefix)\r\ncontext\r\nnew A\r\n\(interior)\r\n\r\nnew B\n尾"
+        let projectedOld = "\(prefix)\r\ncontext\nold A\n\(interior)\r\n\r\nold B\n尾"
+        let canonical = "\(prefix)\ncontext\nnew A\n\(interior)\n\nnew B\n尾"
+        let oldID = String(repeating: "a", count: 40)
+        let newID = String(repeating: "b", count: 40)
+        let patch = """
+        diff --git a/sample b/sample
+        index \(oldID)..\(newID) 100644
+        --- a/sample
+        +++ b/sample
+        @@ -2,2 +2,2 @@
+         context
+        -old A
+        +new A
+        @@ -6 +6 @@
+        -old B
+        +new B
+        """
+        let oldStorage = NSTextStorage(string: original), rawStorage = NSTextStorage(string: worktree)
+        XCTAssertFalse(rawStorage.string.isContiguousUTF8)
+        for (old, raw) in [(original, worktree), (oldStorage.string, rawStorage.string)] {
+            let result = try XCTUnwrap(GitWorktreeComparison.resolve(
+                old: old, worktree: raw, patch: patch, oldOID: oldID, newOID: newID
+            ))
+            XCTAssertTrue(result.old.utf8.elementsEqual(projectedOld.utf8))
+            XCTAssertTrue(result.new.utf8.elementsEqual(worktree.utf8))
+            XCTAssertTrue(try XCTUnwrap(result.canonicalNew).text.utf8.elementsEqual(canonical.utf8))
+            XCTAssertNil(result.editBaseline)
+            let verified = try XCTUnwrap(result.verifiedCore())
+            XCTAssertEqual(verified.ops, [
+                .equal(oldStart: 0, newStart: 0, count: 2),
+                .delete(oldStart: 2, count: 1), .insert(newStart: 2, count: 1),
+                .equal(oldStart: 3, newStart: 3, count: 2),
+                .delete(oldStart: 5, count: 1), .insert(newStart: 5, count: 1),
+                .equal(oldStart: 6, newStart: 6, count: 1),
+            ])
+        }
+    }
+
     func testGitProjectionKeepsNonTextChangesAndCleanFilterEquivalence() throws {
         let old = "first\nsecond\n"
         let checkout = "first\r\nsecond\r\n"
@@ -930,7 +1104,7 @@ final class DiffEngineCorrectnessTests: DiffEngineFixture {
                     newIndexes.append(contentsOf: start..<(start + count))
                 }
             }
-            func originalBytes(_ lines: [DiffSourceLine], _ indexes: [Int], _ trailing: Bool) -> Data {
+            func originalBytes(_ lines: DiffSourceLines, _ indexes: [Int], _ trailing: Bool) -> Data {
                 var result = Data()
                 for i in indexes {
                     result.append(contentsOf: lines[i].text.utf8)
@@ -1058,9 +1232,9 @@ extension DiffEditFold {
 }
 
 extension DiffDisplay {
-    /// Assertions about source mapping may project the accepted core in the test.
-    /// A normal editable tab never constructs or retains these unused documents.
+    /// Tests that need both layouts can project the accepted core even when its
+    /// native presentation only uses a raw editor or a normalized Unified.
     @MainActor var computation: DiffComputation {
-        review ?? .review(core: core, revealedLines: [])
+        review?.layouts ?? .review(core: core, revealedLines: [])
     }
 }
