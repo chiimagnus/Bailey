@@ -513,7 +513,8 @@ private struct DockTreeView: View {
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
     @GestureState private var resizing: (id: UUID, fraction: Double)?
-    @GestureState private var resizingComposition: (id: UUID, axis: DockAxis, fraction: Double)?
+    private typealias CompositionResize = (id: UUID, axis: DockAxis, fraction: Double)
+    @GestureState private var resizingComposition: CompositionResize?
     @State private var hoveredTool: DockItem?
 
     private struct CompositionPlacement {
@@ -526,6 +527,72 @@ private struct DockTreeView: View {
         let compositionID: UUID
         let axis: DockAxis
         let pane: CGRect
+    }
+
+    private struct CompositionDividerInput: View {
+        let composition: DockComposition
+        let layout: DockCompositionLayout
+        let hit: CGRect
+        let preview: GestureState<CompositionResize?>
+        let commit: (Double) -> Void
+        let step: (Bool) -> Void
+        @State private var keyboard = TreeKeyboardOwner()
+        @State private var keyboardFocused = false
+
+        private var horizontal: Bool { layout.axis == .horizontal }
+
+        var body: some View {
+            Rectangle()
+                .fill(.clear)
+                .frame(width: hit.width, height: hit.height)
+                .contentShape(Rectangle())
+                .pointerStyle(horizontal ? .columnResize : .rowResize)
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating(preview) { value, state, _ in
+                        state = (composition.id, layout.axis,
+                                 layout.fraction(from: composition.fraction, after: value.translation))
+                    }
+                    .onEnded { value in
+                        commit(layout.fraction(from: composition.fraction, after: value.translation))
+                    }
+                    .exclusively(before: TapGesture().onEnded { _ in focusDivider() }))
+                .background {
+                    TreeKeyboardHost(owner: keyboard, onKeyDown: handleKey,
+                                     onFocusChanged: { keyboardFocused = $0 }, onAttachedToWindow: {
+                        keyboard.view?.setAccessibilityElement(false)
+                        keyboard.view?.setAccessibilityIdentifier("bailey.dock.composition.divider.keyboard")
+                    })
+                }
+                .overlay {
+                    if keyboardFocused {
+                        Rectangle().fill(Color.accentColor)
+                            .frame(width: horizontal ? 2 : nil, height: horizontal ? nil : 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityElement()
+                .accessibilityLabel(String(localized: "Panel Divider", table: "Sidebar"))
+                .accessibilityValue(layout.fraction.formatted(.percent.precision(.fractionLength(0))))
+                .accessibilityAction(.default) { focusDivider() }
+                .accessibilityAdjustableAction { step($0 == .increment) }
+                .accessibilityIdentifier("bailey.dock.composition.divider")
+        }
+
+        private func focusDivider() {
+            keyboard.focus()
+        }
+
+        private func handleKey(_ event: NSEvent) -> Bool {
+            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+                return false
+            }
+            if event.keyCode == (horizontal ? 123 : 126) {
+                step(false)
+            } else if event.keyCode == (horizontal ? 124 : 125) {
+                step(true)
+            } else { return false }
+            return true
+        }
     }
 
     private struct ToolPlacement: Identifiable {
@@ -768,7 +835,6 @@ private struct DockTreeView: View {
     private func compositionDivider(_ divider: DockCompositionLayout.Divider, in placement: CompositionPlacement,
                                     groupID: UUID, project: Project) -> some View {
         let layout = placement.layout
-        let horizontal = layout.axis == .horizontal
         let origin = placement.frame.origin
         Rectangle()
             .fill(Color(nsColor: Theme.divider))
@@ -777,55 +843,33 @@ private struct DockTreeView: View {
             .allowsHitTesting(false)
         if divider.resizable {
             let hit = layout.hitFrame(for: divider)
-            Rectangle()
-                .fill(.clear)
-                .frame(width: hit.width, height: hit.height)
-                .contentShape(Rectangle())
-                .pointerStyle(horizontal ? .columnResize : .rowResize)
-                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .updating($resizingComposition) { value, state, _ in
-                        state = (placement.composition.id, layout.axis,
-                                 layout.fraction(from: placement.composition.fraction, after: value.translation))
-                    }
-                    .onEnded { value in
-                        setCompositionFraction(
-                            layout.fraction(from: placement.composition.fraction, after: value.translation),
-                            placement: placement, groupID: groupID, project: project)
-                    })
-                .focusable(interactions: .activate)
-                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                    let decrement = horizontal ? KeyEquivalent.leftArrow : .upArrow
-                    let increment = horizontal ? KeyEquivalent.rightArrow : .downArrow
-                    guard press.key == decrement || press.key == increment else { return .ignored }
-                    stepCompositionDivider(increase: press.key == increment,
-                                           placement: placement, groupID: groupID, project: project)
-                    return .handled
+            let identity = CompositionDividerIdentity(compositionID: placement.composition.id,
+                                                      axis: layout.axis, pane: placement.frame)
+            CompositionDividerInput(composition: placement.composition, layout: layout, hit: hit,
+                                    preview: $resizingComposition, commit: { fraction in
+                updateCompositionFraction(placement: placement, groupID: groupID, project: project) {
+                    $0 == placement.composition ? fraction : nil
                 }
-                .accessibilityElement()
-                .accessibilityLabel(String(localized: "Panel Divider", table: "Sidebar"))
-                .accessibilityValue(layout.fraction.formatted(.percent.precision(.fractionLength(0))))
-                .accessibilityAdjustableAction { direction in
-                    stepCompositionDivider(increase: direction == .increment,
-                                           placement: placement, groupID: groupID, project: project)
-                }
-                .accessibilityIdentifier("bailey.dock.composition.divider")
-                .position(x: hit.midX + origin.x, y: hit.midY + origin.y)
-                .id(CompositionDividerIdentity(compositionID: placement.composition.id,
-                                               axis: layout.axis, pane: placement.frame))
+            }, step: { increase in
+                stepCompositionDivider(increase: increase, placement: placement, groupID: groupID, project: project)
+            })
+            .position(x: hit.midX + origin.x, y: hit.midY + origin.y)
+            .id(identity)
         }
     }
 
     private func stepCompositionDivider(increase: Bool, placement: CompositionPlacement,
                                         groupID: UUID, project: Project) {
-        let layout = placement.layout
+        let range = placement.layout.fractionRange
         let step = increase ? 0.05 : -0.05
-        let value = min(max(layout.fraction + step, layout.fractionRange.lowerBound),
-                        layout.fractionRange.upperBound)
-        setCompositionFraction(value, placement: placement, groupID: groupID, project: project)
+        func clamp(_ value: Double) -> Double { min(max(value, range.lowerBound), range.upperBound) }
+        updateCompositionFraction(placement: placement, groupID: groupID, project: project) {
+            clamp(clamp($0.fraction) + step)
+        }
     }
 
-    private func setCompositionFraction(_ fraction: Double, placement: CompositionPlacement,
-                                        groupID: UUID, project: Project) {
+    private func updateCompositionFraction(placement: CompositionPlacement, groupID: UUID, project: Project,
+                                           propose: (DockComposition) -> Double?) {
         let dock = project.dock
         let root = dock.root
         guard manager.selectedProject === project, !manager.workspaceInputCovered,
@@ -833,12 +877,11 @@ private struct DockTreeView: View {
               let group = root.group(id: groupID),
               !dock.hiddenGroupIDs(in: root).contains(groupID),
               group.selected == placement.composition.item,
-              group.composition(id: placement.composition.id) == placement.composition,
-              placement.layout.axis == placement.composition.axis,
-              !placement.composition.members.contains(where: {
-                  dock.isMemberCollapsed($0, in: placement.composition.id)
-              }) else { return }
-        _ = dock.setCompositionFraction(fraction, for: placement.composition.id)
+              let current = group.composition(id: placement.composition.id),
+              current.members == placement.composition.members, current.axis == placement.layout.axis,
+              !current.members.contains(where: { dock.isMemberCollapsed($0, in: current.id) }),
+              let fraction = propose(current) else { return }
+        _ = dock.setCompositionFraction(fraction, for: current.id)
     }
 
     private func divider(_ entry: DockLayout.Divider) -> some View {

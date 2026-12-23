@@ -109,6 +109,16 @@ final class WorkspaceDockUITests: XCTestCase {
             divider.frame.midY > before + 22 && filesFold.frame.midY > filesBefore + 22
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
+
+        let afterDrag = divider.frame.midY
+        let filesAfterDrag = filesFold.frame.midY
+        divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        app.typeKey(XCUIKeyboardKey.upArrow, modifierFlags: [])
+        let resizedByKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            divider.frame.midY < afterDrag - 4 && filesFold.frame.midY < filesAfterDrag - 4
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resizedByKeyboard], timeout: 5), .completed,
+                       "A true Up Arrow must move a focused vertical divider and its adjacent panel")
         XCTAssertEqual(window.frame, frame, "Resizing a composition must not move or resize its window")
         XCTAssertTrue(outer.exists && gitFold.isHittable && filesFold.isHittable)
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), initialHead)
