@@ -724,6 +724,216 @@ final class EditorOverviewRulerTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
     }
 
+    func testMountedSourcesReceiveOneIndexSnapshotWithoutReplacingTheirDocuments() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexBatchEditors-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Editor Index Batch", email: "editor-batch@invalid")
+        let startText = "let editing = 0\n"
+        let urls = (0..<4).map { root.appendingPathComponent("linked-\($0).swift") }
+        for url in urls { try Data(startText.utf8).write(to: url) }
+        for args in [["add", "."], ["commit", "-qm", "base"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            guard result.status == 0 else { XCTFail(result.stderr); throw WorkspaceError.notFound }
+        }
+        let files = urls.map { FileTab(path: $0.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil) }
+        for file in files {
+            try await file.waitForText()
+            file.autoSaveSuspendedForClose = true
+        }
+        let host = NSHostingView(rootView: HStack(spacing: 3) {
+            ForEach(files.indices, id: \.self) { index in
+                FileViewerView(file: files[index], isFocused: false)
+            }
+        })
+        let window = NSWindow(contentRect: CGRect(x: -1000, y: -1000, width: 1050, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer {
+            for file in files { file.retireContent() }
+            window.contentView = nil
+            window.close()
+        }
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return files.allSatisfy { $0.textView?.overviewRuler != nil }
+        }
+        let editors = try files.map { try XCTUnwrap($0.textView) }
+        for (index, editor) in editors.enumerated() {
+            editor.insertText("\(index + 2)", replacementRange: (editor.string as NSString).range(of: "0"))
+        }
+        try await settle {
+            files.allSatisfy { $0.isDirty && $0.sourceGitChanges.marks.count == 1 }
+        }
+        var staging = ""
+        for (url, editor) in zip(urls, editors) {
+            let blob = GitCommandExecution.runData(
+                ["hash-object", "-w", "--stdin"], in: root.path, stdin: Data(editor.string.utf8)
+            )
+            XCTAssertEqual(blob.status, 0, blob.stderr)
+            let oid = String(decoding: blob.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+            staging += "100644 \(oid)\t\(url.lastPathComponent)\n"
+        }
+        let staged = GitCommandExecution.runData(
+            ["update-index", "--index-info"], in: root.path, stdin: Data(staging.utf8))
+        XCTAssertEqual(staged.status, 0, staged.stderr)
+        let model = GitStatusModel()
+        model.setLocalFileEventsForeground(false)
+        model.sync(root: root.path)
+        try await settle {
+            model.stagedEntries.count == files.count && !model.isRefreshing
+                && files.allSatisfy { $0.sourceGitChanges.marks.isEmpty }
+        }
+        for (index, file) in files.enumerated() {
+            XCTAssertTrue(file.isDirty)
+            XCTAssertTrue(file.textView === editors[index])
+            XCTAssertEqual(editors[index].string, "let editing = \(index + 2)\n")
+            XCTAssertEqual(try String(contentsOf: urls[index], encoding: .utf8), startText)
+        }
+    }
+
+    func testBatchedSourceIndexMatchesIndependentReadsAcrossExactPathsAndRepositories() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexBatch-\(UUID())", isDirectory: true)
+        let first = folder.appendingPathComponent("outer", isDirectory: true)
+        let nested = first.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for root in [first, nested] {
+            try initializeGitFixture(in: root, name: "Index Batch", email: "batch@invalid")
+        }
+        let outer = first.appendingPathComponent("same.swift")
+        let unicode = first.appendingPathComponent("真实[?]\n😀.swift")
+        let inner = nested.appendingPathComponent("same.swift")
+        let untracked = nested.appendingPathComponent("untracked.swift")
+        let conflict = first.appendingPathComponent("conflict.swift")
+        let link = first.appendingPathComponent("local-link.swift")
+        for (url, text) in [(outer, "outer\n"), (unicode, "unicode\n"), (inner, "nested\n"),
+                            (untracked, "untracked\n"), (conflict, "conflict\n")] {
+            try Data(text.utf8).write(to: url)
+        }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outer)
+        for (root, names) in [(first, [outer.lastPathComponent, unicode.lastPathComponent]),
+                              (nested, [inner.lastPathComponent])] {
+            let result = GitCommandExecution.run(["--literal-pathspecs", "add", "--"] + names, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        let object = GitCommandExecution.runData(
+            ["hash-object", "-w", "--stdin"], in: first.path, stdin: Data("unmerged\n".utf8))
+        XCTAssertEqual(object.status, 0, object.stderr)
+        let oid = String(decoding: object.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        let stageRecords = (1...3).map { "100644 \(oid) \($0)\t\(conflict.lastPathComponent)\n" }.joined()
+        let inserted = GitCommandExecution.runData(
+            ["update-index", "--index-info"], in: first.path, stdin: Data(stageRecords.utf8))
+        XCTAssertEqual(inserted.status, 0, inserted.stderr)
+        let backend = LocalWorkspaceBackend.shared
+        let outerOID: String
+        switch await DiffTab.sourceIndexBaseline(filePath: outer.path, backend: backend, reusingOID: nil) {
+        case .content(let oid, let text, _): outerOID = oid; XCTAssertEqual(text, "outer\n")
+        default: throw WorkspaceError.notFound
+        }
+        let specs: [(URL, String?)] = [(outer,nil),(unicode,nil),(inner,nil),(untracked,nil),
+                                      (conflict,nil),(link,nil),(outer,outerOID)]
+        let batch = SourceIndexRefreshBatch(backend: backend)
+        let inputs = try Dictionary(uniqueKeysWithValues: specs.map { url, previous in
+            (UUID(), (path: url.path, reusingOID: previous, ticket: try XCTUnwrap(batch.request(path: url.path))))
+        })
+        let batched = await withTaskGroup(of: (UUID, DiffTab.SourceIndexBaseline).self) { jobs in
+            for (id, input) in inputs {
+                jobs.addTask {
+                    let result = await DiffTab.sourceIndexBaseline(
+                        filePath: input.path, backend: backend, reusingOID: input.reusingOID, shared: input.ticket.read)
+                    await input.ticket.cancel()
+                    return (id, result)
+                }
+            }
+            var values: [UUID: DiffTab.SourceIndexBaseline] = [:]
+            for await (id, result) in jobs { values[id] = result }
+            return values
+        }
+        XCTAssertEqual(Set(batched.keys), Set(inputs.keys))
+        for (id, input) in inputs {
+            let independent = await DiffTab.sourceIndexBaseline(
+                filePath: input.path, backend: backend, reusingOID: input.reusingOID)
+            switch batched[id] {
+            case .unchanged?: XCTAssertEqual(input.reusingOID, outerOID)
+            case .content(_, let text, let actualRoot)?:
+                XCTAssertNil(input.reusingOID)
+                if input.path == outer.path {
+                    XCTAssertEqual(text, "outer\n")
+                    XCTAssertEqual(actualRoot, LocalPathScope.physicalPath(first.path))
+                } else if input.path == unicode.path {
+                    XCTAssertEqual(text, "unicode\n")
+                    XCTAssertEqual(actualRoot, LocalPathScope.physicalPath(first.path))
+                } else {
+                    XCTAssertEqual(input.path, inner.path)
+                    XCTAssertEqual(text, "nested\n")
+                    XCTAssertEqual(actualRoot, LocalPathScope.physicalPath(nested.path))
+                }
+            case .unavailable?: XCTAssertTrue([conflict.path, untracked.path, link.path].contains(input.path))
+            case nil: XCTFail("The batch lost a source request")
+            }
+            switch (batched[id], independent) {
+            case let (.content(a, b, c)?, .content(d, e, f)):
+                XCTAssertEqual(a, d)
+                XCTAssertEqual(Data(b.utf8), Data(e.utf8))
+                XCTAssertEqual(c, f)
+            case (.unchanged?, .unchanged), (.unavailable?, .unavailable): break
+            default: XCTFail("The batch changed the verified result for \(input.path)")
+            }
+        }
+    }
+
+    func testIndexCohortLetsOtherSourceCompleteWhileOneBlobIsPending() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexBlobGate-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Source Index Gate", email: "gate@invalid")
+        let first = root.appendingPathComponent("first.swift")
+        let second = root.appendingPathComponent("second.swift")
+        try Data("let first = 1\n".utf8).write(to: first)
+        try Data("let second = 2\n".utf8).write(to: second)
+        let staged = GitCommandExecution.run(["add", "."], in: root.path)
+        XCTAssertEqual(staged.status, 0, staged.stderr)
+
+        let backend = DiscardRemoteWorkspaceFixture()
+        await backend.suspendGitRequest(arguments: ["cat-file", "--batch"])
+        let cohort = SourceIndexRefreshBatch(backend: backend)
+        let tickets = try [first, second].map { ($0, try XCTUnwrap(cohort.request(path: $0.path))) }
+        var completed: [String: String] = [:]
+        let tasks = tickets.map { (url, ticket) in
+            Task { @MainActor in
+                let value = await DiffTab.sourceIndexBaseline(
+                    filePath: url.path, backend: backend, reusingOID: nil, shared: ticket.read)
+                ticket.cancel()
+                if case .content(_, let text, _) = value { completed[url.lastPathComponent] = text }
+            }
+        }
+        do {
+            try await settle { completed.count == 1 }
+            let blocked = await backend.awaitingGit
+            XCTAssertTrue(blocked, "One source's real Git blob query is still gated")
+            let commands = await backend.commands
+            XCTAssertEqual(commands.filter { $0.hasPrefix("git rev-parse --show-toplevel ") }.count, 1)
+            let indexQueries = commands.filter { $0.hasPrefix("git --no-literal-pathspecs ls-files --stage -z ") }
+            XCTAssertEqual(indexQueries.count, 1)
+            let query = try XCTUnwrap(indexQueries.first)
+            XCTAssertTrue(query.contains(":(literal)first.swift"))
+            XCTAssertTrue(query.contains(":(literal)second.swift"))
+        } catch {
+            await backend.releaseGitRequest()
+            for task in tasks { await task.value }
+            throw error
+        }
+        await backend.releaseGitRequest()
+        for task in tasks { await task.value }
+        XCTAssertEqual(completed, ["first.swift": "let first = 1\n", "second.swift": "let second = 2\n"])
+    }
+
     func testSourceBaselineUsesIndexNotHEADAndIgnoresNonTrackedSymlinkAndConflict() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("bailey-overview-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

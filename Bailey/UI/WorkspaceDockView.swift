@@ -375,7 +375,7 @@ private struct DockTreeView: View {
                             DockTabGroupView(
                                 group: pane.group, project: project, manager: manager,
                                 git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
-                                showsProjectIdentity: pane.id == emptyBodyID
+                                showsProjectIdentity: pane.id == emptyBodyID, isVisible: visible
                             )
                         } else {
                             EmptyDockGroup(
@@ -624,6 +624,7 @@ struct DockTabGroupView: View {
     var leadingInset = DockMetrics.standard.itemSpacing
     var trailingInset = DockMetrics.standard.itemSpacing
     var showsProjectIdentity = false
+    let isVisible: Bool
     @State private var showingNewTabPicker = false
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -1268,7 +1269,7 @@ struct DockTabGroupView: View {
         case .files:
             ProjectFilesPanel(manager: manager, git: git)
         case .git:
-            ToolPanelView(manager: manager, git: git)
+            ToolPanelView(manager: manager, git: git, isVisible: isVisible)
                 .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
                     manager: manager,
                     destination: (projectID: project.id, groupID: group.id)

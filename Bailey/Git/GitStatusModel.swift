@@ -43,6 +43,33 @@ final class GitStatusModel {
         for task in stashFileTasks.values { task.cancel() }
     }
 
+    /// Values shared by all rows of one snapshot, not an authorization token.
+    fileprivate nonisolated final class EntryOrigin: Hashable, Sendable {
+        let root: String
+        let generation: UInt
+        let branch: String?
+        let head: String?
+
+        init(root: String, generation: UInt, branch: String?, head: String?) {
+            self.root = root
+            self.generation = generation
+            self.branch = branch
+            self.head = head
+        }
+
+        static func == (lhs: EntryOrigin, rhs: EntryOrigin) -> Bool {
+            lhs === rhs || (lhs.root == rhs.root && lhs.generation == rhs.generation
+                           && lhs.branch == rhs.branch && lhs.head == rhs.head)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(root)
+            hasher.combine(generation)
+            hasher.combine(branch)
+            hasher.combine(head)
+        }
+    }
+
     nonisolated struct Entry: Identifiable, Hashable, Sendable {
         var id: String { path }
         /// Relative to the repository root, as porcelain v2 reports it.
@@ -54,12 +81,17 @@ final class GitStatusModel {
         var isConflict = false
         /// Previous path for renames/copies (porcelain "2" entries).
         var origPath: String?
-        /// Canonical repo that produced this snapshot. Mutations reject stale
-        /// rows after the project target changes.
-        var repositoryRoot = ""
-        var snapshotGeneration: UInt = 0
-        var snapshotBranch: String?
-        var snapshotHeadOID: String?
+        fileprivate var origin: EntryOrigin?
+        var repositoryRoot: String { origin?.root ?? "" }
+
+        init(path: String, staged: Character, unstaged: Character,
+             isConflict: Bool = false, origPath: String? = nil) {
+            self.path = path
+            self.staged = staged
+            self.unstaged = unstaged
+            self.isConflict = isConflict
+            self.origPath = origPath
+        }
 
         var fileName: String { (path as NSString).lastPathComponent }
         var directory: String {
@@ -859,7 +891,6 @@ final class GitStatusModel {
             }
         }
     }
-    @ObservationIgnored private var entryMembership: [ChangeSection: Set<Entry>] = [:]
 
     struct ChangeItem {
         let kind: ChangeSection
@@ -867,15 +898,32 @@ final class GitStatusModel {
         let entry: Entry?
     }
 
+    /// Keyboard navigation walks the same three arrays rendered by Changes.
+    nonisolated struct ChangeNavigation: RandomAccessCollection {
+        let merge: [ChangeItem]
+        let staged: [ChangeItem]
+        let changed: [ChangeItem]
+
+        var startIndex: Int { 0 }
+        var endIndex: Int { merge.count + staged.count + changed.count }
+
+        subscript(index: Int) -> ChangeItem {
+            if index < merge.count { return merge[index] }
+            let afterMerge = index - merge.count
+            if afterMerge < staged.count { return staged[afterMerge] }
+            return changed[afterMerge - staged.count]
+        }
+    }
+
     struct ChangeDisplay {
         let revision: UInt64
         let mergeCount: Int
         let stagedCount: Int
         let changedCount: Int
-        let mergeRows: [ChangeItem]
-        let stagedRows: [ChangeItem]
-        let changedRows: [ChangeItem]
-        let navigation: [ChangeItem]
+        let navigation: ChangeNavigation
+        var mergeRows: [ChangeItem] { navigation.merge }
+        var stagedRows: [ChangeItem] { navigation.staged }
+        var changedRows: [ChangeItem] { navigation.changed }
         let selections: ChangeSelectionOrder
         let filePositions: [ChangeSection: [String: Int]]
         let pathFlags: [ChangeSection: [String: ChangePathFlags]]
@@ -913,6 +961,7 @@ final class GitStatusModel {
         let rawValue: UInt8
         static let untracked = Self(rawValue: 1 << 0)
         static let undiscardable = Self(rawValue: 1 << 1)
+        static let hasDescendants = Self(rawValue: 1 << 2)
     }
 
     nonisolated struct StatusPresentation: Sendable {
@@ -921,7 +970,7 @@ final class GitStatusModel {
             let tree: TreeDisplayModel.PathTree
             let positions: [String: Int]
             let pathFlags: [String: ChangePathFlags]
-            var membership: Set<Entry>
+            private let additionalPositions: [String: [Int]]
 
             init(_ entries: [Entry], section: ChangeSection) {
                 self.entries = entries
@@ -929,10 +978,24 @@ final class GitStatusModel {
                     entries.map { GitStatusModel.changeDisplayRow($0, section: section) },
                     section: section.rawValue
                 )
-                positions = Dictionary(entries.enumerated().map { ($0.element.path, $0.offset) },
-                                       uniquingKeysWith: { first, _ in first })
+                var firstPositions: [String: Int] = [:]
+                firstPositions.reserveCapacity(entries.count)
+                var additional: [String: [Int]] = [:]
+                for (position, entry) in entries.enumerated() {
+                    if let first = firstPositions.updateValue(position, forKey: entry.path) {
+                        firstPositions[entry.path] = first
+                        additional[entry.path, default: []].append(position)
+                    }
+                }
+                positions = firstPositions
+                additionalPositions = additional
                 pathFlags = Self.summarizePaths(entries)
-                membership = Set(entries)
+            }
+
+            func contains(_ entry: Entry) -> Bool {
+                guard let first = positions[entry.path] else { return false }
+                return entries[first] == entry
+                    || additionalPositions[entry.path]?.contains { entries[$0] == entry } == true
             }
 
             // Aggregate path capabilities once instead of scanning the changes for every row.
@@ -948,26 +1011,27 @@ final class GitStatusModel {
                         result[key, default: []].formUnion(flags)
                         guard let slash = path.lastIndex(of: "/") else { break }
                         path = path[..<slash]
+                        flags.insert(.hasDescendants)
                     }
                 }
                 return result
             }
         }
 
-        var generation: UInt
+        private var origin: EntryOrigin
+        private var verified = true
         var sections: [ChangeSection: Section]
         let decorations: [String: FileDecoration]
         let directoryDecorations: [String: FileDecoration]
 
         init(_ result: StatusResult, generation: UInt) {
-            self.generation = generation
+            let origin = EntryOrigin(root: result.topLevel, generation: generation,
+                                     branch: result.branch, head: result.headOID)
+            self.origin = origin
             var groups: [ChangeSection: [Entry]] = [.merge: [], .staged: [], .unstaged: []]
             var decorations: [String: FileDecoration] = [:]
             for var entry in result.entries {
-                entry.repositoryRoot = result.topLevel
-                entry.snapshotGeneration = generation
-                entry.snapshotBranch = result.branch
-                entry.snapshotHeadOID = result.headOID
+                entry.origin = origin
                 if decorations[entry.path] == nil {
                     decorations[entry.path] = FileDecoration(
                         staged: entry.staged, unstaged: entry.unstaged, isConflict: entry.isConflict
@@ -1001,20 +1065,25 @@ final class GitStatusModel {
             })
         }
 
-        // Cache restoration needs fresh action identities, but not a new
-        // hierarchy or write-authorizing membership until Git verifies it.
+        func contains(_ entry: Entry, in section: ChangeSection) -> Bool {
+            verified && sections[section]?.contains(entry) == true
+        }
+
+        // Cached rows can be shown before Git verifies them for writes.
         func rebound(to generation: UInt, verified: Bool) -> Self {
-            if generation == self.generation { return self }
             var result = self
-            result.generation = generation
+            result.verified = verified
+            guard generation != origin.generation else { return result }
+            let rebased = EntryOrigin(root: origin.root, generation: generation,
+                                      branch: origin.branch, head: origin.head)
+            result.origin = rebased
             for section in ChangeSection.allCases {
                 guard var group = result.sections[section] else { continue }
                 group.entries = group.entries.map {
                     var entry = $0
-                    entry.snapshotGeneration = generation
+                    entry.origin = rebased
                     return entry
                 }
-                group.membership = verified ? Set(group.entries) : []
                 result.sections[section] = group
             }
             return result
@@ -1022,6 +1091,10 @@ final class GitStatusModel {
     }
 
     @ObservationIgnored private var statusPresentation: StatusPresentation?
+
+    private func hasEntry(_ entry: Entry, in section: ChangeSection) -> Bool {
+        statusPresentation?.contains(entry, in: section) == true
+    }
 
     private struct ChangeSectionSource {
         let entries: [Entry]
@@ -1092,10 +1165,9 @@ final class GitStatusModel {
         let mergeCount = changeSourceCache!.sections[.merge]!.entries.count
         let stagedCount = changeSourceCache!.sections[.staged]!.entries.count
         let changedCount = changeSourceCache!.sections[.unstaged]!.entries.count
-        let mergeRows = rows(.merge)
-        let stagedRows = rows(.staged)
-        let changedRows = rows(.unstaged)
-        let navigation = mergeRows + stagedRows + changedRows
+        let navigation = ChangeNavigation(
+            merge: rows(.merge), staged: rows(.staged), changed: rows(.unstaged)
+        )
         var filePositions: [ChangeSection: [String: Int]] = [:]
         let selections = ChangeSelectionOrder(navigation.enumerated().map { index, item in
             if item.entry != nil, filePositions[item.kind]?[item.row.path] == nil {
@@ -1108,7 +1180,6 @@ final class GitStatusModel {
         let display = ChangeDisplay(
             revision: changeDisplayRevision,
             mergeCount: mergeCount, stagedCount: stagedCount, changedCount: changedCount,
-            mergeRows: mergeRows, stagedRows: stagedRows, changedRows: changedRows,
             navigation: navigation, selections: selections, filePositions: filePositions,
             pathFlags: changeSourceCache!.sections.mapValues(\.pathFlags)
         )
@@ -1871,7 +1942,17 @@ final class GitStatusModel {
         return keys
     }
 
-    private func folderSections(in worktree: WorktreeChanges, paths: Set<String>) -> [String: Set<ChangeSection>] {
+    private func folderSections(
+        in worktree: WorktreeChanges, paths: Set<String>, presentation: StatusPresentation? = nil
+    ) -> [String: Set<ChangeSection>] {
+        if let presentation {
+            return Dictionary(uniqueKeysWithValues: paths.compactMap { path in
+                let sections = Set(ChangeSection.allCases.filter {
+                    presentation.sections[$0]?.pathFlags[path]?.contains(.hasDescendants) == true
+                })
+                return sections.isEmpty ? nil : (path, sections)
+            })
+        }
         if paths.count == 1, let path = paths.first {
             let prefix = path + "/"
             let entries = worktree.entries.lazy.filter { $0.path.hasPrefix(prefix) }
@@ -1894,9 +1975,9 @@ final class GitStatusModel {
         return result
     }
 
-    private func reconcileWorktreeFolders(_ worktree: WorktreeChanges) {
+    private func reconcileWorktreeFolders(_ worktree: WorktreeChanges, presentation: StatusPresentation? = nil) {
         guard let folders = worktreeFoldersByMachine[workspaceScope]?[worktree.path], !folders.isEmpty else { return }
-        let sections = folderSections(in: worktree, paths: Set(folders.keys))
+        let sections = folderSections(in: worktree, paths: Set(folders.keys), presentation: presentation)
         var next = folders
         for (path, var state) in folders {
             state.reconcile(sections[path] ?? [])
@@ -1924,7 +2005,8 @@ final class GitStatusModel {
             let root = String(parts[0].dropFirst("worktree:".count))
             let path = String(parts[2])
             guard let worktree = currentWorktree?.path == root ? currentWorktree : otherWorktrees.first(where: { $0.path == root }),
-                  let visible = folderSections(in: worktree, paths: [path])[path],
+                  let visible = folderSections(in: worktree, paths: [path],
+                                               presentation: worktree.isCurrent ? statusPresentation : nil)[path],
                   visible.contains(section)
             else { return }
             var folders = worktreeFoldersByMachine[workspaceScope]?[root] ?? [:]
@@ -2010,9 +2092,9 @@ final class GitStatusModel {
     }
 
     func canBrowse(_ entry: Entry) -> Bool {
-        isRepo && entry.repositoryRoot == repoRoot
-            && entry.snapshotGeneration == contextGeneration
-            && entry.snapshotBranch == branch && entry.snapshotHeadOID == headOID
+        guard isRepo, let origin = entry.origin else { return false }
+        return origin.root == repoRoot && origin.generation == contextGeneration
+            && origin.branch == branch && origin.head == headOID
     }
 
     /// Returns a Git decoration only when `absolutePath` belongs to the
@@ -2222,27 +2304,33 @@ final class GitStatusModel {
                 worktrees: worktreeLocations.map(\.path)
             ) : []
         guard paths != localWatcherPaths || localWatcher == nil else { return }
-        pendingFileEvent?.cancel()
-        pendingFileEvent = nil
-        localWatcher = nil
-        localWatcherPaths = paths
+        let replacingWatcher = localWatcher != nil
         let generation = contextGeneration
-        localWatcher = GitFileEventWatcher(paths: paths) { [weak self] in
+        guard let watcher = GitFileEventWatcher(paths: paths, onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.localWatcherForeground,
-                      self.contextGeneration == generation else { return }
-                // Coalesce from the first event, not from the last. A stream
-                // of edits spaced less than 400 ms apart must still refresh.
-                guard self.pendingFileEvent == nil else { return }
-                self.pendingFileEvent = Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(400)) }
-                    catch { return }
-                    guard let self, self.localWatcherForeground,
-                          self.contextGeneration == generation else { return }
-                    self.pendingFileEvent = nil
-                    self.refresh()
-                }
+                self?.scheduleLocalRefresh(generation: generation)
             }
+        }) else { return }
+        localWatcher = watcher
+        localWatcherPaths = paths
+        if replacingWatcher {
+            // New coverage may miss older buffered deliveries. Reconcile
+            // with the same debounce as a real event, not another request.
+            scheduleLocalRefresh(generation: generation)
+        }
+    }
+
+    private func scheduleLocalRefresh(generation: UInt) {
+        guard localWatcherForeground, contextGeneration == generation,
+              pendingFileEvent == nil else { return }
+        // Coalesce from the first event so continuous edits cannot starve it.
+        pendingFileEvent = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) }
+            catch { return }
+            guard let self, self.localWatcherForeground,
+                  self.contextGeneration == generation else { return }
+            self.pendingFileEvent = nil
+            self.refresh()
         }
     }
 
@@ -2340,6 +2428,13 @@ final class GitStatusModel {
                         core.retainingDisplayMetadata(from: previous), presentation
                     )
                     if !self.hasResolvedStatus { self.hasResolvedStatus = true }
+                    // The verified core is the one prompt to check the index.
+                    // Display cache and optional details do not reread it.
+                    let batch = backend is LocalWorkspaceBackend ? SourceIndexRefreshBatch(backend: backend) : nil
+                    var event: [String: Any] = ["root": core.topLevel]
+                    if let batch { event["indexBatch"] = batch }
+                    NotificationCenter.default.post(name: Self.repositoryStatusRefreshed, object: backend,
+                                                    userInfo: event)
                     return true
                 }
             guard let self, self.contextGeneration == generation,
@@ -2483,8 +2578,7 @@ final class GitStatusModel {
     func prepareLocalDiscard(_ entries: [Entry]) -> [PendingDiscard] {
         guard backend is LocalWorkspaceBackend, isRepo, canUseCurrentStatus else { return [] }
         let context = discardContext
-        let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && hasEntry($0, in: .unstaged) }) else {
             return []
         }
         do {
@@ -2507,8 +2601,7 @@ final class GitStatusModel {
             throw DiscardReviewError.stale
         }
         let context = discardContext
-        let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && hasEntry($0, in: .unstaged) }) else {
             throw DiscardReviewError.stale
         }
         var reviews: [PendingDiscard] = []
@@ -2529,7 +2622,7 @@ final class GitStatusModel {
 
     private func isReviewedDiscardCurrent(_ review: PendingDiscard) -> Bool {
         isRepo && canUseCurrentStatus && !isBusy && discardContext == review.context
-            && isCurrent(review.entry) && entryMembership[.unstaged]?.contains(review.entry) == true
+            && isCurrent(review.entry) && hasEntry(review.entry, in: .unstaged)
     }
 
     private func executeReviewedDiscard(
@@ -2623,10 +2716,8 @@ final class GitStatusModel {
     func stageEntries(_ entries: [Entry]) {
         let valid: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
-            let changed = self.entryMembership[.unstaged] ?? []
-            let merge = self.entryMembership[.merge] ?? []
             return entries.allSatisfy { self.isCurrent($0)
-                && (changed.contains($0) || merge.contains($0)) }
+                && (self.hasEntry($0, in: .unstaged) || self.hasEntry($0, in: .merge)) }
         }
         guard !entries.isEmpty, entries.allSatisfy(validate), valid() else { return }
         let paths = entries.flatMap { entry in
@@ -2644,8 +2735,7 @@ final class GitStatusModel {
     func unstageEntries(_ entries: [Entry]) {
         let valid: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
-            let current = self.entryMembership[.staged] ?? []
-            return entries.allSatisfy { self.isCurrent($0) && current.contains($0) }
+            return entries.allSatisfy { self.isCurrent($0) && self.hasEntry($0, in: .staged) }
         }
         guard !entries.isEmpty, entries.allSatisfy(validate), valid() else { return }
         let paths = entries.flatMap { entry in
@@ -2700,7 +2790,7 @@ final class GitStatusModel {
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
         let entry = review.entry
-        guard entry.supportsExplicitDiscard, entryMembership[.unstaged]?.contains(entry) == true,
+        guard entry.supportsExplicitDiscard, hasEntry(entry, in: .unstaged),
               validate(entry), (isCurrentTarget?() ?? true) else {
             completion?(false)
             return
@@ -2762,8 +2852,7 @@ final class GitStatusModel {
         let entries = reviews.map(\.entry)
         let fingerprints = Dictionary(reviews.flatMap { $0.fingerprints.map { ($0.key, $0.value) } },
                                       uniquingKeysWith: { first, _ in first })
-        let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }),
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && hasEntry($0, in: .unstaged) }),
               (isCurrentTarget?() ?? true) else {
             cancelStaleDiscard()
             completion?(false)
@@ -4693,7 +4782,6 @@ final class GitStatusModel {
         mergeEntries = []
         stagedEntries = []
         changedEntries = []
-        entryMembership.removeAll()
         statusPresentation = nil
         changeSourceCache = nil
         changeDisplayCache = nil
@@ -4838,7 +4926,7 @@ final class GitStatusModel {
             headOID: result.headOID, entries: result.entries, isCurrent: true
         )
         if verified {
-            reconcileWorktreeFolders(current)
+            reconcileWorktreeFolders(current, presentation: presentation)
             for worktree in result.worktrees ?? [] { reconcileWorktreeFolders(worktree) }
         }
         if currentWorktree != current { currentWorktree = current }
@@ -4892,15 +4980,12 @@ final class GitStatusModel {
         if mergeEntries != conflicts { mergeEntries = conflicts; rowsChanged = true }
         if stagedEntries != staged { stagedEntries = staged; rowsChanged = true }
         if changedEntries != changedFiles { changedEntries = changedFiles; rowsChanged = true }
-        entryMembership = presentation.sections.mapValues(\.membership)
         statusPresentation = presentation
         if rowsChanged { changeEntriesRevision &+= 1 }
         if rowsChanged, !changeLineStatistics.isEmpty { changeLineStatistics = [:] }
         if backend is LocalWorkspaceBackend {
             configureLocalWatcher(root: result.topLevel, gitDirectory: result.gitDirectory)
         }
-        NotificationCenter.default.post(name: Self.repositoryStatusRefreshed, object: backend,
-                                        userInfo: ["root": result.topLevel])
     }
 
     nonisolated enum StatusLoadResult: Sendable {
@@ -5087,31 +5172,47 @@ final class GitStatusModel {
         let pendingIgnoredPaths = result.ignoredPaths
         result.ignoredPaths = []
 
-        let gitDir = await statusGit(gitDirectoryArguments, in: resolvedRoot)
-        guard gitDir.status == 0 else {
-            return .failed(gitFailureMessage(
-                gitDir, fallback: String(localized: "Unable to read Git status.", table: "Git")
-            ))
+        let path: String
+        let commonPathOrIdentity: String
+        let localPaths: (directory: String, commonDirectory: String)?
+        if remote {
+            localPaths = nil
+        } else {
+            let pair = await statusGit(
+                ["rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"],
+                in: resolvedRoot)
+            localPaths = pair.status == 0 ? localGitDirectoryPair(pair.stdout) : nil
         }
-        let path = strippingTrailingLineEnding(gitDir.stdout)
+        if let localPaths {
+            path = localPaths.directory
+            commonPathOrIdentity = localPaths.commonDirectory
+        } else {
+            let gitDir = await statusGit(gitDirectoryArguments, in: resolvedRoot)
+            guard gitDir.status == 0 else {
+                return .failed(gitFailureMessage(
+                    gitDir, fallback: String(localized: "Unable to read Git status.", table: "Git")
+                ))
+            }
+            path = strippingTrailingLineEnding(gitDir.stdout)
+            let common = await statusGit(commonDirectoryArguments, in: resolvedRoot)
+            guard common.status == 0 else {
+                return .failed(gitFailureMessage(
+                    common, fallback: String(localized: "Unable to read Git status.", table: "Git")
+                ))
+            }
+            commonPathOrIdentity = strippingTrailingLineEnding(common.stdout)
+        }
         result.gitDirectory = path
-        let common = await statusGit(commonDirectoryArguments, in: resolvedRoot)
-        guard common.status == 0 else {
-            return .failed(gitFailureMessage(
-                common, fallback: String(localized: "Unable to read Git status.", table: "Git")
-            ))
-        }
         let commonIdentity: String?
         if remote {
-            let identity = strippingTrailingLineEnding(common.stdout)
-            let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+            let parts = commonPathOrIdentity.split(separator: ":", omittingEmptySubsequences: false)
             if parts.count == 2, let device = UInt64(parts[0]), let inode = UInt64(parts[1]), inode > 0 {
                 commonIdentity = "\(device):\(inode)"
             } else {
                 commonIdentity = nil
             }
         } else {
-            let commonPath = strippingTrailingLineEnding(common.stdout)
+            let commonPath = commonPathOrIdentity
             var info = Darwin.stat()
             commonIdentity = !commonPath.utf8.contains(0) && commonPath.hasPrefix("/")
                 && stat(commonPath, &info) == 0 && (info.st_mode & UInt16(S_IFMT)) == UInt16(S_IFDIR)
@@ -5507,6 +5608,17 @@ final class GitStatusModel {
         }
     }
 
+    /// Git prints two unescaped lines. Unusual paths keep independent commands.
+    private nonisolated static func localGitDirectoryPair(
+        _ output: String
+    ) -> (directory: String, commonDirectory: String)? {
+        guard !output.utf8.contains(13), !output.utf8.contains(0) else { return nil }
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count == 3, lines[2].isEmpty,
+              lines[0].hasPrefix("/"), lines[1].hasPrefix("/") else { return nil }
+        return (String(lines[0]), String(lines[1]))
+    }
+
     private nonisolated static func strippingTrailingLineEnding(_ value: String) -> String {
         var value = value
         if value.hasSuffix("\n") { value.removeLast() }
@@ -5526,20 +5638,31 @@ final class GitStatusModel {
     /// Parses NUL-delimited porcelain v2. Unlike Git's default quoted output,
     /// this preserves spaces, quotes, tabs, and newlines in file names.
     nonisolated static func parseStatus(_ output: String) -> StatusResult {
-        let records = output.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+        var unread = output.utf8[...]
+        func nextRecord() -> Substring? {
+            while unread.first == 0 { unread = unread.dropFirst() }
+            guard !unread.isEmpty else { return nil }
+            let start = unread.startIndex
+            guard let end = unread.firstIndex(of: 0) else {
+                unread = unread[unread.endIndex...]
+                return output[start...]
+            }
+            unread = unread[unread.index(after: end)...]
+            return output[start..<end]
+        }
         var result = StatusResult()
-        var index = 0
         // After `git rm --cached`, Git reports both staged deletion and
         // untracked content at the same path. Those belong to different
         // sections; keep each while deduplicating within its own section.
-        var parsedPaths: Set<String> = []
+        var trackedPaths: Set<String> = []
+        var untrackedPaths: Set<String> = []
         func addEntry(_ entry: Entry) {
-            let key = entry.path + "\0" + (entry.staged == "?" ? "untracked" : "tracked")
-            guard parsedPaths.insert(key).inserted else { return }
-            result.entries.append(entry)
+            let inserted = entry.staged == "?"
+                ? untrackedPaths.insert(entry.path).inserted
+                : trackedPaths.insert(entry.path).inserted
+            if inserted { result.entries.append(entry) }
         }
-        while index < records.count {
-            let record = records[index]
+        while let record = nextRecord() {
             if record.hasPrefix("# branch.oid ") {
                 let oid = String(record.dropFirst("# branch.oid ".count))
                 result.hasHead = oid != "(initial)"
@@ -5565,17 +5688,16 @@ final class GitStatusModel {
                 }
             } else if record.hasPrefix("2 ") {
                 let fields = record.split(separator: " ", maxSplits: 9)
-                if fields.count == 10, fields[1].count == 2, index + 1 < records.count {
+                if fields.count == 10, fields[1].count == 2, let originalPath = nextRecord() {
                     let xy = Array(fields[1])
                     // With -z, the destination is in this record and the
                     // original path is the following NUL-delimited token.
                     addEntry(
                         Entry(
                             path: String(fields[9]), staged: xy[0], unstaged: xy[1],
-                            origPath: records[index + 1]
+                            origPath: String(originalPath)
                         )
                     )
-                    index += 1
                 }
             } else if record.hasPrefix("u ") {
                 let fields = record.split(separator: " ", maxSplits: 10)
@@ -5595,7 +5717,6 @@ final class GitStatusModel {
             } else if record.hasPrefix("! ") {
                 result.ignoredPaths.insert(String(record.dropFirst(2)))
             }
-            index += 1
         }
         return result
     }

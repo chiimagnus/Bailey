@@ -88,6 +88,202 @@ class GitStatusFixture: XCTestCase {
 final class GitStatusModelTests: GitStatusFixture {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testChangesNavigationKeepsTheVisibleSectionBoundaries() {
+        func row(_ path: String, in section: GitStatusModel.ChangeSection,
+                 directory: Bool = false) -> GitStatusModel.ChangeItem {
+            .init(kind: section, row: .init(name: path, path: path, isDirectory: directory),
+                  entry: directory ? nil : .init(path: path, staged: "M", unstaged: "M"))
+        }
+        let conflicts = [row("same", in: .merge)]
+        let staged = [row("root", in: .staged, directory: true), row("root/file", in: .staged),
+                      row("same", in: .staged)]
+        let unstaged = [row("same", in: .unstaged), row("last", in: .unstaged)]
+        for mask in 0..<8 {
+            let merge = mask & 1 == 0 ? [] : conflicts
+            let stage = mask & 2 == 0 ? [] : staged
+            let changes = mask & 4 == 0 ? [] : unstaged
+            let navigation = GitStatusModel.ChangeNavigation(merge: merge, staged: stage, changed: changes)
+            let expected = merge + stage + changes
+            XCTAssertEqual(navigation.count, expected.count)
+            XCTAssertEqual(Array(navigation.reversed()).map(\.kind), expected.reversed().map(\.kind))
+            for end in navigation.indices {
+                XCTAssertEqual(navigation[..<end].last(where: { $0.row.isDirectory })?.row.id,
+                               expected[..<end].last(where: { $0.row.isDirectory })?.row.id)
+            }
+            for index in navigation.indices {
+                XCTAssertEqual(navigation[index].kind, expected[index].kind)
+                XCTAssertEqual(navigation[index].row.id, expected[index].row.id)
+                XCTAssertEqual(navigation[index].entry, expected[index].entry)
+            }
+        }
+    }
+
+    func testStatusMembershipKeepsSamePathAlternativesAndRequiresVerification() throws {
+        let tracked = "\u{e9}.txt"
+        let untracked = "e\u{301}.txt"
+        let oid = String(repeating: "b", count: 40)
+        XCTAssertEqual(tracked, untracked) // Distinct Git bytes, one Swift path key.
+        XCTAssertNotEqual(Array(tracked.utf8), Array(untracked.utf8))
+        var status = GitStatusModel.parseStatus(
+            "1 .M N... 100644 100644 100644 \(oid) \(oid) \(tracked)\0? \(untracked)\0"
+        )
+        status.topLevel = "/tmp/bailey-verified-fixture"
+        status.branch = "main"
+        status.headOID = oid
+        let original = GitStatusModel.StatusPresentation(status, generation: 22)
+        let section = try XCTUnwrap(original.sections[.unstaged])
+        XCTAssertEqual(section.positions[tracked], 0)
+        XCTAssertEqual(section.positions[untracked], 0, "Visible lookup keeps the first row")
+        let rows = section.entries
+        XCTAssertEqual(rows.map(\.staged), [".", "?"])
+        XCTAssertEqual(Set(rows).count, 2)
+        for row in rows {
+            XCTAssertTrue(original.contains(row, in: .unstaged))
+            XCTAssertFalse(original.contains(row, in: .staged))
+            var wrong = row
+            wrong.origPath = "previous.txt"
+            XCTAssertFalse(original.contains(wrong, in: .unstaged))
+        }
+        let cached = original.rebound(to: 22, verified: false)
+        XCTAssertEqual(cached.sections[.unstaged]?.entries, rows)
+        for row in rows { XCTAssertFalse(cached.contains(row, in: .unstaged)) }
+        let accepted = cached.rebound(to: 22, verified: true)
+        for row in rows { XCTAssertTrue(accepted.contains(row, in: .unstaged)) }
+        let retargeted = original.rebound(to: 23, verified: true)
+        for row in rows { XCTAssertFalse(retargeted.contains(row, in: .unstaged)) }
+        let retargetedRows = try XCTUnwrap(retargeted.sections[.unstaged]?.entries)
+        for row in retargetedRows { XCTAssertTrue(retargeted.contains(row, in: .unstaged)) }
+    }
+
+    func testPorcelainStatusKeepsExactPathsAndRenameRecordBoundaries() throws {
+        let original = "旧 名字\nwith\tspaces.swift"
+        let destination = "e\u{301}-😀 queue.swift"
+        let duplicate = "dual\nentry.swift"
+        let remaining = "still independent.txt"
+        let conflict = "has both sides.txt"
+        let ignored = "build/generated.txt"
+        let oid = String(repeating: "a", count: 40)
+        let result = GitStatusModel.parseStatus([
+            "# branch.oid \(oid)", "# branch.head (detached)", "# branch.upstream origin/next", "# branch.ab +3 -2",
+            "", "2 malformed", "? \(remaining)",
+            "2 R. N... 100644 100644 100644 \(oid) \(oid) R100 \(destination)", "", original,
+            "1 D. N... 100644 000000 000000 \(oid) \(oid) \(duplicate)", "? \(duplicate)", "? \(duplicate)",
+            "u UU N... 100644 100644 100644 100644 \(oid) \(oid) \(oid) \(conflict)", "! \(ignored)",
+        ].joined(separator: "\0"))
+        XCTAssertTrue(result.hasHead)
+        XCTAssertEqual(result.headOID, oid)
+        XCTAssertEqual(result.branch, "detached HEAD")
+        XCTAssertEqual(result.upstream, "origin/next")
+        XCTAssertEqual(result.ahead, 3)
+        XCTAssertEqual(result.behind, 2)
+        XCTAssertEqual(result.entries.map(\.path), [remaining, destination, duplicate, duplicate, conflict])
+        let rename = try XCTUnwrap(result.entries.first { $0.staged == "R" })
+        XCTAssertEqual(Array(rename.path.utf8), Array(destination.utf8))
+        XCTAssertEqual(Array(try XCTUnwrap(rename.origPath).utf8), Array(original.utf8))
+        XCTAssertEqual(result.entries.filter { $0.path == duplicate }.map(\.staged), ["D", "?"])
+        XCTAssertTrue(try XCTUnwrap(result.entries.last).isConflict)
+        XCTAssertEqual(result.ignoredPaths, [ignored])
+    }
+
+    func testVerifiedGitEntriesKeepValueEqualityAndRejectStaleTargets() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-EntryOrigin-" + UUID().uuidString, isDirectory: true)
+        let root = base.appendingPathComponent("primary", isDirectory: true)
+        let clone = base.appendingPathComponent("same-history", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try initializeGitFixture(in: root, name: "Entry Origin Fixture", email: "origin@invalid")
+        @discardableResult
+        func git(_ args: [String], in directory: URL? = nil) throws -> String {
+            let result = GitCommandExecution.run(args, in: (directory ?? root).path)
+            _ = try XCTUnwrap(result.status == 0 ? true : nil, result.stderr)
+            return result.stdout.trimmingCharacters(in: .newlines)
+        }
+        let path = "kept.txt"
+        let file = root.appendingPathComponent(path)
+        let changed = Data("working content\n".utf8)
+        try Data("baseline\n".utf8).write(to: file)
+        try git(["add", "--", path])
+        try git(["commit", "-qm", "base"])
+        try git(["clone", "-q", "--local", root.path, clone.path], in: base)
+        try changed.write(to: file)
+        try changed.write(to: clone.appendingPathComponent(path))
+
+        let current = GitStatusModel()
+        let independentlyVerified = GitStatusModel()
+        let foreign = GitStatusModel()
+        for model in [current, independentlyVerified, foreign] { model.setLocalFileEventsForeground(false) }
+        defer { for model in [current, independentlyVerified, foreign] { model.sync(root: "") } }
+        current.sync(root: root.path)
+        independentlyVerified.sync(root: root.path)
+        foreign.sync(root: clone.path)
+        try await wait {
+            [current, independentlyVerified, foreign].allSatisfy {
+                $0.hasResolvedStatus && !$0.isRefreshing && $0.changedEntries.map(\.path) == [path]
+            }
+        }
+        let original = try XCTUnwrap(current.changedEntries.first)
+        let sameValues = try XCTUnwrap(independentlyVerified.changedEntries.first)
+        XCTAssertEqual(original, sameValues, "Separate reads with the same snapshot values still match")
+        XCTAssertTrue(Set([original]).contains(sameValues))
+        XCTAssertEqual(current.headOID, foreign.headOID)
+        XCTAssertEqual(current.branch, foreign.branch)
+
+        func assertRefuses(_ entry: GitStatusModel.Entry) throws {
+            let actualIndex = root.appendingPathComponent(".git/index")
+            let before = try Data(contentsOf: actualIndex)
+            let accepted = try XCTUnwrap(current.changedEntries.first)
+            XCTAssertNotEqual(entry, accepted)
+            XCTAssertFalse(Set([accepted]).contains(entry))
+            XCTAssertFalse(current.isCurrent(entry))
+            current.stageEntries([entry])
+            XCTAssertFalse(current.isBusy)
+            XCTAssertEqual(try Data(contentsOf: actualIndex), before)
+            XCTAssertEqual(try Data(contentsOf: file), changed)
+        }
+
+        try assertRefuses(XCTUnwrap(foreign.changedEntries.first)) // Only the repository differs.
+        current.sync(root: "")
+        current.sync(root: root.path)
+        try await wait { current.hasResolvedStatus && !current.isRefreshing && current.changedEntries.map(\.path) == [path] }
+        try assertRefuses(original) // Same repository and HEAD, a new target generation.
+        let previousBranch = try XCTUnwrap(current.changedEntries.first)
+        let headBeforeSwitching = current.headOID
+        try git(["switch", "-q", "-c", "new-target"])
+        current.refresh()
+        try await wait { !current.isRefreshing && current.branch == "new-target" }
+        XCTAssertEqual(current.headOID, headBeforeSwitching)
+        try assertRefuses(previousBranch) // Same commit, real branch switch.
+
+        let previousHead = try XCTUnwrap(current.changedEntries.first)
+        try git(["commit", "-qm", "advance only HEAD", "--allow-empty"])
+        current.refresh()
+        try await wait { !current.isRefreshing && current.headOID != headBeforeSwitching }
+        XCTAssertEqual(current.branch, "new-target")
+        try assertRefuses(previousHead) // Same branch, a new commit.
+        let currentEntry = try XCTUnwrap(current.changedEntries.first)
+        XCTAssertTrue(current.isCurrent(currentEntry))
+        let index = root.appendingPathComponent(".git/index")
+        let indexBeforeInvalidRows = try Data(contentsOf: index)
+        var wrongOriginal = currentEntry
+        wrongOriginal.origPath = "another-visible-path.txt"
+        var wrongStatus = currentEntry
+        wrongStatus.isConflict.toggle()
+        for mismatched in [wrongOriginal, wrongStatus] {
+            XCTAssertTrue(current.isCurrent(mismatched), "Origin checks alone must not authorize a different row")
+            XCTAssertTrue(current.prepareLocalDiscard([mismatched]).isEmpty)
+            current.stageEntries([mismatched])
+            XCTAssertFalse(current.isBusy)
+            XCTAssertEqual(try Data(contentsOf: index), indexBeforeInvalidRows)
+            XCTAssertEqual(try Data(contentsOf: file), changed)
+        }
+        current.stageEntries([currentEntry])
+        try await wait { !current.isBusy && !current.isRefreshing && current.stagedEntries.map(\.path) == [path] }
+        XCTAssertEqual(try git(["diff", "--cached", "--name-only"]), path)
+        XCTAssertEqual(try Data(contentsOf: file), changed)
+    }
+
+
     func testGitNavigationSurvivesPanelRemountButNotDifferentProjectOrRoot() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Git-Nav-" + UUID().uuidString)
@@ -367,6 +563,55 @@ final class GitStatusModelTests: GitStatusFixture {
         XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
     }
 
+    func testChangeDisclosureDoesNotConfuseFileWithSamePathFolder() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-ChangeDisclosure-DF-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Disclosure D/F Test", email: "disclosure@invalid")
+        func git(_ arguments: [String]) throws {
+            let run = GitCommandExecution.run(arguments, in: root.path)
+            _ = try XCTUnwrap(run.status == 0 ? true : nil, run.stderr)
+        }
+        let path = root.appendingPathComponent("overlap")
+        try Data("old tracked file\n".utf8).write(to: path)
+        try git(["config", "status.renames", "false"])
+        try git(["add", "--", "overlap"])
+        try git(["commit", "-qm", "baseline"])
+        try FileManager.default.removeItem(at: path)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        let child = path.appendingPathComponent("𝄞 new.swift")
+        try Data("let replacement: Int = 42\n".utf8).write(to: child)
+        try git(["add", "-A"])
+
+        let model = GitStatusModel()
+        defer { model.sync(root: "") }
+        model.setLocalFileEventsForeground(false)
+        model.sync(root: root.path)
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+        let childPath = "overlap/" + child.lastPathComponent
+        XCTAssertEqual(Set(model.stagedEntries.map(\.path)), ["overlap", childPath])
+        let expanded = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertTrue(expanded.stagedRows.contains { $0.row.isDirectory && $0.row.path == "overlap" })
+        XCTAssertNotNil(expanded.file(path: childPath, sections: [.staged]))
+        model.toggleChangeFolder("overlap", section: .staged)
+        let folded = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertNil(folded.file(path: childPath, sections: [.staged]))
+        XCTAssertNotNil(folded.file(path: "overlap", sections: [.staged]))
+        XCTAssertTrue(model.worktreeFolderSnapshot?["local"]?[model.repoRoot]?["overlap"]?.folded.contains(.staged) == true)
+
+        // A later verified index leaves only the same-path leaf. Its exact key
+        // must not keep a stale directory disclosure from the preceding index.
+        try FileManager.default.removeItem(at: path)
+        try Data("edited tracked file\n".utf8).write(to: path)
+        try git(["add", "-A"])
+        model.refresh()
+        try await wait { !model.isRefreshing && model.stagedEntries.map(\.path) == ["overlap"] }
+        XCTAssertNil(model.worktreeFolderSnapshot?["local"]?[model.repoRoot]?["overlap"])
+        model.toggleChangeFolder("overlap", section: .staged)
+        XCTAssertNil(model.worktreeFolderSnapshot?["local"]?[model.repoRoot]?["overlap"])
+    }
+
     func testLargeChangeTreeIsBuiltOnlyWhenItsActualInputsChange() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Git-Scale-\(UUID().uuidString)")
@@ -400,8 +645,9 @@ final class GitStatusModelTests: GitStatusFixture {
         let end = try XCTUnwrap(initial.selections.last)
         let startKey = try XCTUnwrap(initial.selections.first)
         XCTAssertEqual(initial.selections.ordered([end, startKey]), [startKey, end])
-        XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], .untracked)
-        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], .untracked)
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], [.untracked, .hasDescendants])
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], [.untracked, .hasDescendants])
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-57/file-5700.txt"], .untracked)
         XCTAssertNil(initial.pathFlags[.unstaged]?["src/group-00"])
         let first = initial
 
@@ -670,6 +916,102 @@ final class GitStatusModelTests: GitStatusFixture {
         XCTAssertEqual(model.recentCommits, originalCommits)
     }
 
+    func testSourceIndexRefreshFollowsEachVerifiedCoreAndNotDetailsOrCache() async throws {
+        @MainActor final class Receipts {
+            var count = 0
+        }
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexRefresh-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try initializeGitFixture(in: base, name: "Index Source Test", email: "index@invalid")
+        let root = LocalPathScope.physicalPath(base.path)
+        let file = base.appendingPathComponent("tracked.swift")
+        func git(_ args: [String]) throws {
+            let result = GitCommandExecution.run(args, in: root)
+            guard result.status == 0 else { XCTFail(result.stderr); throw WorkspaceError.notFound }
+        }
+        try Data("let value = 0\n".utf8).write(to: file)
+        try git(["add", "tracked.swift"])
+        try git(["commit", "-qm", "base"])
+        let receipts = Receipts()
+        let event = NotificationCenter.default.addObserver(
+            forName: GitStatusModel.repositoryStatusRefreshed, object: LocalWorkspaceBackend.shared, queue: .main
+        ) { notification in
+            guard notification.userInfo?["root"] as? String == root else { return }
+            MainActor.assumeIsolated { receipts.count += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(event) }
+        let model = GitStatusModel()
+        // Isolate the exact receipt of each explicit, real Git refresh.
+        model.setLocalFileEventsForeground(false)
+        model.sync(root: root)
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        XCTAssertEqual(receipts.count, 1, "One core+details refresh is one index read request")
+
+        try Data("let value = 1\n".utf8).write(to: file)
+        try git(["add", "tracked.swift"])
+        model.refresh()
+        try await wait { model.stagedEntries.map(\.path) == ["tracked.swift"] && !model.isRefreshing }
+        XCTAssertEqual(receipts.count, 2, "A genuinely newer index still sends another request")
+
+        model.sync(root: "")
+        model.sync(root: root)
+        XCTAssertEqual(receipts.count, 2, "Display-only cached rows cannot announce an index read")
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        XCTAssertEqual(receipts.count, 3)
+    }
+
+    func testWatcherRebindRefreshesIndexWrittenAfterItsFirstCore() async throws {
+        @MainActor final class Stage {
+            var outcome: Int32?
+        }
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexRebind-\(UUID())", isDirectory: true)
+        let primary = base.appendingPathComponent("primary", isDirectory: true)
+        let linked = base.appendingPathComponent("linked", isDirectory: true)
+        try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = LocalPathScope.physicalPath(primary.path)
+        let file = primary.appendingPathComponent("tracked.swift")
+        try initializeGitFixture(in: primary, name: "Index Rebind Test", email: "rebind@invalid")
+        try Data("let value = 0\n".utf8).write(to: file)
+        for command in [["add", "tracked.swift"], ["commit", "-qm", "base"],
+                        ["worktree", "add", "-qb", "linked", linked.path]] {
+            let result = GitCommandExecution.run(command, in: root)
+            guard result.status == 0 else { XCTFail(result.stderr); throw WorkspaceError.notFound }
+        }
+        let blob = GitCommandExecution.runData(
+            ["hash-object", "-w", "--stdin"], in: root, stdin: Data("let value = 1\n".utf8))
+        let oid = String(decoding: blob.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        XCTAssertEqual(blob.status, 0, blob.stderr)
+        let staged = Stage()
+        let observer = NotificationCenter.default.addObserver(
+            forName: GitStatusModel.repositoryStatusRefreshed, object: LocalWorkspaceBackend.shared, queue: .main
+        ) { notification in
+            guard notification.userInfo?["root"] as? String == root else { return }
+            MainActor.assumeIsolated {
+                guard staged.outcome == nil else { return }
+                // The first core already read a clean index. Its details
+                // have not yet discovered the linked checkout's watch path.
+                staged.outcome = GitCommandExecution.run(
+                    ["update-index", "--cacheinfo", "100644,\(oid),tracked.swift"], in: root).status
+            }
+        }
+        let model = GitStatusModel()
+        defer {
+            model.setLocalFileEventsForeground(false)
+            NotificationCenter.default.removeObserver(observer)
+        }
+        model.sync(root: root)
+        try await wait {
+            model.worktreeLocations.count == 2
+                && model.stagedEntries.map(\.path) == ["tracked.swift"] && !model.isRefreshing
+        }
+        XCTAssertEqual(staged.outcome, 0)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let value = 0\n")
+    }
+
     func testLocalFileChangesRefreshWithoutPollingOrManualRefresh() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -708,6 +1050,62 @@ final class GitStatusModelTests: GitStatusFixture {
         XCTAssertEqual(GitCommandExecution.run(["tag", "external-tag"], in: directory.path).status, 0)
         try await wait { model.refsByName["refs/tags/external-tag"] != nil }
         XCTAssertNotNil(model.refsByName["refs/tags/external-tag"])
+    }
+
+    func testLocalGitDirectoriesKeepCommonStorageAndCheckoutOperationsDistinct() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-DirectoryPair-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        for (name, storage) in [("ordinary", ".git"), ("separate", "storage\nmetadata")] {
+            let group = base.appendingPathComponent(name, isDirectory: true)
+            let primary = group.appendingPathComponent("primary", isDirectory: true)
+            let linked = group.appendingPathComponent("linked", isDirectory: true)
+            let metadata = storage == ".git"
+                ? primary.appendingPathComponent(storage, isDirectory: true)
+                : group.appendingPathComponent(storage, isDirectory: true)
+            try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
+            @discardableResult
+            func git(_ args: [String], in directory: URL? = nil) throws -> String {
+                let result = GitCommandExecution.run(args, in: (directory ?? primary).path)
+                _ = try XCTUnwrap(result.status == 0 ? true : nil, result.stderr)
+                return result.stdout
+            }
+            let storageArguments = storage == ".git" ? [] : ["--separate-git-dir", metadata.path]
+            try git(["init", "-qb", "main"] + storageArguments)
+            _ = try git(["config", "user.name", "Git Directory Test"])
+            _ = try git(["config", "user.email", "directory@invalid"])
+            _ = try git(["config", "commit.gpgsign", "false"])
+            _ = try git(["commit", "-qm", "base", "--allow-empty"])
+            _ = try git(["worktree", "add", "-qb", "linked", linked.path])
+            let linkedMetadata = try git(["rev-parse", "--absolute-git-dir"], in: linked)
+            XCTAssertTrue(linkedMetadata.hasSuffix("\n"))
+            let linkedDirectory = URL(fileURLWithPath: String(linkedMetadata.dropLast()), isDirectory: true)
+            XCTAssertNotEqual(linkedDirectory.standardizedFileURL, metadata.standardizedFileURL)
+            // This in-progress Revert belongs only to the linked checkout,
+            // despite both checkouts using one shared Git storage directory.
+            let head = try git(["rev-parse", "HEAD"], in: linked)
+            try Data(head.utf8).write(to: linkedDirectory.appendingPathComponent("REVERT_HEAD"))
+            let linkedModel = GitStatusModel()
+            let primaryModel = GitStatusModel()
+            defer { linkedModel.sync(root: ""); primaryModel.sync(root: "") }
+            linkedModel.setLocalFileEventsForeground(false)
+            primaryModel.setLocalFileEventsForeground(false)
+            linkedModel.sync(root: linked.path)
+            primaryModel.sync(root: primary.path)
+            try await wait {
+                linkedModel.hasResolvedStatus && !linkedModel.isRefreshing
+                    && primaryModel.hasResolvedStatus && !primaryModel.isRefreshing
+            }
+            XCTAssertTrue(linkedModel.canUseCurrentStatus)
+            XCTAssertTrue(primaryModel.canUseCurrentStatus)
+            XCTAssertTrue(linkedModel.canUseCurrentHistory)
+            XCTAssertTrue(primaryModel.canUseCurrentHistory)
+            XCTAssertEqual(linkedModel.worktreeLocations.count, 2)
+            XCTAssertEqual(primaryModel.worktreeLocations.count, 2)
+            XCTAssertEqual(linkedModel.repositoryOperation, String(localized: "Revert in progress", table: "Git"))
+            XCTAssertNil(primaryModel.repositoryOperation)
+        }
     }
 
     func testLinkedWorktreeWatchesCommonGitMetadata() async throws {
