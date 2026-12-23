@@ -143,6 +143,7 @@ class NativeCodeTextView: NSTextView {
         findOwner?.detach(from: self)
         sourceFolding?.retire()
         sourceFolding = nil
+        (superview as? NativeCodeClipView)?.removeCaretRowBackdrop(for: self)
         composition = nil
         pendingCharacterReplacement = nil
         isEditable = false
@@ -432,8 +433,16 @@ class NativeCodeTextView: NSTextView {
     var showsLineNumbers = false {
         didSet { if showsLineNumbers != oldValue { configureGutter() } }
     }
-    var selectedLineHighlightColor: NSColor = .clear
-    var highlightSelectedLine = false
+    var selectedLineHighlightColor: NSColor = .clear {
+        didSet { if oldValue != selectedLineHighlightColor { updateCaretRowBackdrop() } }
+    }
+    var highlightSelectedLine = false {
+        didSet { if oldValue != highlightSelectedLine { updateCaretRowBackdrop() } }
+    }
+    private var paperColor: NSColor {
+        if backgroundColor == .clear, let scroll = enclosingScrollView { return scroll.backgroundColor }
+        return backgroundColor
+    }
     private(set) var gutterView: NativeLineNumberGutter?
     private var lineIndex: NativeTextLineIndex?
     private var sourceLineRevision: UInt = 0
@@ -849,6 +858,7 @@ class NativeCodeTextView: NSTextView {
                                     stillSelecting: Bool) {
         for value in ranges { sourceFolding?.reveal(value.rangeValue) }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        updateCaretRowBackdrop()
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
@@ -1085,7 +1095,7 @@ class NativeCodeTextView: NSTextView {
                                        increasedContrast: increased, overText: true)
             } else {
                 let theme = Theme.terminal(dark: dark)
-                style = FindMatchStyle(background: drawsBackground ? backgroundColor : theme.backgroundNSColor,
+                style = FindMatchStyle(background: drawsBackground ? paperColor : theme.backgroundNSColor,
                                        foreground: theme.foregroundNSColor, increasedContrast: increased, overText: false)
             }
             context.saveGState()
@@ -1132,27 +1142,32 @@ class NativeCodeTextView: NSTextView {
                 drawFindMatches(in: rect, context: context, selectedOnly: false)
             }
         }
+        updateCaretRowBackdrop()
+    }
+
+    private func updateCaretRowBackdrop() {
+        guard let clip = superview as? NativeCodeClipView else { return }
+        clip.updateCaretRow(nativeDocumentRetired ? nil : caretRowFrame(),
+                            color: selectedLineHighlightColor, for: self)
+    }
+
+    private func caretRowFrame() -> NSRect? {
         guard highlightSelectedLine, selectedRange().length == 0,
-              let manager = textContentStorage, let layout = textLayoutManager else { return }
+              let manager = textContentStorage, let layout = textLayoutManager else { return nil }
         if manager.documentRange.isEmpty {
             // No TextKit fragment exists for an empty buffer's insertion line.
             let lineHeight = ceil(NSLayoutManager().defaultLineHeight(
                 for: gutterNumberFont
             ))
-            let row = NSRect(x: rect.minX, y: 0, width: rect.width, height: lineHeight)
-            if row.intersects(rect) {
-                selectedLineHighlightColor.setFill()
-                row.intersection(rect).fill()
-            }
-            return
+            return NSRect(x: bounds.minX, y: 0, width: bounds.width, height: lineHeight)
         }
-        guard let viewport = layout.textViewportLayoutController.viewportRange else { return }
+        guard let viewport = layout.textViewportLayoutController.viewportRange else { return nil }
         let offset = selectedRange().location
         let start = manager.offset(from: manager.documentRange.location, to: viewport.location)
         let end = manager.offset(from: manager.documentRange.location, to: viewport.endLocation)
         guard offset >= start, offset <= end,
               let location = manager.location(manager.documentRange.location, offsetBy: offset)
-        else { return }
+        else { return nil }
         // The document-end caret has no owning TextKit 2 fragment. Resolve
         // the preceding text position, whose fragment also owns the extra line.
         let fragment = layout.textLayoutFragment(for: location) ?? (
@@ -1161,7 +1176,7 @@ class NativeCodeTextView: NSTextView {
                     .flatMap { layout.textLayoutFragment(for: $0) }
                 : nil
         )
-        guard let fragment else { return }
+        guard let fragment else { return nil }
         let local = manager.offset(from: fragment.rangeInElement.location, to: location)
         let lines = fragment.textLineFragments
         // The insertion point after a final newline belongs to TextKit 2's
@@ -1170,18 +1185,16 @@ class NativeCodeTextView: NSTextView {
             $0.characterRange.length == 0 && $0.characterRange.location == local
         }) ?? lines.first(where: {
             local >= $0.characterRange.location && local < NSMaxRange($0.characterRange)
-        }) ?? lines.last else { return }
+        }) ?? lines.last else { return nil }
         let bounds = line.typographicBounds
-        let row = NSRect(x: rect.minX, y: fragment.layoutFragmentFrame.minY + bounds.minY,
-                         width: rect.width, height: bounds.height)
-        guard row.intersects(rect) else { return }
-        selectedLineHighlightColor.setFill()
-        row.intersection(rect).fill()
+        return NSRect(x: self.bounds.minX, y: fragment.layoutFragmentFrame.minY + bounds.minY,
+                      width: self.bounds.width, height: bounds.height)
     }
 
     override func layout() {
         super.layout()
         defer {
+            updateCaretRowBackdrop()
             findMarks?.needsDisplay = true
             scheduleSyntaxViewport()
         }
@@ -1225,7 +1238,7 @@ class NativeCodeTextView: NSTextView {
             let gutter = gutterView ?? NativeLineNumberGutter(frame: .zero)
             gutter.editor = self
             gutter.preferredWidth = gutterWidth(gutter)
-            gutter.backgroundColor = backgroundColor
+            gutter.backgroundColor = paperColor
             gutter.selectedLineHighlightColor = selectedLineHighlightColor
             gutterView = gutter
             scroll.superview?.needsLayout = true
@@ -1514,16 +1527,20 @@ class NativeCodeTextView: NSTextView {
         }
         let previousRange = NSRange(location: edited.location, length: edited.length - delta)
         let currentText = storage.mutableString
-        let replacement = currentText.substring(with: edited)
-        // Only an exact aggregate match proves a single proposed edit. An
-        // enclosing range can contain a second coalesced character mutation.
+        // An enclosing range can contain another coalesced mutation. Borrow
+        // a large proposed insertion only after proving the actual UTF-16.
+        let proposed = pending.flatMap { edit in
+            previousRange == edit.range && edit.originalLength == storage.length - delta ? edit : nil
+        }
+        let replacement: String
         let precise: CharacterReplacement?
-        if let pending, previousRange == pending.range,
-           pending.originalLength == storage.length - delta,
-           replacement.utf8.elementsEqual(pending.inserted.utf8) {
-            precise = pending
+        if let proposed, edited.length >= 8_192,
+           Self.matchesCodeUnits(in: currentText, range: edited, proposed.inserted as NSString) {
+            replacement = proposed.inserted
+            precise = proposed
         } else {
-            precise = nil
+            replacement = currentText.substring(with: edited)
+            precise = proposed.flatMap { replacement.utf8.elementsEqual($0.inserted.utf8) ? $0 : nil }
         }
         // The edited range covers an entire paragraph on preloaded TextKit 2
         // storage. Recover the actual IME replacement from its pre-edit range
@@ -1619,6 +1636,22 @@ class NativeCodeTextView: NSTextView {
         }
     }
 
+    private static func matchesCodeUnits(in source: NSString, range: NSRange, _ expected: NSString) -> Bool {
+        guard range.length == expected.length else { return false }
+        let capacity = 8_192
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: capacity * 2) { buffer in
+            let actual = buffer.baseAddress!
+            let proposed = actual + capacity
+            for offset in stride(from: 0, to: range.length, by: capacity) {
+                let count = min(capacity, range.length - offset)
+                source.getCharacters(actual, range: NSRange(location: range.location + offset, length: count))
+                expected.getCharacters(proposed, range: NSRange(location: offset, length: count))
+                if memcmp(actual, proposed, count * 2) != 0 { return false }
+            }
+            return true
+        }
+    }
+
     /// Subclasses receive actual Undo/Redo and IME edits plus native paragraph
     /// changes, already measured by the shared incremental UTF-16 index.
     func storageCharactersDidChange(in previousRange: NSRange, replacement: String,
@@ -1630,6 +1663,35 @@ class NativeCodeTextView: NSTextView {
 /// it or new text wrapping requires AppKit's vertical caret adjustment.
 class NativeCodeClipView: NSClipView {
     private var resizeAnchor: (origin: NSPoint, preserveY: Bool)?
+    private var caretRowBackdrop: NativeCaretRowBackdrop?
+
+    func installCaretRowBackdrop() {
+        guard caretRowBackdrop == nil, let documentView else { return }
+        let backdrop = NativeCaretRowBackdrop(frame: .zero)
+        backdrop.isHidden = true
+        addSubview(backdrop, positioned: .below, relativeTo: documentView)
+        caretRowBackdrop = backdrop
+    }
+
+    // Retire with the source, not a documentView override: AppKit reads
+    // its native accessor from the concurrent scrolling event queue.
+    fileprivate func removeCaretRowBackdrop(for editor: NativeCodeTextView) {
+        guard documentView === editor else { return }
+        caretRowBackdrop?.removeFromSuperview()
+        caretRowBackdrop = nil
+    }
+
+    fileprivate func updateCaretRow(_ row: NSRect?, color: NSColor, for editor: NativeCodeTextView) {
+        guard let backdrop = caretRowBackdrop, documentView === editor else { return }
+        guard let row else {
+            if !backdrop.isHidden { backdrop.isHidden = true }
+            return
+        }
+        let frame = convert(row, from: editor)
+        if backdrop.frame != frame { backdrop.frame = frame }
+        backdrop.color = color
+        if backdrop.isHidden { backdrop.isHidden = false }
+    }
 
     @discardableResult
     func preservingReadingPosition<Result>(preserveY: Bool, _ finish: () -> Result) -> Result {
@@ -1656,6 +1718,31 @@ class NativeCodeClipView: NSClipView {
         let wanted = NSPoint(x: anchor.origin.x, y: anchor.preserveY ? anchor.origin.y : newOrigin.y)
         super.scroll(to: constrainBoundsRect(NSRect(origin: wanted, size: bounds.size)).origin)
     }
+}
+
+/// Keeps a solid color under native glyphs, instead of making the text
+/// compositor allocate a color backing surface for the whole editor.
+private final class NativeCaretRowBackdrop: NSView {
+    var color: NSColor = .clear {
+        didSet { if oldValue != color { needsDisplay = true } }
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = color.cgColor
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// TextKit 2 paints selection above the editor's background. Fill only

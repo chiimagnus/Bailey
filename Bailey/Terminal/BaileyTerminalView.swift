@@ -34,6 +34,9 @@ final class BaileyTerminalView: AppTerminalView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // The attached host grants drawing after layout. Start occluded so a
+        // cold surface does not draw frames just to compact them immediately.
+        super.setSurfaceVisible(isSurfaceVisible)
         installProgressBar()
         registerForDraggedTypes([.fileURL])
     }
@@ -46,8 +49,10 @@ final class BaileyTerminalView: AppTerminalView {
     }
 
     override func setSurfaceVisible(_ visible: Bool) {
-        isSurfaceVisible = visible
         if !visible { linkHoverStatus?.clear(from: self) }
+        // Ghostty queues rendering even for a repeated occlusion value.
+        guard isSurfaceVisible != visible else { return }
+        isSurfaceVisible = visible
         super.setSurfaceVisible(visible)
     }
 
@@ -187,7 +192,26 @@ final class BaileyTerminalView: AppTerminalView {
         guard isSurfaceVisible, hasEffectiveTerminalFocus else { return }
         let text = (value as? String) ?? (value as? NSAttributedString)?.string ?? ""
         guard !text.isEmpty else { return }
-        sendText(text)
+        paste(text: text)
+    }
+
+    override func paste(_ sender: Any?) {
+        pasteTerminalClipboard(from: .general)
+    }
+
+    @discardableResult
+    func pasteTerminalClipboard(from pasteboard: NSPasteboard) -> Bool {
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                                             options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            return pasteWithProtection(text: urls.map { Self.shellToken(for: $0.path) }.joined(separator: " "))
+        }
+        if let text = pasteboard.string(forType: .string) {
+            return !text.isEmpty && pasteWithProtection(text: text)
+        }
+        // Image-capable terminal programs fetch their pasteboard payload on Ctrl-V.
+        guard pasteboard.canReadObject(forClasses: [NSImage.self], options: nil) else { return false }
+        return sendKey(TerminalKeyPress(.v, modifiers: .ctrl))
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -306,8 +330,7 @@ final class BaileyTerminalView: AppTerminalView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let text = fileDropText(sender) else { return false }
         focusForInteraction()
-        sendText(text)
-        return true
+        return paste(text: text)
     }
 
     private func fileDropText(_ sender: NSDraggingInfo) -> String? {

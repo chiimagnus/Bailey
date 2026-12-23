@@ -4973,8 +4973,9 @@ final class NativeFileTabTests: XCTestCase {
         let editor = try XCTUnwrap(mountedEditor(in: host))
         let scroll = try XCTUnwrap(editor.enclosingScrollView)
         let gutter = try XCTUnwrap(editor.gutterView)
+        let container = try XCTUnwrap(scroll.superview as? SourceEditorContainer)
         let highlight = NSColor(srgbRed: 0.9, green: 0.12, blue: 0.15, alpha: 1)
-        editor.backgroundColor = .black
+        editor.backgroundColor = .clear
         scroll.backgroundColor = .black
         gutter.backgroundColor = .black
         editor.highlightSelectedLine = true
@@ -4987,7 +4988,7 @@ final class NativeFileTabTests: XCTestCase {
             scroll.layoutSubtreeIfNeeded()
             // A SwiftUI update reapplies the editor theme. Set the synthetic
             // diagnostic palette after layout, before sampling the actual rows.
-            editor.backgroundColor = .black
+            editor.backgroundColor = .clear
             scroll.backgroundColor = .black
             gutter.backgroundColor = .black
             editor.selectedLineHighlightColor = highlight
@@ -4995,9 +4996,11 @@ final class NativeFileTabTests: XCTestCase {
             editor.needsDisplay = true
             gutter.needsDisplay = true
             window.displayIfNeeded()
-            let image = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
-            scroll.cacheDisplay(in: scroll.bounds, to: image)
-            let scale = CGFloat(image.pixelsWide) / scroll.bounds.width
+            let image = try XCTUnwrap(container.bitmapImageRepForCachingDisplay(in: container.bounds))
+            container.cacheDisplay(in: container.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / container.bounds.width
+            let gutterRect = container.convert(gutter.bounds, from: gutter)
+            let textRect = container.convert(scroll.contentView.bounds, from: scroll.contentView)
             func tintedY(at x: Int) -> [Int] {
                 (0..<image.pixelsHigh).filter { y in
                     guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
@@ -5006,8 +5009,8 @@ final class NativeFileTabTests: XCTestCase {
                         && c.redComponent - c.blueComponent > 0.45
                 }
             }
-            let gutter = tintedY(at: min(image.pixelsWide - 1, Int(2 * scale)))
-            let text = tintedY(at: max(0, Int((scroll.bounds.width - 80) * scale)))
+            let gutter = tintedY(at: min(image.pixelsWide - 1, Int((gutterRect.minX + 2) * scale)))
+            let text = tintedY(at: max(0, Int((textRect.maxX - 80) * scale)))
             XCTAssertGreaterThan(gutter.count, 8, "\(stage): gutter must draw the caret row")
             XCTAssertGreaterThan(text.count, 8, "\(stage): editor must draw the caret row")
             if let firstGutter = gutter.first, let firstText = text.first {

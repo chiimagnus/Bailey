@@ -54,7 +54,7 @@ final class TerminalFind {
         // The selection action synchronously reports start_search. Let that
         // callback open a closed bar and execute its resolved query.
         if (!wasPresented || surface.window?.firstResponder === surface),
-           surface.searchSelection() {
+           surface.performBindingAction("search_selection") {
             if wasPresented { focusRequest += 1 }
             return
         }
@@ -69,7 +69,7 @@ final class TerminalFind {
         guard isPresented else { return }
         isPresented = false
         clearCounts()
-        surface.endSearch()
+        surface.performBindingAction("end_search")
     }
 
     /// Returns first responder to the terminal. Called once the find bar has
@@ -95,12 +95,12 @@ final class TerminalFind {
 
     func navigate(forward: Bool) {
         guard isPresented, !query.isEmpty else { return }
-        surface.navigateSearch(forward: forward)
+        surface.performBindingAction("navigate_search:\(forward ? "next" : "previous")")
     }
 
     // MARK: - Reports from the backend
 
-    func started(needle: String) {
+    func started(needle: String?) {
         let wasPresented = isPresented
         // Only claim keyboard focus when this actually opens the bar. A
         // backend may report a start for a search already under way, and
@@ -111,7 +111,7 @@ final class TerminalFind {
         }
         // start_search reports the requested needle, but does not execute
         // the search. Updating the query must send it back to Ghostty.
-        if !needle.isEmpty, needle != query { query = needle }
+        if let needle, !needle.isEmpty, needle != query { query = needle }
         else if !wasPresented { runSearch() }
     }
 
@@ -142,7 +142,7 @@ final class TerminalFind {
         let generation = searchGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self, isPresented, searchGeneration == generation else { return }
-            surface.navigateSearch(forward: true)
+            surface.performBindingAction("navigate_search:next")
         }
     }
 
@@ -156,7 +156,7 @@ final class TerminalFind {
         searchGeneration += 1
         hasRevealedMatch = false
         clearCounts()
-        surface.search(query)
+        surface.performBindingAction("search:\(query)")
     }
 
     private func clearCounts() {

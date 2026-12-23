@@ -256,6 +256,58 @@ final class TextFindTests: XCTestCase {
         }
     }
 
+    func testRegularAndVariableFindPagesShareExactViewportAndNavigationCoordinates() {
+        var index = TextFindMatchIndex()
+        var expected: [NSRange] = []
+        var end = 0
+        for position in 0..<1_803 {
+            let gap: Int, length: Int
+            switch position / 256 {
+            case 0, 1, 6: (gap, length) = (1, 2)
+            case 3, 4: (gap, length) = (2, 0)
+            default: (gap, length) = (position % 5 == 0 ? 128 : 4, position % 6)
+            }
+            let range = NSRange(location: end + gap, length: length)
+            index.append(range)
+            expected.append(range)
+            end = NSMaxRange(range)
+        }
+        for position in expected.indices {
+            XCTAssertEqual(index.range(at: position), expected[position])
+        }
+        for boundary in stride(from: 256, to: expected.count, by: 256) {
+            for selected in (boundary - 2) ... min(boundary + 2, expected.count - 1) {
+                let location = expected[selected].location
+                XCTAssertEqual(index.lowerBound(location), selected)
+                let clip = NSRange(location: max(0, location - 2), length: 16)
+                let visible = expected.filter { range in
+                    range.location < NSMaxRange(clip) &&
+                        (range.location >= clip.location || NSMaxRange(range) > clip.location)
+                }
+                XCTAssertEqual(Array(index.intersecting(clip)), visible)
+                let remaining = visible.filter { $0 != expected[selected] }
+                let endpoints = remaining.first.flatMap { first in
+                    remaining.last.map { first.location...($0.location + max(0, $0.length - 1)) }
+                }
+                XCTAssertEqual(index.overviewHitEndpoints(in: clip, excluding: selected), endpoints)
+            }
+        }
+        XCTAssertLessThan(index.storageBytes, expected.count)
+
+        var zeroWidth = TextFindMatchIndex()
+        let empty = NSRange(location: 0, length: 0)
+        let viewport = NSRange(location: 0, length: 1)
+        for _ in 0..<256 { zeroWidth.append(empty) }
+        let snapshot = zeroWidth.intersecting(viewport)
+        for _ in 0..<257 { zeroWidth.append(empty) }
+        XCTAssertEqual(Array(snapshot), Array(repeating: empty, count: 256),
+                       "Compact the builder without changing an existing viewport iterator.")
+        XCTAssertEqual(Array(zeroWidth.intersecting(viewport)), Array(repeating: empty, count: 513))
+        XCTAssertEqual(zeroWidth.lowerBound(0), 0)
+        XCTAssertEqual(zeroWidth.lowerBound(1), 513)
+        XCTAssertEqual(zeroWidth.overviewHitEndpoints(in: viewport, excluding: 256), 0...0)
+    }
+
     func testDenseIndexAtMaximumTextCapacity() {
         let capacity = FileTab.maxTextBytes
         var index = TextFindMatchIndex()
@@ -271,8 +323,79 @@ final class TextFindTests: XCTestCase {
         let everyHit = NSRange(location: 0, length: capacity)
         XCTAssertEqual(index.overviewHitEndpoints(in: everyHit, excluding: 0), 1...(capacity - 1))
         XCTAssertEqual(index.overviewHitEndpoints(in: everyHit, excluding: capacity - 1), 0...(capacity - 2))
-        XCTAssertLessThan(index.storageBytes, capacity * 3)
+        XCTAssertLessThan(index.storageBytes, capacity / 8)
         print("FIND_DENSE_INDEX count=\(index.count) bytes=\(index.storageBytes) elapsed=\(started.duration(to: .now))")
+    }
+
+    func testLongSingleLiteralSearchPreservesScopeCaseAndICUFallback() async throws {
+        let source = String(repeating: "a A .\n", count: 4_096)
+        try await withEditor(source) { editor, find in
+            find.query = "a"
+            try await settle { find.total == 8_192 }
+            let selection = NSRange(location: 6_000, length: 12_000)
+            editor.setSelectedRange(selection)
+            try await settle { find.selectionCandidate == selection }
+            find.toggleSelectionScope()
+            try await settle { find.total == 4_000 }
+            XCTAssertEqual(find.scope, selection)
+            find.options.matchCase = true
+            try await settle { find.total == 2_000 }
+            XCTAssertEqual(Array(find.visibleMatches(in: NSRange(location: 5_999, length: 6))),
+                           [NSRange(location: 6_000, length: 1)])
+            find.toggleSelectionScope()
+            try await settle { find.total == 4_096 }
+            find.query = "."
+            try await settle { find.total == 4_096 && find.currentMatch?.location.isMultiple(of: 6) == false }
+            find.options.regex = true
+            try await settle { find.total == 20_480 }
+            XCTAssertEqual(editor.string, source)
+        }
+
+        let mixed = String(repeating: "xxxx x\n", count: 2_500) + "k K K"
+        let kelvin = (mixed as NSString).range(of: "K", options: .literal)
+        try await withEditor(mixed) { editor, find in
+            find.query = "k"
+            try await settle { find.total == 3 }
+            XCTAssertEqual(Array(find.visibleMatches(in: kelvin)), [kelvin])
+            find.options.matchCase = true
+            try await settle { find.total == 1 }
+            XCTAssertTrue(find.visibleMatches(in: kelvin).isEmpty)
+            XCTAssertTrue(editor.string.utf8.elementsEqual(mixed.utf8))
+        }
+    }
+
+    func testASCIIReplaceAllKeepsExactBytesAndOneNativeUndo() async throws {
+        let prefix = "opening\r\n"
+        let first = String(repeating: "aA", count: 4_275)
+        let gap = "\r\nmid-line\r\n"
+        let second = String(repeating: "A", count: 8_433)
+        let suffix = "\r\nuntouched"
+        let source = prefix + first + gap + second + suffix
+        try await withEditor(source) { editor, find in
+            find.query = "a"
+            let total = first.utf16.count + second.utf16.count
+            try await settle { find.total == total }
+            find.present(replacing: true)
+            let literal = "🧪e\u{301}$1"
+            find.replacement = literal
+            let expected = prefix + String(repeating: literal, count: first.utf16.count) + gap
+                + String(repeating: literal, count: second.utf16.count) + suffix
+            find.replace(all: true)
+            try await settle { editor.string.utf8.elementsEqual(expected.utf8) }
+            let undo = try XCTUnwrap(editor.undoManager)
+            undo.undo()
+            XCTAssertTrue(editor.string.utf8.elementsEqual(source.utf8))
+            undo.redo()
+            XCTAssertTrue(editor.string.utf8.elementsEqual(expected.utf8))
+            undo.undo()
+            try await settle { find.total == total }
+
+            find.replacement = ""
+            find.replace(all: true)
+            try await settle { editor.string.utf8.elementsEqual((prefix + gap + suffix).utf8) }
+            undo.undo()
+            XCTAssertTrue(editor.string.utf8.elementsEqual(source.utf8))
+        }
     }
 
     func testDenseMatchesRemainHighlightedAndNavigateBeyondTheOldCacheLimit() async throws {

@@ -103,7 +103,8 @@ struct SourceTextEditor: NSViewRepresentable {
 
     private func makeScrollView(coordinator: Coordinator) -> NativeEditorScrollView {
         let scrollView = RestorableScrollView()
-        scrollView.contentView = NativeCodeClipView()
+        let clip = NativeCodeClipView()
+        scrollView.contentView = clip
         file.nativeContentStorage.wrapsLongParagraphs = wrapLines || longLineDisplayWidth == .showAll
         let textView = FocusReportingTextView(contentStorage: file.nativeContentStorage,
                                               undoManager: file.documentUndoManager)
@@ -118,6 +119,7 @@ struct SourceTextEditor: NSViewRepresentable {
         scrollView.hasHorizontalScroller = true
         scrollView.horizontalScrollElasticity = .none
         scrollView.documentView = textView
+        clip.installCaretRowBackdrop()
 
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
@@ -267,10 +269,10 @@ struct SourceTextEditor: NSViewRepresentable {
             textView.updateGutter()
         }
         textView.setSourceBaseForeground(palette.text)
-        if textView.backgroundColor != palette.background {
-            textView.backgroundColor = palette.background
-            scrollView.backgroundColor = palette.background
-        }
+        // The clip supplies the paper color; TextKit still runs its normal
+        // drawBackground path for source Find and fold decorations.
+        if textView.backgroundColor != .clear { textView.backgroundColor = .clear }
+        if scrollView.backgroundColor != palette.background { scrollView.backgroundColor = palette.background }
         textView.insertionPointColor = palette.insertionPoint
         textView.selectedLineHighlightColor = palette.lineHighlight
         if reconfigureWidth || textView.isPreparingSourceWidths {
