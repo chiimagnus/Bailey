@@ -60,7 +60,7 @@ final class SessionStoreTests: XCTestCase {
             owner.attach(to: window)
             window.contentView = host
             window.orderBack(nil)
-            project.focusVisibleWorkMember(tab.id, in: group.id)
+            project.activateVisibleDockBody(.tab(tab.id), in: group.id)
             let surface = session.surface
             let clock = ContinuousClock()
             let ready = clock.now + .seconds(10)

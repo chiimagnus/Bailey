@@ -1128,35 +1128,22 @@ struct DockTabGroupView: View {
         return group.composition(id: id)
     }
 
-    private var compositionBodyClick: ((CGPoint, CGSize) -> Void)? {
-        guard displayedComposition != nil, let layout = compositionLayout else { return nil }
-        return { point, _ in
-            guard manager.selectedProject === project, !manager.workspaceInputCovered,
-                  manager.attachedWindow?.attachedSheet == nil,
-                  !project.dock.hiddenGroupIDs.contains(group.id),
-                  !tabKeyboardFocused, dragging.position == nil else { return }
-            guard !isResizingComposition, !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) })
-            else { return }
-            if let member = layout.members.first(where: { $0.body.contains(point) && !$0.collapsed }) {
-                if let id = member.id.tabID {
-                    project.focusVisibleWorkMember(id, in: group.id)
-                } else if member.id == .files || member.id == .git {
-                    manager.activateDockToolFromBodyClick(member.id, in: project)
-                } else {
-                    project.dock.activate(group.id, selecting: member.id)
-                }
-            }
+    private func dockBodyPress(at point: CGPoint, in window: NSWindow) -> (() -> Void)? {
+        guard showsWorkBody, manager.selectedProject === project, !manager.workspaceInputCovered,
+              window.attachedSheet == nil, dragging.position == nil else { return nil }
+        let item: DockItem?
+        if displayedComposition != nil {
+            guard !isResizingComposition, let layout = compositionLayout,
+                  !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) }),
+                  let member = layout.members.first(where: { !$0.collapsed && $0.body.contains(point) })
+            else { return nil }
+            item = member.id
+        } else {
+            item = active
         }
-    }
-
-    private func focusGroup() {
-        guard manager.selectedProject === project, !manager.workspaceInputCovered,
-              manager.attachedWindow?.attachedSheet == nil,
-              !project.dock.hiddenGroupIDs.contains(group.id) else { return }
-        project.dock.activate(group.id)
-        if case .tab(let id)? = project.dock.root.group(id: group.id)?.selected,
-           project.selectedTabID != id {
-            project.selectTab(id, extending: .preserve)
+        return { [weak manager, weak project, weak window, groupID = group.id] in
+            guard let manager, let project, let window, dragging.position == nil else { return }
+            manager.activateDockBody(item, in: groupID, project: project, window: window, fromPress: true)
         }
     }
 
@@ -1189,14 +1176,13 @@ struct DockTabGroupView: View {
             groupID: group.id, headerHeight: metrics.headerHeight,
             isActive: isFocused,
             focusesEmptySpace: displayedComposition == nil
-                && (active?.tabID == nil || displayedHeaderTab?.content.isBlank == true),
+                && (active?.contentTabID == nil || displayedHeaderTab?.content.isBlank == true),
             canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
-            onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
-            onPrimaryClick: {
+            onPrimaryPress: {
                 manager.cancelDockToolFocusRequest()
                 if !manager.workspaceInputCovered { project.dock.clearContextTarget() }
             },
-            onBodyClick: compositionBodyClick
+            bodyPress: dockBodyPress
         ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
@@ -1936,9 +1922,8 @@ struct DockTabGroupView: View {
                             return project.dock.isMemberVisible(origin)
                         },
                         onFocused: {
-                            guard canFocusProject(), showsContent(origin) else { return }
-                            if origin.tabID != nil { project.focusVisibleWorkMember(id, in: group.id) }
-                            else { project.dock.activate(group.id, selecting: origin) }
+                            guard NSApp.isActive, let window = manager.attachedWindow else { return }
+                            manager.activateDockBody(origin, in: group.id, project: project, window: window)
                         },
                         onNewBrowserTab: {
                             guard manager.selectedProject === project, showsContent(origin) else { return }
@@ -2234,9 +2219,8 @@ private struct DockGroupFocusReader: NSViewRepresentable {
     let isActive: Bool
     let focusesEmptySpace: Bool
     let canFocus: () -> Bool
-    let onFocused: () -> Void
-    let onPrimaryClick: () -> Void
-    let onBodyClick: ((CGPoint, CGSize) -> Void)?
+    let onPrimaryPress: () -> Void
+    let bodyPress: (CGPoint, NSWindow) -> (() -> Void)?
 
     func makeNSView(context: Context) -> DockGroupFocusView {
         DockGroupFocusView(groupID: groupID)
@@ -2245,9 +2229,8 @@ private struct DockGroupFocusReader: NSViewRepresentable {
     func updateNSView(_ view: DockGroupFocusView, context: Context) {
         view.headerHeight = headerHeight
         view.canFocus = canFocus
-        view.onFocused = onFocused
-        view.onPrimaryClick = onPrimaryClick
-        view.onBodyClick = onBodyClick
+        view.onPrimaryPress = onPrimaryPress
+        view.bodyPress = bodyPress
         let becameActive = isActive && !view.isActive
         view.isActive = isActive
         view.focusesEmptySpace = focusesEmptySpace
@@ -2256,9 +2239,8 @@ private struct DockGroupFocusReader: NSViewRepresentable {
 
     static func dismantleNSView(_ view: DockGroupFocusView, coordinator: ()) {
         view.stopMonitoring()
-        view.onFocused = nil
-        view.onPrimaryClick = nil
-        view.onBodyClick = nil
+        view.onPrimaryPress = nil
+        view.bodyPress = nil
         view.canFocus = nil
     }
 }
@@ -2310,11 +2292,10 @@ final class DockGroupFocusView: NSView {
     var isActive = false
     var focusesEmptySpace = true
     var canFocus: (() -> Bool)?
-    var onFocused: (() -> Void)?
-    var onPrimaryClick: (() -> Void)?
-    var onBodyClick: ((CGPoint, CGSize) -> Void)?
+    var onPrimaryPress: (() -> Void)?
+    var bodyPress: ((CGPoint, NSWindow) -> (() -> Void)?)?
     private var monitor: Any?
-    private var leftMousePressedHere = false
+    private var pendingBodyPress: (() -> Void)?
 
     init(groupID: UUID) {
         self.groupID = groupID
@@ -2328,50 +2309,28 @@ final class DockGroupFocusView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func becomeFirstResponder() -> Bool {
-        let became = super.becomeFirstResponder()
-        if became { onFocused?() }
-        return became
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         stopMonitoring()
         guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .keyDown]
-        ) { [weak self] event in
-            guard let self, let window = self.window, event.window === window,
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            self.pendingBodyPress = nil
+            guard event.type == .leftMouseDown, !event.modifierFlags.contains(.control),
                   !self.isHiddenOrHasHiddenAncestor else { return event }
-            if event.type == .rightMouseDown ||
-               (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
-                self.leftMousePressedHere = false
-            } else if event.type == .leftMouseDown {
-                self.leftMousePressedHere = self.bounds.contains(
-                    self.convert(event.locationInWindow, from: nil))
-            } else if event.type == .keyDown {
-                if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-                   self.containsResponder(window.firstResponder) { self.onFocused?() }
-            } else {
-                if event.type == .leftMouseUp {
-                    let pressedHere = self.leftMousePressedHere
-                    self.leftMousePressedHere = false
-                    guard pressedHere else { return event }
-                }
-                if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
-                    self.onPrimaryClick?()
-                    let location = self.convert(event.locationInWindow, from: nil)
-                    guard location.y < self.bounds.maxY - self.headerHeight else { return event }
-                    if let onBodyClick = self.onBodyClick {
-                        let bodyHeight = self.bounds.height - self.headerHeight
-                        let point = CGPoint(x: location.x - self.bounds.minX,
-                                            y: self.bounds.maxY - location.y - self.headerHeight)
-                        onBodyClick(point, CGSize(width: self.bounds.width, height: bodyHeight))
-                    } else {
-                        self.onFocused?()
-                        if self.focusesEmptySpace { self.requestFocusAfterClick() }
-                    }
-                }
+            let location = self.convert(event.locationInWindow, from: nil)
+            guard self.visibleRect.contains(location) else { return event }
+            self.onPrimaryPress?()
+            let point = CGPoint(x: location.x - self.bounds.minX,
+                                y: self.bounds.maxY - location.y - self.headerHeight)
+            guard point.y >= 0, let action = self.bodyPress?(point, window) else { return event }
+            self.pendingBodyPress = action
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                guard let self, let action = self.pendingBodyPress else { return }
+                self.pendingBodyPress = nil
+                guard !self.isHiddenOrHasHiddenAncestor, self.window?.inLiveResize == false else { return }
+                action()
+                if self.focusesEmptySpace { self.requestFocusAfterClick() }
             }
             return event
         }
@@ -2380,14 +2339,14 @@ final class DockGroupFocusView: NSView {
 
     override func viewWillStartLiveResize() {
         // AppKit owns this press through mouse-up; it was not a Dock click.
-        leftMousePressedHere = false
+        pendingBodyPress = nil
         super.viewWillStartLiveResize()
     }
 
     func stopMonitoring() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        leftMousePressedHere = false
+        pendingBodyPress = nil
     }
 
     func requestFocusAfterClick() {

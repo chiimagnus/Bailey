@@ -1297,11 +1297,17 @@ final class Project: nonisolated Identifiable {
         }
     }
 
-    func focusVisibleWorkMember(_ tabID: UUID, in groupID: UUID) {
-        let item = DockItem.tab(tabID)
-        guard dock.group(containing: item)?.id == groupID, dock.isMemberVisible(item) else { return }
+    @discardableResult
+    func activateVisibleDockBody(_ item: DockItem?, in groupID: UUID) -> Bool {
+        guard let group = dock.root.group(id: groupID), !dock.hiddenGroupIDs.contains(groupID) else { return false }
+        if let item {
+            guard dock.isMemberDisplayed(item, in: group) else { return false }
+        } else if group.selected != nil {
+            return false
+        }
         dock.activate(groupID, selecting: item)
-        selectedTabID = tabID
+        if let tabID = item?.tabID { selectedTabID = tabID }
+        return true
     }
 
     func selectNextPanel() { shiftPanel(by: 1) }

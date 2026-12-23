@@ -2314,17 +2314,18 @@ final class WorkspaceWindowModel {
         return project.dock.isMemberActive(item)
     }
 
-    func activateDockToolFromBodyClick(_ item: DockItem, in project: Project) {
-        guard activateDockTool(item, in: project), let window else { return }
-        let responder = window.firstResponder
-        DispatchQueue.main.async { [weak self, weak project, weak window, weak responder] in
-            guard let self, let project, let window,
-                  self.canFocusDockTool(item, in: project, window: window),
-                  window.firstResponder === responder,
-                  !self.dockToolOwnsResponder(responder, item: item) else { return }
-            if self.registeredToolResponder(in: window) == nil, !window.makeFirstResponder(nil) { return }
-            self.requestDockToolFocus(in: project)
-        }
+    func activateDockBody(_ item: DockItem?, in groupID: UUID, project: Project,
+                          window: NSWindow, fromPress: Bool = false) {
+        guard self.window === window, window.isKeyWindow, selectedProject === project,
+              !workspaceInputCovered, window.attachedSheet == nil else { return }
+        let handOffTool = fromPress && (item == .files || item == .git)
+            && project.dock.activeMember != item
+        guard project.activateVisibleDockBody(item, in: groupID),
+              handOffTool, let item,
+              canFocusDockTool(item, in: project, window: window),
+              !dockToolOwnsResponder(window.firstResponder, item: item) else { return }
+        if registeredToolResponder(in: window) == nil, !window.makeFirstResponder(nil) { return }
+        requestDockToolFocus(in: project)
     }
 
     private func dockToolOwnsResponder(_ responder: NSResponder?, item: DockItem) -> Bool {

@@ -605,6 +605,9 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
     }
 
     func testTabSwitcherOwnsInputAboveNativeDockGroups() async throws {
+        final class FocusWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -620,8 +623,8 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertNotEqual(originalGroup, filesGroup.id)
         let host = NSHostingView(rootView: ContentView(manager: manager))
         host.sizingOptions = []
-        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = FocusWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         manager.attach(to: window)
@@ -632,19 +635,19 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
         try await wait {
             host.layoutSubtreeIfNeeded()
-            return readers(host).contains { $0.groupID == filesGroup.id && $0.onFocused != nil }
+            return readers(host).contains { $0.groupID == filesGroup.id && $0.bodyPress != nil }
         }
         let reader = try XCTUnwrap(readers(host).first { $0.groupID == filesGroup.id })
         XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false, holdingControl: true))
         // The native reader also observes events over the floating switcher.
-        reader.onFocused?()
+        XCTAssertNil(reader.bodyPress?(CGPoint(x: 10, y: 10), window))
         XCTAssertEqual(project.dock.activeGroupID, originalGroup)
         XCTAssertEqual(project.selectedTabID, tabs.last?.id)
         XCTAssertTrue(manager.tabSwitcher.isPresented)
         manager.tabSwitcher.finish()
         XCTAssertEqual(project.selectedTabID, tabs.first?.id)
         XCTAssertFalse(manager.tabSwitcher.isPresented)
-        reader.onFocused?()
+        try XCTUnwrap(reader.bodyPress?(CGPoint(x: 10, y: 10), window))()
         XCTAssertEqual(project.dock.activeGroupID, filesGroup.id)
     }
 
