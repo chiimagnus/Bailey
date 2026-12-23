@@ -935,6 +935,7 @@ final class SessionStoreTests: XCTestCase {
                 guard case .file(let file) = tab.content else { return XCTFail("Expected restored file") }
                 XCTAssertFalse(originalIDs.contains(tab.id))
                 guard case .loading = file.content else { return XCTFail("Restore must keep file IO lazy") }
+                XCTAssertNil(file.nativeDocument, "Cold restored tabs do not allocate a text document")
                 XCTAssertNil(project.dock.group(containing: .filePreview(tab.id)))
                 XCTAssertEqual(project.filePreviewMode(for: tab), expectedMode)
                 project.openFile(path.path)

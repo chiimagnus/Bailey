@@ -18,7 +18,11 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
         let hasFormFeed: Bool
 
         init(_ text: NSString) {
-            lines = NativeTextLineIndex(text)
+            self.init(text, lines: NativeTextLineIndex(text))
+        }
+
+        fileprivate init(_ text: NSString, lines: NativeTextLineIndex) {
+            self.lines = lines
             hasFormFeed = text.range(of: "\u{000C}", options: .literal).location != NSNotFound
         }
     }
@@ -57,6 +61,18 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
         guard next != paragraphs else { return }
         paragraphs = next
         invalidatePieces()
+    }
+
+    /// Only retain long AppKit paragraphs. NEL and LS break native rows but not paragraphs.
+    static func initialGeometry(in text: NSString) -> (paragraphs: [Paragraph], index: InitialIndex) {
+        guard text.length > paragraphLimit else { return ([], InitialIndex(text)) }
+        var paragraphs: [Paragraph] = []
+        var start = 0
+        let lines = NativeTextLineIndex.forSource(text) { bodyEnd, end in
+            if end - start > paragraphLimit { paragraphs.append(Paragraph(start: start, bodyEnd: bodyEnd, end: end)) }
+            start = end
+        }
+        return (paragraphs, InitialIndex(text, lines: lines))
     }
 
     /// Use NSString's paragraph definition (not Swift Character, Git LF, or

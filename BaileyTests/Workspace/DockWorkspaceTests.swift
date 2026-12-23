@@ -847,6 +847,7 @@ final class DockWorkspaceTests: XCTestCase {
         let old = try XCTUnwrap(project.selectedTab)
         guard case .file(let oldFile) = old.content else { return XCTFail("Expected a file") }
         try await oldFile.waitForText()
+        let retiredStorage = oldFile.nativeTextStorage
         let owner = try XCTUnwrap(project.dock.group(containing: .tab(old.id)))
         XCTAssertEqual(owner.browsingTabID, old.id)
         XCTAssertEqual(owner.items, [.tab(keptTab.id), .tab(old.id)])
@@ -858,7 +859,8 @@ final class DockWorkspaceTests: XCTestCase {
         let next = try XCTUnwrap(project.selectedTab)
         XCTAssertNotEqual(next.content.id, old.content.id)
         XCTAssertEqual(oldFile.path, first, "Never retarget a live FileTab to another URL")
-        XCTAssertEqual(oldFile.nativeTextStorage.length, 0, "The old clean native document is retired")
+        XCTAssertNil(oldFile.nativeDocument, "The old clean native document is retired")
+        XCTAssertEqual(retiredStorage.length, 0)
         let visible = try XCTUnwrap(project.dock.root.group(id: owner.id))
         XCTAssertEqual(visible.items, [.tab(keptTab.id), .tab(next.id)])
         XCTAssertEqual(visible.browsingTabID, next.id)

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTreeSitter
 
 nonisolated enum DiffSyntaxSide: Hashable, Sendable {
     case old, new, editOld
@@ -88,9 +89,46 @@ nonisolated struct DiffSyntaxSlice {
 /// viewport; that source can be shared by multiple projections.
 @MainActor
 final class DiffVisibleSyntax {
+    nonisolated private static let retainedSourceUTF8Bytes = 5 << 20
+
     struct Need {
         let input: DiffSyntaxInput
         var ranges: IndexSet
+    }
+
+    nonisolated struct Pair: Sendable {
+        let old: DiffSyntaxInput
+        let new: DiffSyntaxInput
+        let core: DiffCore
+
+        init?(old: DiffSyntaxInput, new: DiffSyntaxInput, core: DiffCore) {
+            guard core.canSeedReadonlySyntax, old.text.isContiguousUTF8, new.text.isContiguousUTF8,
+                  old.text.utf8.count <= DiffVisibleSyntax.retainedSourceUTF8Bytes,
+                  new.text.utf8.count <= DiffVisibleSyntax.retainedSourceUTF8Bytes else { return nil }
+            self.old = old
+            self.new = new
+            self.core = core
+        }
+
+        @concurrent func change(for recipient: UUID) async -> InputEdit? {
+            guard !Task.isCancelled,
+                  let replacement = core.smallSourceReplacement(original: old.text, modified: new.text)
+            else { return nil }
+            let before = recipient == new.id ? replacement.oldEnd : replacement.newEnd
+            let after = recipient == new.id ? replacement.newEnd : replacement.oldEnd
+            func point(_ p: DiffCore.SourceReplacement.Position) -> Point {
+                Point(row: p.row, column: p.column * 2)
+            }
+            return InputEdit(startByte: replacement.start.offset * 2, oldEndByte: before.offset * 2,
+                             newEndByte: after.offset * 2, startPoint: point(replacement.start),
+                             oldEndPoint: point(before), newEndPoint: point(after))
+        }
+
+        func donor(for recipient: UUID) -> DiffSyntaxInput? {
+            if recipient == old.id { return new }
+            if recipient == new.id { return old }
+            return nil
+        }
     }
 
     struct Published {
@@ -111,7 +149,7 @@ final class DiffVisibleSyntax {
             // The Git read cap is measured in raw bytes before decoding.
             // A decoded source beyond this separate UTF-8 budget can render,
             // but its parser tree cannot persist as a tab-owned cache.
-            reader = SyntaxReadOnlySource(text: input.text, language: language, maxRetainedUTF8Bytes: 5 << 20)
+            reader = SyntaxReadOnlySource(text: input.text, language: language, maxRetainedUTF8Bytes: DiffVisibleSyntax.retainedSourceUTF8Bytes)
         }
 
         deinit { active?.task.cancel() }
@@ -120,13 +158,25 @@ final class DiffVisibleSyntax {
     private var work: [UUID: Work] = [:]
     var onChange: (() -> Void)?
 
-    func update(_ needs: [UUID: Need]) {
+    func update(_ needs: [UUID: Need], pair: Pair? = nil) {
         for id in Array(work.keys) where needs[id] == nil {
             work.removeValue(forKey: id)?.active?.task.cancel()
         }
+        // Use readiness of the preceding presentation, before the new
+        // viewport clips either peer's published ranges.
+        let oldWasReady = pair.flatMap { work[$0.old.id] }?.valid.isEmpty == false
+        let newWasReady = pair.flatMap { work[$0.new.id] }?.valid.isEmpty == false
         for (id, need) in needs {
             guard let language = SyntaxHighlighting.language(for: need.input.path) else { continue }
-            let source = work[id] ?? Work(input: need.input, language: language)
+            let existing = work[id]
+            let source = existing ?? Work(input: need.input, language: language)
+            let donor = existing == nil ? pair?.donor(for: id) : nil
+            let readyDonor = donor.flatMap { input -> UUID? in
+                let wasReady = input.id == pair?.old.id ? oldWasReady : newWasReady
+                guard wasReady, needs[input.id] != nil,
+                      SyntaxHighlighting.language(for: input.path) == language else { return nil }
+                return input.id
+            }
             work[id] = source
             if source.viewport != need.ranges {
                 source.viewport = need.ranges
@@ -137,7 +187,7 @@ final class DiffVisibleSyntax {
                     active.task.cancel()
                 }
             }
-            start(source, id: id)
+            start(source, id: id, reuse: pair.flatMap { pair in readyDonor.map { (pair, $0) } })
         }
     }
 
@@ -145,7 +195,7 @@ final class DiffVisibleSyntax {
         work[input.id].map { Published(ranges: $0.valid, captures: $0.captures) }
     }
 
-    private func start(_ source: Work, id: UUID) {
+    private func start(_ source: Work, id: UUID, reuse: (pair: Pair, donor: UUID)? = nil) {
         guard source.active == nil else { return }
         let missing = source.viewport.subtracting(source.valid).subtracting(source.failed)
         let reader = source.reader, viewport = source.viewport
@@ -156,7 +206,14 @@ final class DiffVisibleSyntax {
                 await reader.trimLayers(outside: viewport)
                 captures = nil
             } else {
-                captures = await reader.captures(in: missing, retainingLayersIn: viewport)
+                var seed: SyntaxReadOnlySource.RootSeed?
+                if let reuse, let change = await reuse.pair.change(for: id), !Task.isCancelled,
+                   let donor = self?.work[reuse.donor]?.reader,
+                   let snapshot = await donor.snapshotRoot(), !Task.isCancelled,
+                   self?.work[reuse.donor]?.reader === donor {
+                    seed = .init(snapshot: snapshot, change: change)
+                }
+                captures = await reader.captures(in: missing, retainingLayersIn: viewport, seed: consume seed)
             }
             guard let self, let source, self.work[id] === source else { return }
             source.active = nil

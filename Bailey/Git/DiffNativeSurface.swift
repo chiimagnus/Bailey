@@ -352,7 +352,15 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate, MarkdownSourceNavigat
             for slice in slices { include(slice.source, side: slice.side) }
         }
         for ghost in ghostLines { include(ghost.source, side: .editOld) }
-        visibleSyntax.update(needs)
+        let pair: DiffVisibleSyntax.Pair?
+        if !diff.isEditing, let display = diff.display, display.review?.kind == .selectable,
+           let old = input[.old], let new = input[.new], old.id != new.id,
+           needs[old.id] != nil, needs[new.id] != nil {
+            pair = .init(old: old, new: new, core: display.core)
+        } else {
+            pair = nil
+        }
+        visibleSyntax.update(needs, pair: pair)
 
         let theme = SyntaxHighlighting.theme
         let colored = needs.compactMapValues { need in

@@ -786,7 +786,7 @@ final class Project: nonisolated Identifiable {
         guard let tab = findFileTab(path: path, workspace: workspaceIdentity),
               case .file(let file) = tab.content else { throw WorkspaceError.notFound }
         try await file.waitForTextBeforeAppending()
-        guard isCurrent(), file.path == path else { throw CancellationError() }
+        guard isCurrent(), file.path == path, file.nativeDocument != nil else { throw CancellationError() }
         let (newline, separator) = file.lineEndingForAppend()
         file.appendText(separator + patterns.joined(separator: newline) + newline)
         await file.save()

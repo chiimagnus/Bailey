@@ -229,6 +229,32 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), Data(body.utf8))
     }
 
+    func testInitialSourceGeometrySharesExactOversizedFoundationParagraphs() {
+        let limit = SourceContentStorage.paragraphLimit
+        let separateNativeLines = String(repeating: "x", count: 32_766) + "\u{0085}"
+            + String(repeating: "文", count: 32_767) + "\u{2028}👋abc"
+        let boundaries = String(repeating: "y", count: 4_095) + "\r\n前\u{000C}\u{2029}"
+        for end in ["", "\r", "\n", "\r\n", "\u{2029}", "\u{2028}", "\u{0085}"] {
+            let source = (boundaries + separateNativeLines + end) as NSString
+            let geometry = SourceContentStorage.initialGeometry(in: source)
+            let expected = SourceContentStorage.longParagraphs(in: source, from: 0, to: source.length)
+            XCTAssertEqual(geometry.paragraphs, expected)
+            XCTAssertEqual(geometry.paragraphs.count, 1,
+                           "A long paragraph can span several individually short native lines")
+            XCTAssertEqual(geometry.index.hasFormFeed, true)
+            XCTAssertEqual(geometry.index.lines.length, source.length)
+            XCTAssertTrue(geometry.index.lines.hasNativeOnlySeparators)
+        }
+        for length in [limit - 1, limit, limit + 1] {
+            let source = (String(repeating: "z", count: length - 2) + "\r\n") as NSString
+            let geometry = SourceContentStorage.initialGeometry(in: source)
+            XCTAssertEqual(geometry.paragraphs.count, length > limit ? 1 : 0)
+            XCTAssertEqual(geometry.paragraphs.first?.bodyEnd, length > limit ? length - 2 : nil)
+            XCTAssertEqual(geometry.index.lines.lineCount, 2)
+            XCTAssertFalse(geometry.index.hasFormFeed)
+        }
+    }
+
     func testLongParagraphSlicesKeepRealCoordinatesAcrossModesEditsAndTerminators() throws {
         let doc = SourceContentStorage()
         let emoji = "👩🏽‍💻", head = "head\r\n"
@@ -362,10 +388,12 @@ final class NativeEditorLayoutTests: XCTestCase {
                 await file.save()
                 XCTAssertEqual(try Data(contentsOf: copy), original)
             }
+            let oldStorage = file.nativeTextStorage
             let closeStart = clock.now
             file.retireContent()
             let retired = clock.now
-            XCTAssertEqual(file.nativeTextStorage.length, 0)
+            XCTAssertNil(file.nativeDocument)
+            XCTAssertEqual(oldStorage.length, 0)
             XCTAssertNil(file.editorCoordinator)
             let reopened = FileTab(path: copy.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
             try await reopened.waitForText()
@@ -459,10 +487,12 @@ final class NativeEditorLayoutTests: XCTestCase {
                 pasteboard.releaseGlobally()
                 file.textFind.dismiss()
                 XCTAssertEqual(try Data(contentsOf: url), bytes)
+                let oldStorage = file.nativeTextStorage
                 file.retireContent()
                 XCTAssertNil(editor.syntaxCoordinator)
                 XCTAssertNil(file.textFind.target)
-                XCTAssertEqual(file.nativeTextStorage.length, 0)
+                XCTAssertNil(file.nativeDocument)
+                XCTAssertEqual(oldStorage.length, 0)
                 print("Source benchmark \(suffix), minified=\(minified), bytes=\(bytes.count): read/prep \(opened.duration(to: arrived)), native mount \(attach.duration(to: frame))")
             }
         }

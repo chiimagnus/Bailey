@@ -2603,10 +2603,8 @@ final class NativeDiffTabTests: XCTestCase {
         let length = sample.utf16.count
         let starts = (0..<count).map { $0 * length }
         let rows = (0..<count).map { index in
-            DiffRow(kind: .context, oldLine: nil, newLine: index + 1,
-                    source: .new,
-                    sourceRange: NSRange(location: starts[index], length: length - 1),
-                    emphasis: [], missingNewline: false)
+            DiffRow.context(oldLine: index + 1, newLine: index + 1, side: .new,
+                            sourceRange: NSRange(location: starts[index], length: length - 1))
         }
         let document = DiffSideDocument(text: source, rows: rows, lineStartOffsets: starts)
         let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
@@ -9308,6 +9306,54 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(visible.contains { NSLocationInRange(2, $0.range) && $0.name == "keyword" })
     }
 
+    func testWarmReadOnlyRustReviewMatchesFreshSyntaxAfterSplitAndReturn() async throws {
+        let repo = try repository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let path = "large-sparse.rs"
+        let file = repo.appendingPathComponent(path)
+        let prefix = (0..<9_000).map { "fn work_\($0)() { consume!(42, \"甲😀\"); }\r\n" }.joined()
+        let suffix = (9_000..<18_000).map { "fn work_\($0)() { consume!(43, \"乙🧬\"); }\r\n" }.joined()
+        let old = prefix + suffix + "fn eof() {}"
+        let new = prefix + "fn inserted() { consume!(99, \"e\u{301}\"); }\r\n" + suffix + "fn eof() {}"
+        try Data(old.utf8).write(to: file)
+        try gitOK(["add", path], root: repo)
+        try gitOK(["commit", "-qm", "original"], root: repo)
+        try Data(new.utf8).write(to: file)
+        try gitOK(["add", path], root: repo)
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .unified
+        let diff = DiffTab(repoRoot: repo.path, path: path, source: .staged, untracked: false,
+                           origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           preferences: preferences)
+        let (window, surface) = try await mountedSyntaxDiff(diff)
+        defer { window.contentView = nil; window.close(); diff.retireContent() }
+        let left = try XCTUnwrap(diff.syntaxInput(.old)), right = try XCTUnwrap(diff.syntaxInput(.new))
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
+        try await wait({ surface.visibleSyntax.published(for: right)?.captures.isEmpty == false }, timeout: 8)
+        XCTAssertNil(surface.visibleSyntax.published(for: left), "Unified inserted-only rows don't need the old source")
+        XCTAssertNotNil(diff.display?.core.smallSourceReplacement(original: left.text, modified: right.text))
+
+        for _ in 0..<2 {
+            diff.setDiffStyle(.split)
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            try await wait({ surface.visibleSyntax.published(for: left)?.captures.isEmpty == false
+                && surface.visibleSyntax.published(for: right)?.captures.isEmpty == false }, timeout: 8)
+            for input in [left, right] {
+                let published = try XCTUnwrap(surface.visibleSyntax.published(for: input))
+                let reference = await SyntaxReadOnlySource(text: input.text, language: language)
+                    .captures(in: published.ranges)
+                XCTAssertEqual(DiffSyntaxOracle.sorted(published.captures),
+                               DiffSyntaxOracle.sorted(try XCTUnwrap(reference)))
+            }
+            diff.setDiffStyle(.unified)
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            try await wait({ surface.visibleSyntax.published(for: left) == nil }, timeout: 5)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+    }
+
     func testEditableDiffSkipsModifiedOfflineSyntaxWhileReadonlyParsesBothSides() async throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -10971,6 +11017,119 @@ final class NativeDiffTabTests: XCTestCase {
         manager.selectedProjectID = other.id
         XCTAssertNil(manager.diffLayoutTarget,
                      "Project changes must invalidate the former Diff menu target")
+    }
+
+    func testStagedContextRevealKeepsVerifiedWordEmphasis() async throws {
+        let count = 3000
+        let edge = count / 20
+        let directory = try repository()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("retained-fold.txt")
+        let original = (0..<count).map { "let v\($0) = redneedle safe 🥝\r\n" }
+        var staged = original
+        for index in edge..<(count - edge) {
+            staged[index] = "let v\(index) = greenneedle safe 🥝\r\n"
+        }
+        func git(_ args: [String]) {
+            let run = GitCommandExecution.run(args, in: directory.path)
+            XCTAssertEqual(run.status, 0, run.stderr)
+        }
+        try Data(original.joined().utf8).write(to: file)
+        git(["add", "--", file.lastPathComponent])
+        git(["commit", "-qm", "original"])
+        try Data(staged.joined().utf8).write(to: file)
+        git(["add", "--", file.lastPathComponent])
+
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .split
+        let diff = DiffTab(repoRoot: directory.path, path: file.lastPathComponent, source: .staged,
+                           untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil, preferences: preferences)
+        try await wait({ diff.canPresentNativeContent }, pollingInterval: .milliseconds(1), timeout: 30)
+        let accepted = try XCTUnwrap(diff.display)
+        let oldReview = try XCTUnwrap(accepted.review?.layouts)
+        let fold = try XCTUnwrap(oldReview.unified.rows.compactMap(\.collapsed).first)
+        let window = NSWindow(contentRect: NSRect(x: -2450, y: -2450, width: 1100, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        let surface = diff.mountNativeSurface()
+        window.contentView = surface
+        window.orderBack(nil)
+        defer { diff.retireContent(); window.contentView = nil; window.close() }
+        func activeNewPane() throws -> DiffCodePaneView {
+            try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+                !$0.isHidden && $0.textView.accessibilityIdentifier() == "bailey.diff.readonly-new"
+            })
+        }
+        func paintedChange(in pane: DiffCodePaneView, from review: DiffSideDocument, token: String) throws {
+            let index = try XCTUnwrap(review.rows.firstIndex { $0.kind == .added && $0.newLine == edge + 1 })
+            let full = NSRange(location: review.lineStartOffsets[index], length: review.rows[index].sourceRange.length)
+            let text = pane.textView.string as NSString
+            let actual = text.range(of: token, range: full)
+            XCTAssertNotEqual(actual.location, NSNotFound)
+            guard actual.location != NSNotFound else { return }
+            pane.scrollToRow(index)
+            pane.layoutSubtreeIfNeeded()
+            let pixels = try FindGlyphPixels(FindGlyphPixels.bitmap(for: actual, in: pane.textView, on: pane))
+            let expected = try XCTUnwrap(DiffColorScheme.current(dark: false).addedEmphasis.usingColorSpace(.sRGB))
+            let rgb = [expected.redComponent, expected.greenComponent, expected.blueComponent].map { Int($0 * 255) }
+            let tintSamples = ((pixels.height / 3)..<(pixels.height * 2 / 3)).reduce(0) { count, y in
+                count + (0..<pixels.width).count { x in
+                    zip(pixels.rgb(x: x, y: y), rgb).allSatisfy { abs($0.0 - $0.1) < 12 }
+                }
+            }
+            XCTAssertGreaterThan(tintSamples, 12, "The first visible paint must already contain the word emphasis")
+        }
+        func changedRows(in review: DiffSideDocument) -> [DiffRow] {
+            review.rows.filter { $0.kind == .removed || $0.kind == .added }
+        }
+
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        let pane = try activeNewPane()
+        try paintedChange(in: pane, from: oldReview.splitRight, token: "greenneedle")
+        let reveal = try XCTUnwrap(pane.onExpandCollapsedRun)
+        let first = fold.revealNext()
+        let second = fold.revealNext(excluding: first)
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertFalse(second.isEmpty)
+        reveal(fold)
+        reveal(fold)
+        try await wait({ diff.display?.id != accepted.id && diff.display != nil },
+                       pollingInterval: .milliseconds(1), timeout: 30)
+        let revealed = try XCTUnwrap(diff.display?.review?.layouts)
+        let context = Set(revealed.unified.rows.compactMap { row in row.kind == .context ? row.oldLine : nil })
+        XCTAssertTrue((first + second).joined().allSatisfy { context.contains($0 + 1) })
+        XCTAssertGreaterThan(revealed.unified.rows.count, oldReview.unified.rows.count)
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        XCTAssertTrue(try activeNewPane() === pane, "The review keeps the same native pane")
+        try paintedChange(in: pane, from: revealed.splitRight, token: "greenneedle")
+        for (a,b) in zip([revealed.unified, revealed.splitLeft, revealed.splitRight],
+                         [oldReview.unified, oldReview.splitLeft, oldReview.splitRight]) {
+            let after = changedRows(in: a)
+            let before = changedRows(in: b)
+            XCTAssertEqual(after.count, before.count)
+            XCTAssertTrue(zip(after,before).allSatisfy { x,y in
+                x.kind == y.kind && x.oldLine == y.oldLine && x.newLine == y.newLine
+                    && x.source == y.source && x.sourceRange == y.sourceRange
+                    && x.emphasis == y.emphasis && x.missingNewline == y.missingNewline
+            })
+        }
+
+        let prior = try XCTUnwrap(diff.display?.id)
+        staged[edge] = "let v\(edge) = violetreplacementneedle safe 🥝\r\n"
+        let updated = staged.joined()
+        try Data(updated.utf8).write(to: file)
+        git(["add", "--", file.lastPathComponent])
+        diff.reload()
+        try await wait({ diff.display != nil && diff.display?.id != prior
+            && diff.newContent.utf8.elementsEqual(updated.utf8) }, timeout: 15)
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        let latest = try XCTUnwrap(diff.display?.review?.layouts)
+        try paintedChange(in: try activeNewPane(), from: latest.splitRight, token: "violetreplacementneedle")
     }
 
     func testOverviewFollowsNativeScrollerAcrossRetainedDiffLayoutChanges() async throws {

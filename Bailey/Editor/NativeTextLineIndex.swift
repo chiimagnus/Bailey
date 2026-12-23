@@ -70,11 +70,21 @@ nonisolated struct NativeTextLineIndex {
     var hasNativeOnlySeparators: Bool { nativeOnlySeparatorCount > 0 }
 
     init(_ text: NSString, breakMode: BreakMode = .native) {
+        self.init(text, breakMode: breakMode, paragraphEnded: { _, _ in })
+    }
+
+    static func forSource(_ text: NSString, paragraphEnded: (Int, Int) -> Void) -> Self {
+        // The initial source geometry shares the same UTF-16 read as its line index.
+        Self(text, breakMode: .native, paragraphEnded: paragraphEnded)
+    }
+
+    private init(_ text: NSString, breakMode: BreakMode, paragraphEnded: (Int, Int) -> Void) {
         self.breakMode = breakMode
         length = text.length
         var builder = RowBlocks.Builder()
         var flags = 0
-        Self.scan(in: text, from: 0, to: length, includesEnd: true, breakMode: breakMode) { size, native in
+        Self.scan(in: text, from: 0, to: length, includesEnd: true, breakMode: breakMode,
+                  paragraphEnded: paragraphEnded) { size, native in
             builder.append(size, nativeOnly: native)
             if native { flags += 1 }
         }
@@ -192,52 +202,100 @@ nonisolated struct NativeTextLineIndex {
         private static let minimum = 48
         private static let maximum = 144
         private struct Block {
-            var ends: [Int]
-            var count: Int { ends.count }
+            // Ends are relative to this block. Keep short blocks exact in 16 bits;
+            // any unusually long line can grow its own block without widening the rest.
+            private var compact: [Int16]
+            private var extended: [Int]?
+
+            var count: Int { extended?.count ?? compact.count }
             var length: Int { end(before: count) }
 
-            func end(before row: Int) -> Int { row == 0 ? 0 : Self.offset(ends[row - 1]) }
+            private func packedEnd(at row: Int) -> Int {
+                if let extended { return extended[row] }
+                return Int(compact[row])
+            }
+            func end(before row: Int) -> Int { row == 0 ? 0 : Self.offset(packedEnd(at: row - 1)) }
+            func nativeOnly(at row: Int) -> Bool { packedEnd(at: row) < 0 }
+
             func line(at row: Int) -> Int {
-                Self.encode(end(before: row + 1) - end(before: row), nativeOnly: ends[row] < 0)
+                Self.encode(end(before: row + 1) - end(before: row), nativeOnly: nativeOnly(at: row))
             }
             func row(at unit: Int) -> Int {
                 var low = 0, high = count
                 while low < high {
                     let mid = (low + high) >> 1
-                    if Self.offset(ends[mid]) <= unit { low = mid + 1 } else { high = mid }
+                    if Self.offset(packedEnd(at: mid)) <= unit { low = mid + 1 } else { high = mid }
                 }
                 return min(low, count - 1)
             }
             static func offset(_ packed: Int) -> Int { packed >= 0 ? packed : ~packed }
             static func encode(_ length: Int, nativeOnly: Bool) -> Int { nativeOnly ? ~length : length }
+            private static let compactLimit = Int(Int16.max)
 
-            init(ends: [Int]) { self.ends = ends }
+            init(capacity: Int) {
+                compact = []
+                compact.reserveCapacity(capacity)
+            }
 
             init<S: Collection>(_ lines: S) where S.Element == Int {
+                self.init(capacity: lines.count)
                 var end = 0
-                ends = lines.map { length in
-                    end += Self.offset(length)
-                    return Self.encode(end, nativeOnly: length < 0)
+                for line in lines {
+                    end += Self.offset(line)
+                    append(end: end, nativeOnly: line < 0)
+                }
+            }
+
+            mutating func append(end: Int, nativeOnly: Bool) {
+                growIfNeeded(to: end)
+                let packed = Self.encode(end, nativeOnly: nativeOnly)
+                if extended != nil { extended!.append(packed) }
+                else { compact.append(Int16(packed)) }
+            }
+
+            private mutating func growIfNeeded(to newLength: Int) {
+                if extended == nil, newLength > Self.compactLimit {
+                    extended = compact.map(Int.init)
+                    compact = []
+                }
+            }
+
+            private static func shift<T: FixedWidthInteger>(
+                _ ends: inout [T], from row: Int, by units: Int
+            ) {
+                guard units != 0 else { return }
+                for i in row..<ends.count {
+                    let end = Int(ends[i])
+                    ends[i] = T(end < 0 ? end - units : end + units)
                 }
             }
 
             mutating func adjust(at row: Int, units: Int) {
-                if units != 0 {
-                    for i in row..<ends.count {
-                        if ends[i] < 0 { ends[i] -= units } else { ends[i] += units }
-                    }
+                growIfNeeded(to: length + units)
+                if extended != nil {
+                    Self.shift(&extended!, from: row, by: units)
+                } else {
+                    Self.shift(&compact, from: row, by: units)
                 }
             }
 
             mutating func splice(_ range: Range<Int>, _ lines: [Int]) {
                 var end = end(before: range.lowerBound)
-                let original = self.end(before: range.upperBound)
+                let oldEnd = self.end(before: range.upperBound)
                 let replacement = lines.map { length in
                     end += Self.offset(length)
                     return Self.encode(end, nativeOnly: length < 0)
                 }
-                ends.replaceSubrange(range, with: replacement)
-                adjust(at: range.lowerBound + replacement.count, units: end - original)
+                let shift = end - oldEnd
+                let from = range.lowerBound + replacement.count
+                growIfNeeded(to: length + shift)
+                if extended != nil {
+                    extended!.replaceSubrange(range, with: replacement)
+                    Self.shift(&extended!, from: from, by: shift)
+                } else {
+                    compact.replaceSubrange(range, with: replacement.lazy.map(Int16.init))
+                    Self.shift(&compact, from: from, by: shift)
+                }
             }
         }
 
@@ -247,24 +305,28 @@ nonisolated struct NativeTextLineIndex {
 
         struct Builder {
             private var blocks: [Block] = []
-            private var ends: [Int] = []
+            private var block = Block(capacity: RowBlocks.target)
             private var end = 0
+            private var local = 0
             private var count = 0
 
             mutating func append(_ size: Int, nativeOnly: Bool = false) {
-                if ends.isEmpty { ends.reserveCapacity(RowBlocks.target) }
                 count += 1
+                local += 1
                 end += size
-                ends.append(Block.encode(end, nativeOnly: nativeOnly))
-                if ends.count == RowBlocks.target { closeBlock() }
+                block.append(end: end, nativeOnly: nativeOnly)
+                if local == RowBlocks.target {
+                    closeBlock()
+                    block = Block(capacity: RowBlocks.target)
+                    local = 0
+                    end = 0
+                }
             }
-            private mutating func closeBlock() {
-                blocks.append(Block(ends: ends))
-                ends = []
-                end = 0
-            }
+
+            private mutating func closeBlock() { blocks.append(block) }
+
             mutating func finish() -> RowBlocks {
-                if !ends.isEmpty { closeBlock() }
+                if local != 0 { closeBlock() }
                 return RowBlocks(blocks: blocks, count: count)
             }
         }
@@ -309,7 +371,7 @@ nonisolated struct NativeTextLineIndex {
                 var start = base + block.end(before: first)
                 for row in first..<(first + take) {
                     let end = base + block.end(before: row + 1)
-                    guard visit(start, end, block.ends[row] < 0) else { return }
+                    guard visit(start, end, block.nativeOnly(at: row)) else { return }
                     start = end
                 }
                 remaining -= take
@@ -321,7 +383,7 @@ nonisolated struct NativeTextLineIndex {
         func walkBack(from length: Int, _ visit: (Int, Int, Int) -> Bool) {
             var end = length, row = count
             for block in blocks.reversed() {
-                for local in block.ends.indices.reversed() {
+                for local in (0..<block.count).reversed() {
                     row -= 1
                     let start = end - Block.offset(block.line(at: local))
                     guard visit(row, start, end) else { return }
@@ -466,6 +528,7 @@ nonisolated struct NativeTextLineIndex {
 
     private static func scan(in text: NSString, from start: Int, to end: Int,
                              includesEnd: Bool, breakMode: BreakMode,
+                             paragraphEnded: (Int, Int) -> Void = { _, _ in },
                              _ append: (Int, Bool) -> Void) {
         let length = text.length
         var previous = start
@@ -480,16 +543,67 @@ nonisolated struct NativeTextLineIndex {
                 if following < end || (includesEnd && following == length) { emit(following) }
             }
         case .native:
-            var offset = start
-            while offset < end {
-                var lineEnd = 0
-                var contentsEnd = 0
-                text.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd,
-                                  for: NSRange(location: offset, length: 0))
-                if lineEnd < end || (includesEnd && lineEnd == length && lineEnd > contentsEnd) { emit(lineEnd) }
-                offset = lineEnd
+            // Match Foundation's native line breaks, including CRLF split by a read page.
+            let chunk = min(4_096, end - start)
+            if chunk > 0 {
+                withUnsafeTemporaryAllocation(of: unichar.self, capacity: chunk) { buffer in
+                    var pendingCR = false
+                    func record(_ following: Int, nativeOnly: Bool, paragraphTerminator: Int) {
+                        if following < end || (includesEnd && following == length) {
+                            append(following - previous, nativeOnly)
+                            previous = following
+                            if paragraphTerminator != 0 { paragraphEnded(following - paragraphTerminator, following) }
+                        }
+                    }
+                    for offset in stride(from: start, to: end, by: chunk) {
+                        let count = min(chunk, end - offset)
+                        text.getCharacters(buffer.baseAddress!, range: NSRange(location: offset, length: count))
+                        var i = 0
+                        while i < count {
+                            var stop = min(count, i + 16)
+                            // Most UTF-16 groups contain no line terminator at all.
+                            if !pendingCR, i + 16 <= count {
+                                let vector = UnsafeRawPointer(buffer.baseAddress! + i)
+                                    .loadUnaligned(as: SIMD16<UInt16>.self)
+                                let possible = (vector .== SIMD16(repeating: 10))
+                                    .| (vector .== SIMD16(repeating: 13))
+                                    .| (vector .== SIMD16(repeating: 0x85))
+                                    .| ((vector & SIMD16(repeating: 0xFFFE)) .== SIMD16(repeating: 0x2028))
+                                if !any(possible) {
+                                    i += 16
+                                    continue
+                                }
+                                // Process dense separators together rather than testing
+                                // the same run twice, sixteen code units at a time.
+                                stop = min(count, i + 256)
+                            }
+                            while i < stop {
+                                let unit = buffer[i]
+                                let at = offset + i
+                                i += 1
+                                if pendingCR {
+                                    pendingCR = false
+                                    if unit == 10 {
+                                        record(at + 1, nativeOnly: false, paragraphTerminator: 2)
+                                        continue
+                                    }
+                                    record(at, nativeOnly: true, paragraphTerminator: 1)
+                                }
+                                switch unit {
+                                case 10: record(at + 1, nativeOnly: false, paragraphTerminator: 1)
+                                case 13: pendingCR = true
+                                case 0x85, 0x2028: record(at + 1, nativeOnly: true, paragraphTerminator: 0)
+                                case 0x2029: record(at + 1, nativeOnly: true, paragraphTerminator: 1)
+                                default: break
+                                }
+                            }
+                        }
+                    }
+                    if pendingCR { record(end, nativeOnly: true, paragraphTerminator: 1) }
+                }
             }
         }
         emit(end)
+        paragraphEnded(end, end)
     }
 }

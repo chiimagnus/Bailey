@@ -91,11 +91,12 @@ nonisolated enum SyntaxViewportQuery {
         return Task.isCancelled ? .cancelled : .complete(evaluation.tokens)
     }
 
-    static func parseTree(language: SyntaxLanguage, read: Parser.ReadBlock, included: [TSRange] = []) -> Tree? {
+    static func parseTree(language: SyntaxLanguage, read: Parser.ReadBlock, included: [TSRange] = [],
+                          afterEditing prior: MutableTree? = nil) -> Tree? {
         let parser = Parser()
         guard !Task.isCancelled, (try? parser.setLanguage(language.parser)) != nil,
               included.isEmpty || (try? parser.setIncludedRanges(included)) != nil,
-              let tree = parser.parseWhileActive(readBlock: read, checkpoint: 0.004,
+              let tree = parser.parseWhileActive(tree: prior, readBlock: read, checkpoint: 0.004,
                                                  isCancelled: { Task.isCancelled }),
               !Task.isCancelled else { return nil }
         return tree.copy()

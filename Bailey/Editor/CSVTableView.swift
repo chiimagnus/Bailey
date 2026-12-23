@@ -2615,11 +2615,14 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     var onPaste: (String) -> Void = { _ in }
     var onClear: () -> Void = {}
     weak var file: FileTab?
-    override var undoManager: UndoManager? { file?.documentUndoManager ?? super.undoManager }
+    override var undoManager: UndoManager? {
+        guard let file else { return super.undoManager }
+        return file.nativeDocument?.undoManager
+    }
 
     private var focusedDocumentUndoManager: UndoManager? {
         guard window?.firstResponder === self, let file, !file.hasPendingDelimitedEdit else { return nil }
-        return file.documentUndoManager
+        return file.nativeDocument?.undoManager
     }
 
     @objc func undo(_ sender: Any?) {

@@ -216,27 +216,86 @@ final class FileTreeModel {
         var lastUsed: UInt64
 
         init(entries: [WorkspaceEntry], directory: String, root: String,
-             visibility: DirectoryVisibility, lastUsed: UInt64) {
+             visibility: DirectoryVisibility, lastUsed: UInt64, previous: Self? = nil) {
             self.entries = entries
             self.visibility = visibility
             self.lastUsed = lastUsed
             let prefix = directory.hasSuffix("/") ? directory : directory + "/"
             let relative = directory == root ? "" : String(directory.dropFirst(
                 root.count + (root.hasSuffix("/") ? 0 : 1))) + "/"
+            let isVisible: (String, Bool) -> Bool = visibility.revealAll ? { _, _ in true } :
+                visibility.rules.visibilityForChildren(of: relative, ignoreCase: visibility.ignoreCase)
+            func child(for entry: WorkspaceEntry) -> Item? {
+                // An otherwise hidden parent can be present only as a route to an exception.
+                guard isVisible(entry.name, entry.isDirectory)
+                    || visibility.revealedChildren.contains(.init(name: entry.name, isDirectory: entry.isDirectory))
+                else { return nil }
+                return Item(name: entry.name, path: prefix + entry.name,
+                            isDirectory: entry.isDirectory, isSymlink: entry.isSymlink)
+            }
+            if let previous, previous.visibility == visibility,
+               let children = Self.updatedChildren(from: previous, entries: entries, prefix: prefix, child: child(for:)) {
+                self.children = children
+                return
+            }
             var children: [Item] = []
             children.reserveCapacity(entries.count)
             for entry in entries {
-                // An otherwise hidden parent can be present only as a route to an exception.
-                guard visibility.revealAll || visibility.rules.isVisible(
-                    relative + entry.name, directory: entry.isDirectory, ignoreCase: visibility.ignoreCase
-                ) || visibility.revealedChildren.contains(.init(name: entry.name, isDirectory: entry.isDirectory))
-                else { continue }
-                let path = prefix + entry.name
-                children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,
-                                     isSymlink: entry.isSymlink))
+                if let item = child(for: entry) { children.append(item) }
             }
             TreeDisplayModel.sortChildren(&children)
             self.children = children
+        }
+
+        private static func updatedChildren(
+            from previous: Self, entries: [WorkspaceEntry], prefix: String, child: (WorkspaceEntry) -> Item?
+        ) -> [Item]? {
+            guard let old = previous.entries, let first = previous.children.first else { return nil }
+            // Cache keys use Swift String equality; preserve the exact path spelling.
+            guard first.path.utf8.count == prefix.utf8.count + first.name.utf8.count,
+                  first.path.utf8.starts(with: prefix.utf8),
+                  first.path.utf8.suffix(first.name.utf8.count).elementsEqual(first.name.utf8) else { return nil }
+            let added = entries.count > old.count
+            let (shorter, longer) = added ? (old, entries) : (entries, old)
+            guard longer.count - shorter.count == 1 else { return nil }
+            func sameEntry(_ a: WorkspaceEntry, _ b: WorkspaceEntry) -> Bool {
+                a.isDirectory == b.isDirectory && a.isSymlink == b.isSymlink
+                    && a.name.utf8.elementsEqual(b.name.utf8)
+            }
+            var changed = 0
+            while changed < shorter.count, sameEntry(shorter[changed], longer[changed]) { changed += 1 }
+            for index in changed..<shorter.count where !sameEntry(shorter[index], longer[index + 1]) { return nil }
+
+            var children = previous.children
+            // Reuse only a strict order under the current comparator. Equal sort keys
+            // still need the stable sort over the freshly read directory order.
+            for index in children.indices.dropFirst()
+            where TreeDisplayModel.compareChildren(children[index - 1], children[index]) != .orderedAscending {
+                return nil
+            }
+            guard let item = child(longer[changed]) else { return children }
+            var lower = 0
+            var upper = children.count
+            while lower < upper {
+                let mid = lower + (upper - lower) / 2
+                if TreeDisplayModel.compareChildren(children[mid], item) == .orderedAscending {
+                    lower = mid + 1
+                } else {
+                    upper = mid
+                }
+            }
+            let equivalent = lower < children.count
+                && TreeDisplayModel.compareChildren(children[lower], item) == .orderedSame
+            if added {
+                guard !equivalent else { return nil }
+                children.insert(item, at: lower)
+            } else {
+                guard equivalent, children[lower].isDirectory == item.isDirectory,
+                      children[lower].isSymlink == item.isSymlink,
+                      children[lower].path.utf8.elementsEqual(item.path.utf8) else { return nil }
+                children.remove(at: lower)
+            }
+            return children
         }
 
         var singleDirectoryChild: Item? {
@@ -1814,9 +1873,10 @@ final class FileTreeModel {
             for (directory, entries) in fresh {
                 if directories[directory]?.entries != entries {
                     contentChanged = true
+                    let previous = directories[directory]
                     directories[directory] = DirectoryListing(
                         entries: entries, directory: directory, root: root, visibility: filter(in: directory),
-                        lastUsed: directories[directory]?.lastUsed ?? accessTick
+                        lastUsed: previous?.lastUsed ?? accessTick, previous: previous
                     )
                 }
             }

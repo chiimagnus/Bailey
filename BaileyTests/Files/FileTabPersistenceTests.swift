@@ -12,10 +12,30 @@ import TreeSitterClient
 // Test setup uses the tab's real native storage and dirty-state reconciliation.
 @MainActor
 extension FileTab {
+    var nativeTextStorage: NSTextStorage { acceptedTextDocument.storage }
+    var nativeContentStorage: SourceContentStorage { acceptedTextDocument.contentStorage }
+    var documentUndoManager: UndoManager { acceptedTextDocument.undoManager }
+
     func replaceFixtureText(_ text: String) {
         nativeTextStorage.setAttributedString(NSAttributedString(string: text))
         nativeTextChangedWithoutReplacement()
         refreshDirtyState()
+    }
+}
+
+@MainActor
+extension SourceTextEditor {
+    init(file: FileTab, font: NSFont, palette: EditorPalette, wrapLines: Bool,
+         longLineDisplayWidth: LongLineDisplayWidth = .standard,
+         isFocused: Bool = true, canFocus: @escaping () -> Bool = { true },
+         onFocused: @escaping () -> Void = {}, resourceDirectory: String? = nil,
+         onMarkdownNavigation: ((MarkdownNavigation) async -> Bool)? = nil,
+         onFileHistory: (() -> Void)? = nil) {
+        self.init(file: file, document: file.acceptedTextDocument, font: font, palette: palette,
+                  wrapLines: wrapLines, longLineDisplayWidth: longLineDisplayWidth,
+                  isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
+                  resourceDirectory: resourceDirectory, onMarkdownNavigation: onMarkdownNavigation,
+                  onFileHistory: onFileHistory)
     }
 }
 
@@ -300,7 +320,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertTrue(files.allSatisfy { !$0.isDirty })
         for (index, file) in files.enumerated() {
             file.retireContent()
-            XCTAssertEqual(file.nativeTextStorage.length, 0)
+            XCTAssertNil(file.nativeDocument)
             XCTAssertNil(file.editorCoordinator)
             XCTAssertEqual(editors[index].string, "")
         }
@@ -336,6 +356,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertTrue(queries[0] === queries[1], "Both simultaneous Rust tabs share exactly one compiled query")
         XCTAssertFalse(queries[0] === queries[2], "Simultaneously opened Go has its own grammar query")
         var waiting = Set(opened.indices)
+        var retainedDocuments: [NSTextStorage] = []
 
         for selected in [1, 2, 0] {
             for index in waiting {
@@ -368,6 +389,7 @@ final class FileTabPersistenceTests: XCTestCase {
             XCTAssertNil(file.takeSourceSyntaxPreparation(), "The per-file input transfers once")
             XCTAssertTrue(cache.cached(language) === queries[selected])
             let document = file.nativeTextStorage
+            retainedDocuments.append(document)
             file.refreshWhenSelected()
             try await file.waitForText()
             XCTAssertTrue(file.nativeTextStorage === document)
@@ -380,9 +402,11 @@ final class FileTabPersistenceTests: XCTestCase {
             try await waitForFileTabState { mounted.syntaxCoordinator != nil }
             XCTAssertTrue(mounted.syntaxCoordinator?.tsClient === preparation.root)
             file.retireContent()
+            XCTAssertNil(file.nativeDocument)
+            XCTAssertEqual(document.string, "")
             mounted.retireNativeDocument()
         }
-        let documents = Set(opened.map { ObjectIdentifier($0.file.nativeTextStorage) })
+        let documents = Set(retainedDocuments.map(ObjectIdentifier.init))
         XCTAssertEqual(documents.count, opened.count, "Shared queries never share a native document")
     }
 
@@ -3110,7 +3134,7 @@ final class FileTabPersistenceTests: XCTestCase {
         try await reopened.waitForText()
         await backend.finishRead(with: Data("stale snapshot from the closed tab".utf8))
         do { try await staleLoad.value; XCTFail("Closed file must reject the old read") } catch {}
-        XCTAssertEqual(pending.nativeTextStorage.length, 0)
+        XCTAssertNil(pending.nativeDocument)
         XCTAssertTrue(project.focusedTab === replacement)
         XCTAssertEqual(Data(reopened.text.utf8), current)
         XCTAssertFalse(reopened.isDirty)
@@ -5181,7 +5205,7 @@ final class NativeFileTabTests: XCTestCase {
             return self.mountedEditor(in: host) === editor
         }
         XCTAssertTrue(editor.textStorage === file.nativeTextStorage)
-        file.retireNativeEditor()
+        file.retireContent()
         XCTAssertEqual(storage.length, 0, "Closing must release the original native buffer")
         XCTAssertFalse(editor.undoManager?.canUndo ?? true)
     }
@@ -5588,7 +5612,7 @@ final class NativeFileTabTests: XCTestCase {
         // Closing releases the single native owner even if an AppKit host
         // still retains its old view until the next run loop.
         let originalStorage = file.nativeTextStorage
-        file.retireNativeEditor()
+        file.retireContent()
         XCTAssertEqual(originalStorage.length, 0)
         XCTAssertNil(file.editorCoordinator)
         XCTAssertNil(file.preparedLineWidths)

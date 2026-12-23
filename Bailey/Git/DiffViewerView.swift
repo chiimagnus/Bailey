@@ -952,7 +952,7 @@ final class DiffTab: nonisolated Identifiable {
             }
             if changed || changedPresentation || hadHunkSnapshot != (hunkSnapshot != nil)
                 || (self.hasChanges && self.display == nil && self.displayTask == nil) {
-                self.recomputeDisplay(core: result.verifiedCore)
+                self.recomputeDisplay(.prepare(verified: result.verifiedCore))
             } else if syntaxChanged {
                 // A byte-identical rename can still select another grammar.
                 self.nativeSurface?.scheduleVisibleSyntax()
@@ -1071,9 +1071,14 @@ final class DiffTab: nonisolated Identifiable {
         if isEditing { refreshEditDecorations(immediate: true) }
     }
 
+    enum DisplayBasis {
+        case prepare(verified: DiffCore?)
+        case revealing(DiffDisplay)
+    }
+
     /// Produce geometry independently of syntax. Only the actual native pane
     /// can decide which parts of a source need tokens.
-    func recomputeDisplay(core verifiedCore: DiffCore? = nil) {
+    func recomputeDisplay(_ basis: DisplayBasis = .prepare(verified: nil)) {
         guard !isRetired else { return }
         displayGeneration &+= 1
         let generation = displayGeneration
@@ -1090,6 +1095,16 @@ final class DiffTab: nonisolated Identifiable {
         let revealed = revealedOldLines
         let reviewKind = self.reviewKind
         let supportsHunks = hunkSnapshot != nil
+        let verifiedCore: DiffCore?
+        let priorUnifiedRows: [DiffRow]?
+        switch basis {
+        case let .prepare(verified):
+            verifiedCore = verified
+            priorUnifiedRows = nil
+        case let .revealing(accepted):
+            verifiedCore = accepted.core
+            priorUnifiedRows = accepted.review?.kind == reviewKind ? accepted.review?.unified.rows : nil
+        }
         let coreTask = Task.detached(priority: .userInitiated) { () -> DiffCore? in
             guard !Task.isCancelled else { return nil }
             return verifiedCore ?? DiffCore.computeIfActive(
@@ -1110,9 +1125,13 @@ final class DiffTab: nonisolated Identifiable {
                 guard let projection = await Self.runBackgroundDiffWork({
                     switch reviewKind {
                     case .normalized:
-                        DiffDisplay.Review.normalized(DiffComputation.unifiedReview(core: core, revealedLines: revealed))
+                        DiffDisplay.Review.normalized(DiffComputation.unifiedReview(
+                            core: core, revealedLines: revealed, priorUnifiedRows: priorUnifiedRows
+                        ))
                     case .selectable:
-                        DiffDisplay.Review.selectable(DiffComputation.review(core: core, revealedLines: revealed))
+                        DiffDisplay.Review.selectable(DiffComputation.review(
+                            core: core, revealedLines: revealed, priorUnifiedRows: priorUnifiedRows
+                        ))
                     }
                 }) else { return }
                 review = projection
@@ -1147,7 +1166,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func expandRun(_ fold: DiffCollapsedRun) {
-        guard !isRetired, hasChanges, let core = display?.core else { return }
+        guard !isRetired, hasChanges, let accepted = display else { return }
         let next = fold.revealNext(excluding: revealedOldLines)
         guard !next.isEmpty else { return }
         revealedOldLines.append(contentsOf: next)
@@ -1161,7 +1180,7 @@ final class DiffTab: nonisolated Identifiable {
             }
         }
         revealedOldLines = merged
-        recomputeDisplay(core: core)
+        recomputeDisplay(.revealing(accepted))
         if isEditing { refreshEditDecorations(immediate: true) }
     }
 
