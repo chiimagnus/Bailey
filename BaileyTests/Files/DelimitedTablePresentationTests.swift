@@ -545,7 +545,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
             for (source, rows) in [("", [] as [Int]), ("needle", []), ("needle\nneedle\nother", [1, 2])] {
                 let index = try await DelimitedTableIndex.parse(source, preferred: separator, selected: separator)
                 let display = try await DelimitedTablePresentation.evaluate(source: source, index: index, configuration: .init())
-                XCTAssertEqual(display.rows, rows)
+                XCTAssertEqual(Array(display.rows), rows)
                 let scope = DelimitedTablePresentation.FieldScope(rows: nil, columns: IndexSet(integer: 0), selection: nil)
                 XCTAssertFalse(scope.contains(.init(row: 0, column: 0), in: index))
                 let matches = try await DelimitedTablePresentation.countOccurrences("needle", in: scope, source: source, index: index)
@@ -566,17 +566,52 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let source = "A,B,C\nneedle,x,needle\nx,x,needle\nneedle,x,x"
         let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
         let display = try await DelimitedTablePresentation.evaluate(source: source, index: index, configuration: .init())
-        let matches = try await display.find("needle", source: source, index: index, columnCount: 3)
-        XCTAssertEqual(matches, [.init(row: 0, column: 0), .init(row: 0, column: 2),
+        let matches = try await display.find("needle", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: 0), .init(row: 0, column: 2),
                                  .init(row: 1, column: 2), .init(row: 2, column: 0)])
         for row in 0...3 {
             for column in 0...3 {
                 let caret = DelimitedTablePresentation.Cell(row: row, column: column)
                 let expected = matches.firstIndex { ($0.row, $0.column) >= (row, column) } ?? matches.count
-                XCTAssertEqual(DelimitedTablePresentation.matchIndex(atOrAfter: caret, in: matches), expected)
-                XCTAssertEqual(DelimitedTablePresentation.matchIndex(atOrAfter: caret, in: []), 0)
+                XCTAssertEqual(matches.index(atOrAfter: caret), expected)
+                XCTAssertEqual(DelimitedTablePresentation.Matches().index(atOrAfter: caret), 0)
             }
         }
+    }
+
+    func testFindIndexesTheLastDisplayedColumnWithoutAliasingTheNextRow() async throws {
+        let width = DelimitedTableIndex.maximumColumns + 1
+        let head = (0..<width).map { "C\($0)" }.joined(separator: ",")
+        func row(column: Int) -> String {
+            (0..<width).map { ($0 == column || $0 == width - 1) ? "needle" : "x" }
+                .joined(separator: ",")
+        }
+        let source = [head, row(column: width - 2), row(column: 0)].joined(separator: "\n")
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        XCTAssertEqual(index.columnCount, width)
+        let presentation = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+                                                                         configuration: .init())
+        let matches = try await presentation.find("needle", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: width - 2), .init(row: 1, column: 0)])
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 0, column: width - 1)), 1)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 1, column: -1)), 1)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 1, column: 1)), 2)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 0, column: Int.max)), 1)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: Int.min, column: Int.max)), 0)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: Int.max, column: Int.min)), 2)
+    }
+
+    func testFindIndexUsesUnsignedCoordinatesPastTheSignedBoundary() async throws {
+        let upperRow = (Int(Int32.max) + 1) / DelimitedTableIndex.maximumColumns
+        let source = "Value\n" + String(repeating: "x\n", count: upperRow) + "needle\n"
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        let presentation = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+                                                                         configuration: .init())
+        let matches = try await presentation.find("needle", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: upperRow, column: 0)])
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: upperRow, column: 1)), 1)
     }
 
     func testEmptyFindQueryDoesNotMatchEmptyFieldsAcrossDelimiters() async throws {
@@ -588,11 +623,164 @@ final class DelimitedTablePresentationTests: XCTestCase {
             XCTAssertNotNil(index.issue)
             let active = try await DelimitedTablePresentation.evaluate(
                 source: source, index: index, configuration: .init(filters: [0: "Shown"]))
-            let empty = try await active.find("", source: source, index: index, columnCount: 3)
+            let empty = try await active.find("", source: source, index: index)
             XCTAssertTrue(empty.isEmpty)
-            let matches = try await active.find("needle", source: source, index: index, columnCount: 3)
-            XCTAssertEqual(matches, [.init(row: 0, column: 2)])
+            let matches = try await active.find("needle", source: source, index: index)
+            XCTAssertEqual(Array(matches), [.init(row: 0, column: 2)])
         }
+    }
+
+    func testLiteralFieldSearchPreservesUnicodeAndFieldRelativeOffsets() async throws {
+        let lines = [
+            ["Name", "Target", "Other"],
+            ["front", "Straße, then \"Straße\"\né", "中文👩🏾‍💻"],
+            ["plain", "Straße e\u{301} STRASSE", "\u{301}éb"],
+            ["boundary", "cross", "tail"],
+            ["last", "ab\u{fe0f}é", "é"],
+        ]
+        func encode(_ field: String) -> String {
+            guard field.contains(",") || field.contains("\"") || field.contains("\n")
+            else { return field }
+            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        let contents = lines.map { $0.map(encode).joined(separator: ",") }.joined(separator: "\r\n")
+        let source = (NSMutableString(string: contents).copy() as! NSString) as String
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        let presentation = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+                                                                         configuration: .init())
+        let scope = DelimitedTablePresentation.FieldScope(rows: presentation.rows,
+            columns: IndexSet(integersIn: 0..<index.columnCount), selection: nil)
+        for query in ["é", "e\u{301}", "Straße", "STRASSE", "\"", "中文", "👩🏾‍💻", "cross,tail", "tail\r\nlast", "\u{301}"] {
+            var cells: [DelimitedTablePresentation.Cell] = []
+            var occurrences: [DelimitedTablePresentation.Occurrence] = []
+            for (offset, row) in lines.dropFirst().enumerated() {
+                for (column, field) in row.enumerated() {
+                    let value = field as NSString
+                    var start = 0
+                    var foundCell = false
+                    while start < value.length {
+                        let range = value.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                                range: NSRange(location: start, length: value.length - start))
+                        guard range.location != NSNotFound, range.length > 0 else { break }
+                        if !foundCell { cells.append(.init(row: offset, column: column)); foundCell = true }
+                        occurrences.append(.init(cell: .init(row: offset + 1, column: column), range: range))
+                        start = NSMaxRange(range)
+                    }
+                }
+            }
+            let found = try await presentation.find(query, source: source, index: index)
+            XCTAssertEqual(Array(found), cells, query)
+            let count = try await DelimitedTablePresentation.countOccurrences(query, in: scope, source: source, index: index)
+            XCTAssertEqual(count, occurrences.count, query)
+            guard let firstCell = cells.first,
+                  let first = occurrences.first else { continue }
+            let next = try await presentation.nextVisibleOccurrence(query, from: found,
+                at: firstCell, after: nil, selection: nil, source: source, index: index)
+            XCTAssertEqual(next, first, query)
+            if occurrences.count > 1 {
+                let following = try await presentation.nextVisibleOccurrence(query, from: found,
+                    at: firstCell, after: next, selection: nil, source: source, index: index)
+                XCTAssertEqual(following, occurrences[1], query)
+            }
+        }
+    }
+
+    func testVisibleReplacementCountReusesHitsWithoutOmittingRepeatedOccurrences() async throws {
+        let source = "Name,Flag,Value\r\nC,Shown,\"Éé\"\"É\"\r\n"
+            + "B,Hidden,EEEEEE\r\nA,Shown,é e\u{301}\r\nD,Shown,no match"
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        let display = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+            configuration: .init(filters: [1: "Shown"], sort: [.init(column: 0, ascending: true)]))
+        XCTAssertEqual(Array(display.rows), [3, 1, 4])
+        let columns = IndexSet(integersIn: 0..<index.columnCount)
+        let visible = DelimitedTablePresentation.FieldScope(rows: display.rows, columns: columns, selection: nil)
+        let total = DelimitedTablePresentation.FieldScope(rows: nil, columns: columns, selection: nil)
+        let matches = try await display.find("é", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: 2), .init(row: 1, column: 2)])
+        let counted = try await display.countVisibleOccurrences("é", in: matches, source: source, index: index)
+        let scanned = try await DelimitedTablePresentation.countOccurrences("é", in: visible, source: source, index: index)
+        let all = try await DelimitedTablePresentation.countOccurrences("é", in: total, source: source, index: index)
+        XCTAssertEqual(counted, 5)
+        XCTAssertEqual(counted, scanned)
+        XCTAssertGreaterThan(all, counted)
+        let empty = try await display.find("not-in-document", source: source, index: index)
+        let emptyCount = try await display.countVisibleOccurrences("not-in-document", in: empty,
+                                                                   source: source, index: index)
+        XCTAssertEqual(emptyCount, 0)
+    }
+
+    func testMountedCSVReplacementCountStaysWithCurrentVisibleSearch() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try Data("Name,Value\nAlpha,café café\nBeta,CAFÉ\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        defer { file.retireContent() }
+        let controls = file.delimitedTable
+        let parsed = try await file.delimitedSnapshot()
+        XCTAssertTrue(file.canEditDelimited(try XCTUnwrap(parsed)))
+        let window = NSWindow(contentRect: .init(x: -800, y: -800, width: 680, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: CSVTableView(file: file, canFocus: { false }, onFocused: {}))
+        host.frame = window.contentView?.bounds ?? .zero
+        window.contentView = host
+        window.orderFront(nil)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let nativeAX = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                                                 kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(nativeAX, AXError.success.rawValue)
+        defer { window.contentView = nil; window.close() }
+
+        func matchCountLabel(in node: NSObject, visited: inout Set<ObjectIdentifier>) -> String? {
+            guard visited.insert(ObjectIdentifier(node)).inserted else { return nil }
+            func attribute(_ name: String) -> Any? {
+                node.responds(to: NSSelectorFromString(name)) ? node.value(forKey: name) : nil
+            }
+            let name = attribute("accessibilityIdentifier") as? String ?? ""
+            let label = attribute("accessibilityLabel") as? String ?? ""
+            let value = attribute("accessibilityValue") as? String ?? ""
+            if name == "bailey.csv.replace-match-count" {
+                return value.isEmpty ? label : value
+            }
+            let children = (attribute("accessibilityChildrenInNavigationOrder") as? [NSObject] ?? [])
+                + (attribute("accessibilityChildren") as? [NSObject] ?? []) + ((node as? NSView)?.subviews ?? [])
+            for child in children {
+                if let found = matchCountLabel(in: child, visited: &visited) { return found }
+            }
+            return nil
+        }
+        func waitFor(_ stage: String, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            } while .now < deadline
+            XCTFail("Timed out: \(stage); selection \(String(describing: controls.matchPosition)), rows \(controls.grid?.table.numberOfRows ?? -1)")
+            throw CocoaError(.userCancelled)
+        }
+        func shows(_ count: Int) -> Bool {
+            var visited = Set<ObjectIdentifier>()
+            let value = matchCountLabel(in: host, visited: &visited)
+                ?? matchCountLabel(in: window, visited: &visited)
+            return value == String(localized: "Matches: \(count)", table: "Editor", bundle: Bundle(for: FileTab.self))
+        }
+        try await waitFor("initial grid") { controls.grid?.table.numberOfRows == 2 }
+        controls.presentFind()
+        controls.query = "cafe"
+        try await waitFor("accepted Find selection") { controls.matchPosition != nil } // Ensure the completed Find is available.
+        controls.showsReplace = true
+        try await waitFor("unfiltered count 3") { shows(3) }
+        controls.configuration.filters[0] = "Alpha" // Same query, invalidates the accepted projection.
+        try await waitFor("filtered count 2") { controls.grid?.table.numberOfRows == 1 && shows(2) }
+        controls.query = "not in this file"
+        try await waitFor("changed query count 0") { controls.matchPosition == nil && shows(0) }
     }
 
     func testLiteralReplaceUsesNonOverlappingOccurrencesAndPinnedFields() async throws {
@@ -609,7 +797,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let snapshot = try XCTUnwrap(parsed)
         let presentation = try await DelimitedTablePresentation.evaluate(
             source: original, index: snapshot.index, configuration: .init(filters: [0: "Shown"]))
-        XCTAssertEqual(presentation.rows, [1, 3])
+        XCTAssertEqual(Array(presentation.rows), [1, 3])
         var selected = DelimitedTablePresentation.Selection()
         selected.select(.init(row: 0, column: 1))
         selected.select(.init(row: 1, column: 3), adding: true)
@@ -624,7 +812,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
             let count = try await DelimitedTablePresentation.countOccurrences("cafe", in: scope, source: original, index: snapshot.index)
             XCTAssertEqual(count, expected)
         }
-        let matches = try await presentation.find("cafe", source: original, index: snapshot.index, columnCount: 4)
+        let matches = try await presentation.find("cafe", source: original, index: snapshot.index)
         let first = try await presentation.nextVisibleOccurrence("cafe", from: matches, at: .init(row: 0, column: 1),
                                                                   after: nil, selection: selected, source: original, index: snapshot.index)
         let hit = try XCTUnwrap(first)
@@ -672,7 +860,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let snapshot = try XCTUnwrap(load)
         let active = try await DelimitedTablePresentation.evaluate(source: snapshot.source, index: snapshot.index,
                                                                     configuration: .init())
-        let matches = try await active.find("cafe", source: snapshot.source, index: snapshot.index, columnCount: 2)
+        let matches = try await active.find("cafe", source: snapshot.source, index: snapshot.index)
         let previous = DelimitedTablePresentation.Occurrence(cell: initial.cell, range: NSRange(location: 0, length: 5))
         let continued = try await active.nextVisibleOccurrence("cafe", from: matches, at: .init(row: 0, column: 1),
                                                                 after: previous, selection: nil, source: snapshot.source, index: snapshot.index)
@@ -796,7 +984,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
             file.autoSaveSuspendedForClose = true
             defer { file.retireContent() }
             let loaded = try await file.delimitedSnapshot()
-            try await requireDelimitedEdit(file, .paste(clipboard, rows: [0, 1],
+            try await requireDelimitedEdit(file, .paste(clipboard, rows: .indexed([0, 1]),
                                                 origin: .init(row: onlyEmpty ? 1 : 0, column: 0), columns: 2),
                                          using: try XCTUnwrap(loaded))
             await file.save()
@@ -1443,7 +1631,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
             filters: [2: "unavailable"], sort: [.init(column: 2, ascending: true)]
         )
         let result = try await DelimitedTablePresentation.evaluate(source: source, index: index, configuration: stale)
-        XCTAssertEqual(result.rows, [1, 2])
+        XCTAssertEqual(Array(result.rows), [1, 2])
     }
 
     func testAcceptedColumnLayoutClearsOnlySettingsForDifferentFields() async throws {
@@ -1711,6 +1899,46 @@ final class DelimitedTablePresentationTests: XCTestCase {
         XCTAssertEqual(grid.table.numberOfRows, 0)
     }
 
+    func testConsecutiveCSVRowsKeepPhysicalScopeAndSelectionThroughFilterChanges() async throws {
+        let source = "Name,Group\r\nZ,other\r\nA,keep\r\nB,keep\r\nC,other\r\nD,keep-and-hide"
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        let all = try await DelimitedTablePresentation.evaluate(source: source, index: index, configuration: .init())
+        let identical = try await DelimitedTablePresentation.evaluate(
+            source: source, index: index, configuration: .init(filters: [1: "", 90: "invalid column"])
+        )
+        guard case .consecutive(let allRecords) = all.rows else { return XCTFail("Natural order needs no row array") }
+        XCTAssertEqual(allRecords, 1..<6)
+        XCTAssertEqual(identical.rows, all.rows)
+        let tied = "Name,Group\nA,x\nB,x\nC,x"
+        let tiedIndex = try await DelimitedTableIndex.parse(tied, preferred: .comma, selected: .comma)
+        let alreadySorted = try await DelimitedTablePresentation.evaluate(
+            source: tied, index: tiedIndex, configuration: .init(sort: [.init(column: 1, ascending: true)])
+        )
+        guard case .consecutive(let unchanged) = alreadySorted.rows else { return XCTFail("Stable equal keys keep natural order") }
+        XCTAssertEqual(unchanged, 1..<4)
+
+        let contiguous = DelimitedTablePresentation.Rows.consecutive(2..<4)
+        XCTAssertEqual(contiguous, .indexed([2, 3]))
+        XCTAssertEqual(contiguous.firstIndex(of: 3), 1)
+        XCTAssertNil(contiguous.firstIndex(of: 4))
+        let scope = DelimitedTablePresentation.FieldScope(rows: contiguous, columns: IndexSet(integer: 0), selection: nil)
+        XCTAssertFalse(scope.contains(.init(row: 1, column: 0), in: index))
+        XCTAssertTrue(scope.contains(.init(row: 3, column: 0), in: index))
+        let filtered = try await DelimitedTablePresentation.evaluate(
+            source: source, index: index, configuration: .init(filters: [1: "keep"])
+        )
+        XCTAssertEqual(Array(filtered.rows), [2, 3, 5])
+        var selection = DelimitedTablePresentation.Selection()
+        selection.select(.init(row: 1, column: 0), rows: 1..<4)
+        selection.remapRows(from: all.rows, to: contiguous)
+        XCTAssertEqual(selection.caret, .init(row: 0, column: 0))
+        XCTAssertEqual(selection.rows, IndexSet(integersIn: 0..<2))
+        selection.remapRows(from: contiguous, to: filtered.rows)
+        XCTAssertEqual(selection.rows, IndexSet(integersIn: 0..<2))
+        selection.remapRows(from: filtered.rows, to: all.rows)
+        XCTAssertEqual(selection.rows, IndexSet(integersIn: 1..<3))
+    }
+
     func testSortedAndFilteredRowsRetainSourceIdentityAndFindQuotedCells() async throws {
         let source = "Name,Group,Value\r\nItem 10,Équipe,blue\r\nItem 2,equipe,\"blue\r\nred\"\r\nItem 3,Other,blue\r\n"
         let index = try await DelimitedTableIndex.parse(source, preferred: .comma)
@@ -1720,16 +1948,16 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let ordered = try await DelimitedTablePresentation.evaluate(
             source: source, index: index, configuration: configuration
         )
-        XCTAssertEqual(ordered.rows, [2, 1])
-        let matches = try await ordered.find("red", source: source, index: index, columnCount: 3)
-        XCTAssertEqual(matches, [.init(row: 0, column: 2)])
+        XCTAssertEqual(Array(ordered.rows), [2, 1])
+        let matches = try await ordered.find("red", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: 2)])
         let original = source as NSString
         XCTAssertEqual(original.substring(with: index.records[2].source),
                        "Item 2,equipe,\"blue\r\nred\"\r\n")
         let reset = try await DelimitedTablePresentation.evaluate(
             source: source, index: index, configuration: .init()
         )
-        XCTAssertEqual(reset.rows, [1, 2, 3])
+        XCTAssertEqual(Array(reset.rows), [1, 2, 3])
     }
 
     func testCopyUsesSelectedCellsInDisplayOrderWithoutLosingQuotesOrLineBreaks() async throws {
@@ -1759,7 +1987,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         XCTAssertEqual(display.rows.count, 50_000)
         XCTAssertEqual(display.rows.first, 100_000)
         XCTAssertEqual(display.rows.last, 2)
-        let search = Task { try await display.find("Item", source: source, index: index, columnCount: 2) }
+        let search = Task { try await display.find("Item", source: source, index: index) }
         search.cancel()
         do {
             _ = try await search.value

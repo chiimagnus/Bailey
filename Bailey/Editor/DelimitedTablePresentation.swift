@@ -16,9 +16,78 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         }
     }
 
+    enum Rows: RandomAccessCollection, Equatable, Sendable {
+        case consecutive(Range<Int>)
+        case indexed([Int])
+
+        var startIndex: Int { 0 }
+        var endIndex: Int {
+            switch self {
+            case .consecutive(let records): records.count
+            case .indexed(let records): records.count
+            }
+        }
+
+        subscript(index: Int) -> Int {
+            switch self {
+            case .consecutive(let records): records[records.lowerBound + index]
+            case .indexed(let records): records[index]
+            }
+        }
+
+        func firstIndex(of record: Int) -> Int? {
+            switch self {
+            case .consecutive(let records): records.contains(record) ? record - records.lowerBound : nil
+            case .indexed(let records): records.firstIndex(of: record)
+            }
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.consecutive(let a), .consecutive(let b)): a == b || (a.isEmpty && b.isEmpty)
+            case (.indexed(let a), .indexed(let b)): a == b
+            default: lhs.count == rhs.count && lhs.elementsEqual(rhs)
+            }
+        }
+    }
+
     struct Cell: Hashable, Sendable {
         let row: Int
         let column: Int
+    }
+
+    struct Matches: RandomAccessCollection, Equatable, Sendable {
+        // Find only visits displayed columns. Every record contains at least
+        // one field, so maximumFields × maximumColumns fits in UInt32.
+        private var positions: [UInt32] = []
+        var startIndex: Int { positions.startIndex }
+        var endIndex: Int { positions.endIndex }
+
+        subscript(index: Int) -> Cell {
+            let position = Int(positions[index])
+            let width = DelimitedTableIndex.maximumColumns
+            return Cell(row: position / width, column: position % width)
+        }
+
+        fileprivate mutating func append(row: Int, column: Int) {
+            positions.append(UInt32(row * DelimitedTableIndex.maximumColumns + column))
+        }
+
+        func index(atOrAfter cell: Cell) -> Int {
+            guard cell.row >= 0 else { return startIndex }
+            guard cell.row < DelimitedTableIndex.maximumFields else { return endIndex }
+            let width = DelimitedTableIndex.maximumColumns
+            // Out-of-row caret columns mean the beginning of this row or
+            // the next row, preserving the original tuple insertion point.
+            let position = UInt32(cell.row * width + Swift.min(Swift.max(0, cell.column), width))
+            var low = startIndex, high = endIndex
+            while low < high {
+                let middle = low + (high - low) / 2
+                if positions[middle] < position { low = middle + 1 }
+                else { high = middle }
+            }
+            return low
+        }
     }
 
     struct Selection: Hashable, Sendable {
@@ -60,17 +129,35 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             }
         }
 
-        mutating func remapRows(from previous: [Int], to current: [Int]) {
+        mutating func remapRows(from previous: Rows, to current: Rows) {
             guard !blocks.isEmpty else { return }
-            let positions = Dictionary(uniqueKeysWithValues: current.enumerated().map { ($0.element, $0.offset) })
+            let positions: [Int: Int]?
+            switch current {
+            case .consecutive: positions = nil
+            case .indexed: positions = Dictionary(uniqueKeysWithValues: current.enumerated().lazy.map { ($0.element, $0.offset) })
+            }
+            func displayed(_ sourceRow: Int) -> Int? {
+                if let positions { return positions[sourceRow] }
+                return current.firstIndex(of: sourceRow)
+            }
             func project(_ cell: Cell?) -> Cell? {
-                guard let cell, previous.indices.contains(cell.row), let row = positions[previous[cell.row]] else { return nil }
+                guard let cell, previous.indices.contains(cell.row), let row = displayed(previous[cell.row]) else { return nil }
                 return Cell(row: row, column: cell.column)
             }
             blocks = blocks.compactMap { block in
                 var rows = IndexSet()
-                for row in block.rows where previous.indices.contains(row) {
-                    if let next = positions[previous[row]] { rows.insert(next) }
+                if case .consecutive(let old) = previous, case .consecutive(let new) = current {
+                    for selected in block.rows.rangeView where selected.lowerBound < old.count {
+                        let lower = max(old.lowerBound + selected.lowerBound, new.lowerBound)
+                        let upper = min(old.lowerBound + min(selected.upperBound, old.count), new.upperBound)
+                        if lower < upper {
+                            rows.insert(integersIn: (lower - new.lowerBound)..<(upper - new.lowerBound))
+                        }
+                    }
+                } else {
+                    for row in block.rows where previous.indices.contains(row) {
+                        if let next = displayed(previous[row]) { rows.insert(next) }
+                    }
                 }
                 return rows.isEmpty ? nil : Block(rows: rows, columns: block.columns)
             }
@@ -98,7 +185,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
     }
 
     struct FieldScope: Sendable {
-        let rows: [Int]?
+        let rows: Rows?
         let columns: IndexSet
         let selection: Selection?
 
@@ -135,24 +222,46 @@ nonisolated struct DelimitedTablePresentation: Sendable {
 
     let id = UUID()
     let configuration: Configuration
-    let rows: [Int]
+    let rows: Rows
 
     @concurrent static func evaluate(
         source: String, index: DelimitedTableIndex, configuration requested: Configuration
     ) async throws -> Self {
+        try Task.checkCancellation()
         let configuration = requested.restricted(to: index.columnCount)
+        let sourceRows = min(1, index.records.count)..<index.records.count
+        let filters = configuration.filters.filter { !$0.value.isEmpty }
+        if filters.isEmpty && configuration.sort.isEmpty {
+            return Self(configuration: requested, rows: .consecutive(sourceRows))
+        }
+
         let text = source as NSString
-        let start = min(1, index.records.count)
-        var rows: [Int] = []
-        rows.reserveCapacity(index.records.count - start)
-        for row in start..<index.records.count {
-            if row.isMultiple(of: 1024) { try Task.checkCancellation() }
-            if configuration.filters.allSatisfy({ column, query in
-                query.isEmpty || value(in: text, index: index, record: row, column: column)
-                    .range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-            }) {
-                rows.append(row)
+        var rows = Rows.consecutive(sourceRows)
+        if !filters.isEmpty {
+            var consecutive = sourceRows.lowerBound..<sourceRows.lowerBound
+            var scattered: [Int]?
+            for row in sourceRows {
+                if row.isMultiple(of: 1024) { try Task.checkCancellation() }
+                guard filters.allSatisfy({ column, query in
+                    value(in: text, index: index, record: row, column: column)
+                        .range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                }) else { continue }
+                if scattered != nil {
+                    scattered!.append(row)
+                } else if consecutive.isEmpty {
+                    consecutive = row..<(row + 1)
+                } else if consecutive.upperBound == row {
+                    consecutive = consecutive.lowerBound..<(row + 1)
+                } else {
+                    // Only the first actual gap requires storing row numbers.
+                    var records: [Int] = []
+                    records.reserveCapacity(sourceRows.count)
+                    records.append(contentsOf: consecutive)
+                    records.append(row)
+                    scattered = records
+                }
             }
+            rows = scattered.map(Rows.indexed) ?? .consecutive(consecutive)
         }
         if !configuration.sort.isEmpty {
             var decorated: [(row: Int, keys: [String])] = []
@@ -173,24 +282,69 @@ nonisolated struct DelimitedTablePresentation: Sendable {
                 }
                 return left.row < right.row
             }
-            rows = decorated.map(\.row)
+            switch rows {
+            case .consecutive(let records) where decorated.enumerated().allSatisfy({
+                $0.element.row == records.lowerBound + $0.offset
+            }):
+                break
+            default:
+                rows = .indexed(decorated.map(\.row))
+            }
         }
         try Task.checkCancellation()
         return Self(configuration: requested, rows: rows)
     }
 
+    /// Plain fields are already the exact displayed value. A quoted field
+    /// must still be decoded before offsets can refer to what the user edits.
+    private struct FieldSearch {
+        let text: NSString
+        let bounds: NSRange
+
+        init(text: NSString, bounds: NSRange? = nil) {
+            self.text = text
+            self.bounds = bounds ?? NSRange(location: 0, length: text.length)
+        }
+
+        init(_ field: DelimitedTableIndex.Field, in text: NSString) {
+            let raw = field.source
+            if field.contentRange(in: text).location == raw.location {
+                self.init(text: text, bounds: raw)
+            } else {
+                self.init(text: field.value(in: text) as NSString)
+            }
+        }
+
+        func countMatches(_ query: String, into total: inout Int) throws {
+            var offset = 0
+            while let match = firstMatch(query, from: offset) {
+                if total.isMultiple(of: 1024) { try Task.checkCancellation() }
+                total += 1
+                offset = NSMaxRange(match)
+            }
+        }
+
+        func firstMatch(_ query: String, from offset: Int = 0) -> NSRange? {
+            guard !query.isEmpty, (0..<bounds.length).contains(offset) else { return nil }
+            let found = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                   range: NSRange(location: bounds.location + offset, length: bounds.length - offset))
+            guard found.location != NSNotFound, found.length > 0 else { return nil }
+            return NSRange(location: found.location - bounds.location, length: found.length)
+        }
+    }
+
     @concurrent func find(
-        _ query: String, source: String, index: DelimitedTableIndex, columnCount: Int
-    ) async throws -> [Cell] {
-        guard !query.isEmpty else { return [] }
+        _ query: String, source: String, index: DelimitedTableIndex
+    ) async throws -> Matches {
+        guard !query.isEmpty else { return Matches() }
         let text = source as NSString
-        var matches: [Cell] = []
+        var matches = Matches()
         for (row, original) in rows.enumerated() {
             if row.isMultiple(of: 256) { try Task.checkCancellation() }
             let fields = index.fields(in: index.records[original])
-            for (column, field) in fields.prefix(columnCount).enumerated() {
-                if Self.firstMatch(query, in: field.value(in: text) as NSString) != nil {
-                    matches.append(Cell(row: row, column: column))
+            for (column, field) in fields.prefix(DelimitedTableIndex.maximumColumns).enumerated() {
+                if FieldSearch(field, in: text).firstMatch(query) != nil {
+                    matches.append(row: row, column: column)
                 }
             }
         }
@@ -198,23 +352,22 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         return matches
     }
 
-    // find returns matches in display row and column order.
-    static func matchIndex(atOrAfter cell: Cell, in matches: [Cell]) -> Int {
-        var low = 0, high = matches.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            let hit = matches[middle]
-            if (hit.row, hit.column) < (cell.row, cell.column) { low = middle + 1 }
-            else { high = middle }
-        }
-        return low
+    static func firstMatch(_ query: String, in value: NSString, from offset: Int = 0) -> NSRange? {
+        FieldSearch(text: value).firstMatch(query, from: offset)
     }
 
-    static func firstMatch(_ query: String, in value: NSString, from offset: Int = 0) -> NSRange? {
-        guard !query.isEmpty, (0..<value.length).contains(offset) else { return nil }
-        let found = value.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
-                                range: NSRange(location: offset, length: value.length - offset))
-        return found.location == NSNotFound || found.length == 0 ? nil : found
+    /// An accepted Find result already rules out every other visible field.
+    @concurrent func countVisibleOccurrences(
+        _ query: String, in matches: Matches, source: String, index: DelimitedTableIndex
+    ) async throws -> Int {
+        let source = source as NSString
+        var count = 0
+        for (step, match) in matches.enumerated() {
+            if step.isMultiple(of: 1024) { try Task.checkCancellation() }
+            guard let field = index.field(record: rows[match.row], column: match.column) else { continue }
+            try FieldSearch(field, in: source).countMatches(query, into: &count)
+        }
+        return count
     }
 
     @concurrent static func countOccurrences(
@@ -226,20 +379,14 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         try scope.visit(in: index) { row, columns in
             for column in columns {
                 guard let field = index.field(record: row, column: column) else { continue }
-                let value = field.value(in: source) as NSString
-                var offset = 0
-                while let match = firstMatch(query, in: value, from: offset) {
-                    if count.isMultiple(of: 1024) { try Task.checkCancellation() }
-                    count += 1
-                    offset = NSMaxRange(match)
-                }
+                try FieldSearch(field, in: source).countMatches(query, into: &count)
             }
         }
         return count
     }
 
     @concurrent func nextVisibleOccurrence(
-        _ query: String, from matches: [Cell], at caret: Cell?, after previous: Occurrence?,
+        _ query: String, from matches: Matches, at caret: Cell?, after previous: Occurrence?,
         selection: Selection?, source: String, index: DelimitedTableIndex
     ) async throws -> Occurrence? {
         guard !matches.isEmpty else { return nil }
@@ -248,7 +395,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             rows.firstIndex(of: occurrence.cell.row).map { Cell(row: $0, column: occurrence.cell.column) }
         }
         let continuation = caret == nil || caret == previousDisplay ? previous : nil
-        let starting = (caret ?? previousDisplay).map { Self.matchIndex(atOrAfter: $0, in: matches) } ?? 0
+        let starting = (caret ?? previousDisplay).map { matches.index(atOrAfter: $0) } ?? 0
         for step in 0..<matches.count {
             try Task.checkCancellation()
             let visible = matches[(starting + step) % matches.count]
@@ -256,7 +403,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             let actual = Cell(row: rows[visible.row], column: visible.column)
             guard let field = index.field(record: actual.row, column: actual.column) else { continue }
             let offset = continuation.flatMap { $0.cell == actual ? NSMaxRange($0.range) : nil } ?? 0
-            if let match = Self.firstMatch(query, in: field.value(in: text) as NSString, from: offset) {
+            if let match = FieldSearch(field, in: text).firstMatch(query, from: offset) {
                 return Occurrence(cell: actual, range: match)
             }
         }
