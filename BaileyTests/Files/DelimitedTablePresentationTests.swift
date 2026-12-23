@@ -595,6 +595,62 @@ final class DelimitedTablePresentationTests: XCTestCase {
         }
     }
 
+    func testLiteralFieldSearchPreservesUnicodeAndFieldRelativeOffsets() async throws {
+        let lines = [
+            ["Name", "Target", "Other"],
+            ["front", "Straße, then \"Straße\"\né", "中文👩🏾‍💻"],
+            ["plain", "Straße e\u{301} STRASSE", "\u{301}éb"],
+            ["boundary", "cross", "tail"],
+            ["last", "ab\u{fe0f}é", "é"],
+        ]
+        func encode(_ field: String) -> String {
+            guard field.contains(",") || field.contains("\"") || field.contains("\n")
+            else { return field }
+            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        let contents = lines.map { $0.map(encode).joined(separator: ",") }.joined(separator: "\r\n")
+        let source = (NSMutableString(string: contents).copy() as! NSString) as String
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        let presentation = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+                                                                         configuration: .init())
+        let scope = DelimitedTablePresentation.FieldScope(rows: presentation.rows,
+            columns: IndexSet(integersIn: 0..<index.columnCount), selection: nil)
+        for query in ["é", "e\u{301}", "Straße", "STRASSE", "\"", "中文", "👩🏾‍💻", "cross,tail", "tail\r\nlast", "\u{301}"] {
+            var cells: [DelimitedTablePresentation.Cell] = []
+            var occurrences: [DelimitedTablePresentation.Occurrence] = []
+            for (offset, row) in lines.dropFirst().enumerated() {
+                for (column, field) in row.enumerated() {
+                    let value = field as NSString
+                    var start = 0
+                    var foundCell = false
+                    while start < value.length {
+                        let range = value.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                                range: NSRange(location: start, length: value.length - start))
+                        guard range.location != NSNotFound, range.length > 0 else { break }
+                        if !foundCell { cells.append(.init(row: offset, column: column)); foundCell = true }
+                        occurrences.append(.init(cell: .init(row: offset + 1, column: column), range: range))
+                        start = NSMaxRange(range)
+                    }
+                }
+            }
+            let found = try await presentation.find(query, source: source, index: index, columnCount: index.columnCount)
+            XCTAssertEqual(found, cells, query)
+            let count = try await DelimitedTablePresentation.countOccurrences(query, in: scope, source: source, index: index)
+            XCTAssertEqual(count, occurrences.count, query)
+            guard let firstCell = cells.first,
+                  let first = occurrences.first else { continue }
+            let next = try await presentation.nextVisibleOccurrence(query, from: found,
+                at: firstCell, after: nil, selection: nil, source: source, index: index)
+            XCTAssertEqual(next, first, query)
+            if occurrences.count > 1 {
+                let following = try await presentation.nextVisibleOccurrence(query, from: found,
+                    at: firstCell, after: next, selection: nil, source: source, index: index)
+                XCTAssertEqual(following, occurrences[1], query)
+            }
+        }
+    }
+
     func testLiteralReplaceUsesNonOverlappingOccurrencesAndPinnedFields() async throws {
         let original = "Name,Left,Keep,Right\r\nShown,Café CAFÉ,\" K \",\"left\r\nright\"\n"
             + "Hidden,CAFÉ,do not touch,CAFÉ\rShown,Cafe,wider,\"Cafe\u{301}\""

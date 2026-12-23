@@ -179,6 +179,35 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         return Self(configuration: requested, rows: rows)
     }
 
+    /// Plain fields are already the exact displayed value. A quoted field
+    /// must still be decoded before offsets can refer to what the user edits.
+    private struct FieldSearch {
+        let text: NSString
+        let bounds: NSRange
+
+        init(text: NSString, bounds: NSRange? = nil) {
+            self.text = text
+            self.bounds = bounds ?? NSRange(location: 0, length: text.length)
+        }
+
+        init(_ field: DelimitedTableIndex.Field, in text: NSString) {
+            let raw = field.source
+            if field.contentRange(in: text).location == raw.location {
+                self.init(text: text, bounds: raw)
+            } else {
+                self.init(text: field.value(in: text) as NSString)
+            }
+        }
+
+        func firstMatch(_ query: String, from offset: Int = 0) -> NSRange? {
+            guard !query.isEmpty, (0..<bounds.length).contains(offset) else { return nil }
+            let found = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                   range: NSRange(location: bounds.location + offset, length: bounds.length - offset))
+            guard found.location != NSNotFound, found.length > 0 else { return nil }
+            return NSRange(location: found.location - bounds.location, length: found.length)
+        }
+    }
+
     @concurrent func find(
         _ query: String, source: String, index: DelimitedTableIndex, columnCount: Int
     ) async throws -> [Cell] {
@@ -189,7 +218,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             if row.isMultiple(of: 256) { try Task.checkCancellation() }
             let fields = index.fields(in: index.records[original])
             for (column, field) in fields.prefix(columnCount).enumerated() {
-                if Self.firstMatch(query, in: field.value(in: text) as NSString) != nil {
+                if FieldSearch(field, in: text).firstMatch(query) != nil {
                     matches.append(Cell(row: row, column: column))
                 }
             }
@@ -211,10 +240,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
     }
 
     static func firstMatch(_ query: String, in value: NSString, from offset: Int = 0) -> NSRange? {
-        guard !query.isEmpty, (0..<value.length).contains(offset) else { return nil }
-        let found = value.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
-                                range: NSRange(location: offset, length: value.length - offset))
-        return found.location == NSNotFound || found.length == 0 ? nil : found
+        FieldSearch(text: value).firstMatch(query, from: offset)
     }
 
     @concurrent static func countOccurrences(
@@ -226,9 +252,9 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         try scope.visit(in: index) { row, columns in
             for column in columns {
                 guard let field = index.field(record: row, column: column) else { continue }
-                let value = field.value(in: source) as NSString
+                let fieldSearch = FieldSearch(field, in: source)
                 var offset = 0
-                while let match = firstMatch(query, in: value, from: offset) {
+                while let match = fieldSearch.firstMatch(query, from: offset) {
                     if count.isMultiple(of: 1024) { try Task.checkCancellation() }
                     count += 1
                     offset = NSMaxRange(match)
@@ -256,7 +282,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             let actual = Cell(row: rows[visible.row], column: visible.column)
             guard let field = index.field(record: actual.row, column: actual.column) else { continue }
             let offset = continuation.flatMap { $0.cell == actual ? NSMaxRange($0.range) : nil } ?? 0
-            if let match = Self.firstMatch(query, in: field.value(in: text) as NSString, from: offset) {
+            if let match = FieldSearch(field, in: text).firstMatch(query, from: offset) {
                 return Occurrence(cell: actual, range: match)
             }
         }
