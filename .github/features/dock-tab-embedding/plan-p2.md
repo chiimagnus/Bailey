@@ -4,7 +4,7 @@
 
 ## 方案
 
-当前 [Project.focusedTab](../../../Bailey/Workspace/Project.swift) 取外层 selected 的内容 ID；`shiftPanel`／[主菜单数字位置](../../../Bailey/App/BaileyApp.swift) 使用 `dock.tabOrder`；[`TabSwitcherController.cycle`](../../../Bailey/UI/Panes/TabSwitcherView.swift) 则使用 `tabsByRecency` 中的每个 `PaneTab`。不能只改一个列表，也不能把组合的最近子成员 UUID 当作组合身份。沿 P1 外层条目提供同一份可选工作标签投影和成员定位：顺序、位置及 MRU 以外层身份去重；现有内容级最近顺序只用于真正需要内容的调用，不复制一份 MRU 状态。
+[Project.focusedTab](../../../Bailey/Workspace/Project.swift) 使用活动成员处理正文命令；前后切换、[数字位置](../../../Bailey/App/BaileyApp.swift)和[最近标签](../../../Bailey/UI/Panes/TabSwitcherView.swift)共用一份外层工作条目。最近成员只用于排列候选和选择预览，不冒充组合身份，也不另存一份最近顺序。
 
 窗口仍只持有分屏、工具位置及必要的外层结构；`Project` 持有当前项目工作成员及其组合排列／选择差异，`PaneTab` 保持唯一内容所有者。混合组合引用窗口的已有工具位置，而不是把工具或另一个项目的 `PaneTab` 再放一份到窗口布局。仅工作成员的组合也只在所属项目存在。另一个项目不存在对应成员时呈现该窗有效工具或其普通 Dock 内容，不空指、不拆掉其他项目的内容。
 
