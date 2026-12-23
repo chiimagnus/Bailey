@@ -1572,6 +1572,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("project/neighbor.swift", text: "let untouched = true\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: file.deletingLastPathComponent())
@@ -1610,7 +1611,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         draft.typeText("P4T5 UNSAVED FORM")
         XCTAssertEqual(draft.value as? String, "P4T5 UNSAVED FORM")
 
-        WorkspaceUITestSupport.fileTab(file, in: window).click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(
+            WorkspaceUITestSupport.fileTab(file, in: window), id: "bailey.tab.file", in: window
+        ).click()
         XCTAssertEqual(window.textViews.firstMatch.value as? String, "let untouched = true\n")
         let browserTab = window.buttons["P4T5 Browser Page"]
         XCTAssertTrue(browserTab.waitForExistence(timeout: 15))

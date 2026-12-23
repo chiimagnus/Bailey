@@ -217,9 +217,11 @@ final class FindWidgetUITests: XCTestCase {
         let editor = window.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", "# First needle")).firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         WorkspaceUITestSupport.fileTab(file, in: window).rightClick()
-        let sideBySide = app.menuItems["Show Side by Side"]
-        XCTAssertTrue(sideBySide.waitForExistence(timeout: 5))
-        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
+        let sideBySide = window.menuItems["Show Side by Side"]
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(sideBySide.waitForExistence(timeout: 5))
+            sideBySide.click()
+        }
         let reader = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(reader.waitForExistence(timeout: 10))
         // The compact Find layout hides its result count below 326pt of reader width.

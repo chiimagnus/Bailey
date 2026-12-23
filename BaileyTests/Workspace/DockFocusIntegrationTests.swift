@@ -54,10 +54,9 @@ final class DockFocusIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let root = NSView(frame: bounds)
-        let reader = DockGroupFocusView(groupID: workGroup.id)
+        let reader = DockPressView(frame: .zero)
         reader.frame = NSRect(x: 250, y: 0, width: 390, height: 420)
-        reader.focusesEmptySpace = false
-        reader.bodyPress = { _, window in
+        reader.preparePress = { _, window in
             { manager.activateDockBody(.tab(tab.id), in: workGroup.id, project: project,
                                        window: window, fromPress: true) }
         }
@@ -332,10 +331,10 @@ final class DockFocusIntegrationTests: XCTestCase {
         defer { window.close() }
         let root = NSView(frame: bounds)
         let oldEditor = NSTextView(frame: NSRect(x: 12, y: 200, width: 140, height: 45))
-        let group = DockGroupFocusView(groupID: UUID())
+        let group = DockGroupFocusView(frame: .zero)
         group.frame = NSRect(x: 180, y: 0, width: 380, height: 280)
         group.canFocus = { true }
-        group.isActive = true
+        group.wantsFocus = true
         let input = NSTextField(frame: NSRect(x: 20, y: 190, width: 260, height: 28))
         group.addSubview(input)
         root.addSubview(oldEditor)
@@ -373,7 +372,6 @@ final class DockFocusIntegrationTests: XCTestCase {
         manager.addLocalFolders([root])
         let project = try XCTUnwrap(manager.selectedProject)
         project.dock.select(.files)
-        let filesGroup = try XCTUnwrap(project.dock.group(containing: .files))
 
         let bounds = NSRect(x: 0, y: 0, width: 640, height: 420)
         let window = NSWindow(contentRect: bounds, styleMask: [.titled],
@@ -381,12 +379,12 @@ final class DockFocusIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let content = NSView(frame: bounds)
-        let otherGroup = DockGroupFocusView(groupID: UUID())
+        let otherGroup = DockGroupFocusView(frame: .zero)
         otherGroup.frame = bounds
         let unrelatedTree = TreeKeyboardView(frame: .init(x: 20, y: 20, width: 50, height: 50))
         otherGroup.addSubview(unrelatedTree)
         content.addSubview(otherGroup)
-        let activeGroup = DockGroupFocusView(groupID: filesGroup.id)
+        let activeGroup = DockGroupFocusView(frame: .zero)
         activeGroup.frame = bounds
         content.addSubview(activeGroup)
         window.contentView = content
@@ -415,17 +413,10 @@ final class DockFocusIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let root = NSView(frame: bounds)
-        let targetID = UUID()
-        let target = DockGroupFocusView(groupID: targetID)
+        let target = DockGroupFocusView(frame: .zero)
         target.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
-        target.isActive = true
-        target.focusesEmptySpace = false
-        target.canFocus = { false }
-        let other = DockGroupFocusView(groupID: UUID())
+        let other = DockGroupFocusView(frame: .zero)
         other.frame = NSRect(x: 900, y: 0, width: 900, height: 700)
-        other.isActive = false
-        other.focusesEmptySpace = false
-        other.canFocus = { false }
         let host = NSHostingView(rootView: TerminalFindBar(find: terminal.find))
         host.frame = NSRect(x: 0, y: 620, width: 900, height: 80)
         target.addSubview(host)

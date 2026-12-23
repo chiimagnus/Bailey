@@ -630,24 +630,24 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         manager.attach(to: window)
         window.orderFront(nil)
         defer { window.contentView = nil; window.close() }
-        func readers(_ view: NSView) -> [DockGroupFocusView] {
-            (view as? DockGroupFocusView).map { [$0] } ?? view.subviews.flatMap(readers)
-        }
         try await wait {
             host.layoutSubtreeIfNeeded()
-            return readers(host).contains { $0.groupID == filesGroup.id && $0.bodyPress != nil }
+            return self.find(DockPressView.self, in: host)?.preparePress != nil
         }
-        let reader = try XCTUnwrap(readers(host).first { $0.groupID == filesGroup.id })
+        let reader = try XCTUnwrap(find(DockPressView.self, in: host))
+        let filesFrame = try XCTUnwrap(DockLayout(project.dock.root, in: reader.bounds).panes
+            .first(where: { $0.id == filesGroup.id })?.frame)
+        let point = CGPoint(x: filesFrame.midX, y: filesFrame.midY)
         XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false, holdingControl: true))
         // The native reader also observes events over the floating switcher.
-        XCTAssertNil(reader.bodyPress?(CGPoint(x: 10, y: 10), window))
+        XCTAssertNil(reader.preparePress?(point, window))
         XCTAssertEqual(project.dock.activeGroupID, originalGroup)
         XCTAssertEqual(project.selectedTabID, tabs.last?.id)
         XCTAssertTrue(manager.tabSwitcher.isPresented)
         manager.tabSwitcher.finish()
         XCTAssertEqual(project.selectedTabID, tabs.first?.id)
         XCTAssertFalse(manager.tabSwitcher.isPresented)
-        XCTAssertTrue(try XCTUnwrap(reader.bodyPress?(CGPoint(x: 10, y: 10), window))())
+        try XCTUnwrap(reader.preparePress?(point, window))()
         XCTAssertEqual(project.dock.activeGroupID, filesGroup.id)
     }
 
@@ -838,20 +838,20 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         print("DOCK_VISUAL initial=\(initiallyActive) native=\(window.isKeyWindow)")
         XCTAssertGreaterThan(initiallyActive, 0.14, "The displayed CSV tab must have an accent fill")
         host.rootView = view(.inactive, appearsActive: false)
-        try await wait { layout(); return !focus.isActive }
+        try await wait { (try? tint()).map { $0 < initiallyActive - 0.08 } == true }
         let inactive = try tint()
         XCTAssertLessThan(inactive, initiallyActive - 0.08)
         host.rootView = view(.key, appearsActive: false)
-        try await wait { layout(); return focus.isActive }
+        try await wait { (try? tint()).map { $0 > inactive + 0.08 } == true }
         let restored = try tint()
         XCTAssertGreaterThan(restored, inactive + 0.08)
         XCTAssertEqual(restored, initiallyActive, accuracy: 0.04)
         XCTAssertFalse(focus.canFocus?() ?? true)
         project.dock.select(.files)
-        try await wait { layout(); return !focus.isActive }
+        try await wait { (try? tint()).map { $0 < restored - 0.08 } == true }
         XCTAssertLessThan(try tint(), restored - 0.08)
         project.selectTab(tab.id)
-        try await wait { layout(); return focus.isActive }
+        try await wait { (try? tint()).map { abs($0 - restored) < 0.04 } == true }
         XCTAssertEqual(try tint(), restored, accuracy: 0.04)
         XCTAssertEqual(project.dock.activeGroupID, group.id)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Name,Value\nAlpha,25\n")
@@ -1172,35 +1172,33 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         manager.attach(to: window)
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
-        func reader(in view: NSView) -> DockGroupFocusView? {
-            if let reader = view as? DockGroupFocusView, reader.groupID == group.id { return reader }
-            return view.subviews.lazy.compactMap { reader(in: $0) }.first
-        }
         try await wait {
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            return (reader(in: host)?.bounds.height ?? 0) > 100
+            return (self.find(DockPressView.self, in: host)?.bounds.height ?? 0) > 100
         }
-        let scope = try XCTUnwrap(reader(in: host))
-        let metrics = DockMetrics(scale: AppSettings.shared.interfaceChromeScale)
-        let layout = DockCompositionLayout(composition,
-            in: CGRect(x: 0, y: 0, width: scope.bounds.width, height: scope.bounds.height - scope.headerHeight),
-            metrics: metrics, collapsed: [])
+        let reader = try XCTUnwrap(find(DockPressView.self, in: host))
+        let frame = try XCTUnwrap(DockLayout(project.dock.root, in: reader.bounds).panes
+            .first(where: { $0.id == group.id })?.frame)
+        let metrics = DockMetrics.standard
+        let body = frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
+        let layout = DockCompositionLayout(composition, in: CGRect(origin: .zero, size: body.size),
+                                           metrics: metrics, collapsed: [])
         let sourceSection = try XCTUnwrap(layout.members.first { $0.id == source })
         let previewSection = try XCTUnwrap(layout.members.first { $0.id == preview })
-        func midpoint(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
-        XCTAssertNil(scope.bodyPress?(midpoint(sourceSection.header), window))
+        func point(_ rect: CGRect) -> CGPoint { CGPoint(x: body.minX + rect.midX, y: body.minY + rect.midY) }
+        XCTAssertNil(reader.preparePress?(point(sourceSection.header), window))
         let divider = try XCTUnwrap(layout.dividers.first)
-        XCTAssertNil(scope.bodyPress?(midpoint(divider.frame), window))
+        XCTAssertNil(reader.preparePress?(point(divider.frame), window))
         XCTAssertEqual(project.dock.activeMember, .git)
-        let sourcePress = try XCTUnwrap(scope.bodyPress?(midpoint(sourceSection.body), window))
-        XCTAssertTrue(sourcePress())
+        let sourcePress = try XCTUnwrap(reader.preparePress?(point(sourceSection.body), window))
+        sourcePress()
         XCTAssertEqual(project.dock.activeMember, source)
-        XCTAssertTrue(try XCTUnwrap(scope.bodyPress?(midpoint(previewSection.body), window))())
+        try XCTUnwrap(reader.preparePress?(point(previewSection.body), window))()
         XCTAssertEqual(project.dock.activeMember, preview)
         XCTAssertTrue(project.focusedTab === tab)
         XCTAssertTrue(project.dock.setMemberCollapsed(source, in: composition.id, collapsed: true))
-        XCTAssertFalse(sourcePress())
+        sourcePress()
         XCTAssertEqual(project.dock.activeMember, preview)
         XCTAssertFalse(project.dock.isMemberVisible(source))
     }
@@ -1557,9 +1555,20 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let originalStrips = strips(host)
         let originalEditor = try XCTUnwrap(file.editorView)
         let originalRoot = project.dock.root
+        let originalPanes = DockLayout(originalRoot, in: host.bounds).panes.sorted { $0.frame.midX < $1.frame.midX }
+        let originalReaders = readers(host).sorted {
+            $0.convert($0.bounds, to: host).midX < $1.convert($1.bounds, to: host).midX
+        }
+        XCTAssertEqual(originalPanes.count, originalReaders.count)
+        func showsOnlyUnfoldedGroups(_ hidden: Set<UUID>) -> Bool {
+            let expected = zip(originalPanes, originalReaders).compactMap { pane, reader in
+                hidden.contains(pane.id) ? nil : ObjectIdentifier(reader)
+            }
+            let visible = readers(host).filter { $0.convert($0.bounds, to: host).intersects(host.bounds) }
+            return Set(visible.map(ObjectIdentifier.init)) == Set(expected)
+        }
         func verifyHeaderGeometry() throws {
             let metrics = DockMetrics(scale: settings.interfaceChromeScale)
-            XCTAssertTrue(readers(host).allSatisfy { abs($0.headerHeight - metrics.headerHeight) < 1 })
             let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
             let left = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.left"))
             let right = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.right"))
@@ -1591,11 +1600,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             let hidden = project.dock.hiddenGroupIDs
             try await wait {
                 layout()
-                let visible = readers(host).filter { reader in
-                    reader.convert(reader.bounds, to: host).intersects(host.bounds)
-                }
-                return Set(visible.map(\.groupID)) == Set(originalRoot.groups.map(\.id)).subtracting(hidden)
-                    && strips(host).count == originalStrips.count
+                return showsOnlyUnfoldedGroups(hidden) && strips(host).count == originalStrips.count
             }
             XCTAssertTrue(originalStrips.allSatisfy { original in strips(host).contains { $0 === original } })
             XCTAssertTrue(file.editorView === originalEditor)
@@ -1613,8 +1618,9 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 window.setContentSize(NSSize(width: width, height: 700))
                 try await wait {
                     layout()
-                    return abs(host.bounds.width - width) < 1 && readers(host).count == 3
-                        && readers(host).allSatisfy { abs($0.headerHeight - metrics.headerHeight) < 1 }
+                    let left = dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.left")
+                    guard let frame = left?.value(forKey: "accessibilityFrame") as? NSRect else { return false }
+                    return abs(host.bounds.width - width) < 1 && abs(frame.width - metrics.itemHeight) < 1
                 }
                 try verifyHeaderGeometry()
                 for side in [DockSide.left, .right, .left, .right] {
@@ -1622,8 +1628,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                     let hidden = project.dock.hiddenGroupIDs
                     try await wait {
                         layout()
-                        let visible = readers(host).filter { $0.convert($0.bounds, to: host).intersects(host.bounds) }
-                        return Set(visible.map(\.groupID)) == Set(originalRoot.groups.map(\.id)).subtracting(hidden)
+                        return showsOnlyUnfoldedGroups(hidden)
                     }
                     try verifyHeaderGeometry()
                     XCTAssertTrue(originalStrips.allSatisfy { original in strips(host).contains { $0 === original } })

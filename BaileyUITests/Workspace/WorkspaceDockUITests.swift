@@ -3360,6 +3360,52 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "let value = 1\n")
     }
 
+    func testClickingBrowsedMarkdownSourceAndPreviewTransfersCommandsFromFiles() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "# Markdown source\n\nClick inside the TextKit view.\n"
+        let file = try fixture.file("source.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.click()
+
+        let sourceTab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(sourceTab.waitForExistence(timeout: 12))
+        let editor = window.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Markdown source")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        let find = window.textFields["bailey.find.query"]
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertFalse(find.exists, "Browsing must leave the command target with Files")
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.3)).click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText("# Source received keyboard input")
+        XCTAssertEqual(window.textViews.firstMatch.value as? String,
+                       "# Source received keyboard input", "The click must first transfer actual TextKit input")
+        app.typeKey("s", modifierFlags: .command)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: file, encoding: .utf8)) == "# Source received keyboard input"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed,
+                       "The same body click must transfer both TextKit input and Dock commands to the source")
+
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 12))
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertFalse(find.exists, "Clicking Files must not leave Markdown as the command target")
+        let readerFrame = preview.frame
+        XCTAssertTrue(window.frame.contains(CGPoint(x: readerFrame.midX, y: readerFrame.midY)))
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertTrue(find.waitForExistence(timeout: 8), "Clicking the preview must route Find to the reader")
+    }
+
     func testDockFocusHandoffNeverSendsKeysToHiddenEditor() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("project/a-first.swift", text: "first file\n")
