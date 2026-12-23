@@ -1536,8 +1536,12 @@ nonisolated struct DiffComputation {
     }
 
     /// Save conflicts and a normalized Review beside the raw editor only use Unified.
-    static func unifiedReview(core: DiffCore, revealedLines: [Range<Int>]? = nil) -> DiffSideDocument {
-        buildUnified(blocks: DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines),
+    /// Any reused rows must come from this exact core.
+    static func unifiedReview(
+        core: DiffCore, revealedLines: [Range<Int>]? = nil, priorUnifiedRows: [DiffRow]? = nil
+    ) -> DiffSideDocument {
+        buildUnified(blocks: DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines,
+                                        priorUnifiedRows: priorUnifiedRows),
                      oldLines: core.oldLines, newLines: core.newLines,
                      oldMissingNewline: core.oldMissingNewline,
                      newMissingNewline: core.newMissingNewline,
@@ -1545,9 +1549,12 @@ nonisolated struct DiffComputation {
     }
 
     /// Revealed ranges are anchored to the immutable original file.
-    /// Pass nil to disable folding entirely.
-    static func review(core: DiffCore, revealedLines: [Range<Int>]?) -> DiffComputation {
-        let blocks = DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines)
+    /// Pass nil to disable folding entirely. Reused rows must be from this core.
+    static func review(
+        core: DiffCore, revealedLines: [Range<Int>]?, priorUnifiedRows: [DiffRow]? = nil
+    ) -> DiffComputation {
+        let blocks = DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines,
+                                priorUnifiedRows: priorUnifiedRows)
         let unified = buildUnified(
             blocks: blocks, oldLines: core.oldLines, newLines: core.newLines,
             oldMissingNewline: core.oldMissingNewline,
@@ -1742,15 +1749,26 @@ nonisolated struct DiffComputation {
         }
         var items: [Item] = []
 
-        init(ops: [DiffLineOp], oldLines: DiffSourceLines, newLines: DiffSourceLines) {
+        init(
+            ops: [DiffLineOp], oldLines: DiffSourceLines, newLines: DiffSourceLines,
+            priorUnifiedRows: [DiffRow]? = nil
+        ) {
+            var remaining = priorUnifiedRows.map { $0[...] }
             var pending = Block()
             func flush() {
                 if !pending.deletes.isEmpty || !pending.inserts.isEmpty {
-                    let ranges = DiffComputation.blockEmphasis(
-                        pending, oldLines: oldLines, newLines: newLines
-                    )
-                    pending.oldEmphasis = ranges.old
-                    pending.newEmphasis = ranges.new
+                    if let old = Self.take(pending.deletes, old: true, from: &remaining),
+                       let new = Self.take(pending.inserts, old: false, from: &remaining) {
+                        pending.oldEmphasis = old
+                        pending.newEmphasis = new
+                    } else {
+                        remaining = nil
+                        let ranges = DiffComputation.blockEmphasis(
+                            pending, oldLines: oldLines, newLines: newLines
+                        )
+                        pending.oldEmphasis = ranges.old
+                        pending.newEmphasis = ranges.new
+                    }
                     items.append(.block(pending))
                     pending = Block()
                 }
@@ -1768,6 +1786,28 @@ nonisolated struct DiffComputation {
                 }
             }
             flush()
+        }
+
+        // Changed rows never fold. The accepted Unified layout has one
+        // continuous walk: each block's removals, then its additions.
+        private static func take(
+            _ lines: [Int], old: Bool, from remaining: inout ArraySlice<DiffRow>?
+        ) -> [Int: [NSRange]]? {
+            guard var input = remaining else { return nil }
+            remaining = nil
+            var result: [Int: [NSRange]] = [:]
+            for line in lines {
+                if Task.isCancelled { return nil }
+                while let row = input.first, row.kind == .context || row.kind == .collapsed {
+                    input.removeFirst()
+                }
+                guard let row = input.popFirst(), row.kind == (old ? .removed : .added),
+                      (old ? row.oldLine : row.newLine) == line + 1 else { return nil }
+                let ranges = row.emphasis
+                if !ranges.isEmpty { result[line] = ranges }
+            }
+            remaining = input
+            return result
         }
     }
 
