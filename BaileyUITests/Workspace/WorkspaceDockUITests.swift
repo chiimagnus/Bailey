@@ -3369,6 +3369,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
         XCTAssertEqual(app.windows.firstMatch.title, "Accent workspace",
                        "Settings must return to the workspace before checking its Dock accent")
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.8)).hover()
         expect(csvTab, inactive: [files, projects], "Restored from Settings without clicking a tab")
         XCTAssertEqual(try String(contentsOf: csv, encoding: .utf8), "Name,Value\nAlpha,25\nBeta,30\n")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "let value = 1\n")
