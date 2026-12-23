@@ -924,7 +924,7 @@ nonisolated enum DiffIntraline {
 
     /// A token is a run of alphanumerics (plus `_`), a run of spaces/tabs, or
     /// a single other character. Ranges are UTF-16, line-relative.
-    private static func tokenize(_ line: Substring) -> [(text: Substring, range: NSRange)] {
+    private static func tokenize(_ line: Substring) -> [(text: Substring, range: NSRange)]? {
         var tokens: [(Substring, NSRange)] = []
         var utf16Offset = 0
         var index = line.startIndex
@@ -936,6 +936,8 @@ nonisolated enum DiffIntraline {
         }
 
         while index < line.endIndex {
+            // That another token begins is enough to decline word emphasis.
+            guard tokens.count < tokenLimit else { return nil }
             let start = index
             let startOffset = utf16Offset
             let tokenKind = kind(line[index])
@@ -959,10 +961,8 @@ nonisolated enum DiffIntraline {
     /// lines (token counts are small).
     static func diff(old: Substring, new: Substring) -> DiffIntralineResult? {
         guard !old.utf8.elementsEqual(new.utf8) else { return nil }
-        let oldTokens = tokenize(old)
-        let newTokens = tokenize(new)
-        guard oldTokens.count <= tokenLimit, newTokens.count <= tokenLimit,
-              !oldTokens.isEmpty, !newTokens.isEmpty, !Task.isCancelled
+        guard let oldTokens = tokenize(old), !oldTokens.isEmpty,
+              let newTokens = tokenize(new), !newTokens.isEmpty, !Task.isCancelled
         else { return nil }
 
         let oldTexts = oldTokens.map(\.text)

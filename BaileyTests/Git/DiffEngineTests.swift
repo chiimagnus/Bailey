@@ -108,6 +108,30 @@ final class DiffEngineTests: DiffEngineFixture {
         }
     }
 
+    func testIntralineTokenLimitPreservesUnicodeRangesAndLongGroupedWords() throws {
+        let prefix = String(repeating: ".", count: 399)
+        let old = prefix + "🧑‍💻"
+        let new = prefix + "音"
+        let accepted = try XCTUnwrap(DiffIntraline.diff(old: old[...], new: new[...]))
+        XCTAssertEqual(accepted.oldRanges, [NSRange(location: 399, length: 5)])
+        XCTAssertEqual(accepted.newRanges, [NSRange(location: 399, length: 1)])
+        XCTAssertNil(DiffIntraline.diff(old: (old + "!")[...], new: new[...]))
+        XCTAssertNil(DiffIntraline.diff(old: old[...], new: (new + "?")[...]))
+        XCTAssertNil(DiffIntraline.diff(old: old[...], new: old[...]))
+
+        let combinedA = prefix + "a\u{0301}"
+        let combinedE = prefix + "e\u{0301}"
+        let composed = try XCTUnwrap(DiffIntraline.diff(old: combinedA[...], new: combinedE[...]))
+        XCTAssertEqual(composed.oldRanges, [NSRange(location: 399, length: 2)])
+        XCTAssertEqual(composed.newRanges, [NSRange(location: 399, length: 2)])
+
+        // A long run of letters is one token, not one token per UTF-16 unit.
+        let grouped = String(repeating: "界", count: 32_768) + " "
+        let long = try XCTUnwrap(DiffIntraline.diff(old: (grouped + "🧑‍💻")[...], new: (grouped + "的")[...]))
+        XCTAssertEqual(long.oldRanges, [NSRange(location: 32_769, length: 5)])
+        XCTAssertEqual(long.newRanges, [NSRange(location: 32_769, length: 1)])
+    }
+
     func testSharedTokenIntralineBoundaryKeepsExactEmphasis() throws {
         for tokenCount in [399, 400, 401] {
             let changedCount = tokenCount / 2
