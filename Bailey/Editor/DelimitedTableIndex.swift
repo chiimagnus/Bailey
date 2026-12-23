@@ -52,10 +52,26 @@ nonisolated struct DelimitedTableIndex: Sendable {
     }
 
     struct Record: Sendable {
-        let source: NSRange
-        let lineEndingLength: Int
-        fileprivate let fieldIndices: Range<Int>
-        var fieldCount: Int { fieldIndices.count }
+        // The accepted source has at most 32 Mi UTF-16 units. The high two
+        // bits store only the 0, 1 or 2 units of its actual terminator.
+        private let startAndEnding: UInt32
+        private let length: UInt32
+        private let firstField: UInt32
+        private let afterLastField: UInt32
+
+        fileprivate init(start: Int, end: Int, endingLength: Int, fieldIndices: Range<Int>) {
+            startAndEnding = UInt32(start) | (UInt32(endingLength) << 30)
+            length = UInt32(end - start)
+            firstField = UInt32(fieldIndices.lowerBound)
+            afterLastField = UInt32(fieldIndices.upperBound)
+        }
+
+        var source: NSRange {
+            NSRange(location: Int(startAndEnding & 0x3fff_ffff), length: Int(length))
+        }
+        var lineEndingLength: Int { Int(startAndEnding >> 30) }
+        fileprivate var fieldIndices: Range<Int> { Int(firstField)..<Int(afterLastField) }
+        var fieldCount: Int { Int(afterLastField - firstField) }
     }
 
     enum Problem: Equatable, Sendable {
@@ -285,8 +301,7 @@ nonisolated struct DelimitedTableIndex: Sendable {
                 issue = Issue(problem: .unevenColumns(expected: first.fieldIndices.count, actual: indices.count),
                               line: recordLine, column: 1)
             }
-            records.append(Record(source: NSRange(location: recordStart, length: end - recordStart),
-                                  lineEndingLength: endingLength, fieldIndices: indices))
+            records.append(Record(start: recordStart, end: end, endingLength: endingLength, fieldIndices: indices))
             recordStart = end
             fieldStart = end
             recordFirstField = fields.count

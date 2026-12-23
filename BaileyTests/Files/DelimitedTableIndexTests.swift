@@ -14,6 +14,42 @@ func requireDelimitedEdit(_ file: FileTab, _ change: DelimitedTableMutation.Chan
 
 @MainActor
 final class DelimitedTableIndexTests: XCTestCase {
+    func testRecordSpansRetainTheFullUTF16RangeAndTerminatorAtTheSourceLimit() async throws {
+        let limit = DelimitedTableIndex.maximumSourceUnits
+        let middle = String(repeating: "x", count: limit - 6)
+        let source = "h\r\n" + middle + "\r\n末"
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        XCTAssertEqual(index.records.count, 3)
+        XCTAssertEqual(index.records.map(\.source), [
+            NSRange(location: 0, length: 3),
+            NSRange(location: 3, length: limit - 4),
+            NSRange(location: limit - 1, length: 1),
+        ])
+        XCTAssertEqual(index.records.map(\.lineEndingLength), [2, 2, 0])
+        XCTAssertEqual(index.field(record: 1, column: 0)?.source, NSRange(location: 3, length: limit - 6))
+        XCTAssertEqual(index.field(record: 2, column: 0)?.value(in: source as NSString), "末")
+        let partial = try await DelimitedTableIndex.parse(source + "A", preferred: .comma, selected: .comma)
+        XCTAssertEqual(partial.issue?.problem, .sourceLimit)
+        XCTAssertEqual(partial.records.map(\.source), Array(index.records.dropLast()).map(\.source))
+    }
+
+    func testRecordKeepsExactFieldBoundsAtTheMillionthField() async throws {
+        let repeated = String(repeating: "s\r\n", count: DelimitedTableIndex.maximumFields - 1)
+        let index = try await DelimitedTableIndex.parse(repeated + "末", preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        XCTAssertEqual(index.records.count, DelimitedTableIndex.maximumFields)
+        let last = try XCTUnwrap(index.records.last)
+        XCTAssertEqual(last.fieldCount, 1)
+        XCTAssertEqual(last.lineEndingLength, 0)
+        XCTAssertEqual(index.fields(in: last).first?.source, NSRange(location: repeated.utf16.count, length: 1))
+        let limit = try await DelimitedTableIndex.parse(repeated + "末\r\nextra", preferred: .comma, selected: .comma)
+        XCTAssertEqual(limit.issue?.problem, .fieldLimit)
+        XCTAssertEqual(limit.records.count, index.records.count)
+        XCTAssertEqual(limit.records.last?.lineEndingLength, 2)
+        XCTAssertEqual(limit.records.last?.source.length, 3)
+    }
+
     func testColumnStructureKeepsOriginalTokensAndEveryRecordBoundary() async throws {
         let tokens = [
             ["Name", "\"Label\"", "Tail"],
