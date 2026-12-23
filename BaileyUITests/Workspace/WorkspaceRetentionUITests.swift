@@ -1852,6 +1852,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testRealTerminalKeepsSameShellAcrossFileTabAndFind() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("workspace/neighbor.swift", text: "let terminalUntouched = true\n")
         let beforePID = fixture.root.appendingPathComponent("terminal-before.pid")
@@ -1863,8 +1864,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let window = app.windows.firstMatch
 
         app.typeKey("t", modifierFlags: .command)
-        let terminalCenter = window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.58))
-        terminalCenter.click()
+        let terminal = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15))
         func send(_ command: String, marker: URL) throws {
             try WorkspaceUITestSupport.selectASCIIInputSource()
             app.typeText(command)
@@ -1888,8 +1889,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(window.textViews.firstMatch.value as? String,
                        "let terminalUntouched = true\n")
 
-        app.typeKey("[", modifierFlags: .command)
-        terminalCenter.click()
+        app.typeKey("a", modifierFlags: [])
+        XCTAssertNotEqual(window.textViews.firstMatch.value as? String, "let terminalUntouched = true\n",
+                          "The newly opened source tab must accept input without a body click")
+        app.typeKey("z", modifierFlags: .command)
+
+        try WorkspaceUITestSupport.visibleDockTabPoint(terminal, id: "bailey.tab.terminal", in: window).click()
         try send("printf '%s' $$ > '\(afterPID.path)'", marker: afterPID)
         XCTAssertEqual(try String(contentsOf: afterPID, encoding: .utf8), originalShell,
                        "Switching real App tabs must preserve the same shell process")
@@ -1897,8 +1902,13 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(window.textFields["bailey.find.query"].waitForExistence(timeout: 12),
                       "Terminal Find must mount the native find input")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        app.typeKey("]", modifierFlags: .command)
-        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).exists)
+        let editorTab = WorkspaceUITestSupport.fileTab(file, in: window)
+        try WorkspaceUITestSupport.visibleDockTabPoint(editorTab, id: "bailey.tab.file", in: window).click()
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, "let terminalUntouched = true\n")
+        app.typeKey("a", modifierFlags: [])
+        XCTAssertNotEqual(window.textViews.firstMatch.value as? String, "let terminalUntouched = true\n",
+                          "Clicking the source tab must transfer input back to TextKit")
+        app.typeKey("z", modifierFlags: .command)
         XCTAssertEqual(try Data(contentsOf: file), Data("let terminalUntouched = true\n".utf8))
     }
 

@@ -26,6 +26,8 @@ final class WorkspaceDockUITests: XCTestCase {
         row.doubleClick()
         let editorTab = WorkspaceUITestSupport.fileTab(file, in: window)
         XCTAssertTrue(editorTab.waitForExistence(timeout: 12))
+        try WorkspaceUITestSupport.visibleDockTabPoint(editorTab, id: "bailey.tab.file", in: window).click()
+        XCTAssertTrue(editorTab.isSelected)
         try WorkspaceUITestSupport.dragTabToStack(files, on: editorTab, in: window)
         let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
         XCTAssertTrue(outer.waitForExistence(timeout: 12))
@@ -46,7 +48,6 @@ final class WorkspaceDockUITests: XCTestCase {
                            "Input must reach the actual terminal, not the editor or a parked surface")
             return try String(contentsOf: marker, encoding: .utf8)
         }
-        window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.55)).click()
         let before = try shell(fixture.root.appendingPathComponent("dock-before.pid"))
         try WorkspaceUITestSupport.visibleDockTabPoint(outer, id: "bailey.dock.composition", in: window).click()
         try WorkspaceUITestSupport.dragTabToStack(terminalTab, on: outer, in: window)
@@ -1937,6 +1938,7 @@ final class WorkspaceDockUITests: XCTestCase {
     }
 
     func testThirtyRealDockSwitchesKeepExplorerSelectionAndMeasureEndToEndResponse() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("switch-a.swift", text: "original A\n")
         let second = try fixture.file("switch-b.swift", text: "original B\n")
@@ -1958,7 +1960,7 @@ final class WorkspaceDockUITests: XCTestCase {
         for index in 0..<30 {
             let target = index % 2
             let start = ProcessInfo.processInfo.systemUptime
-            tabs[target].click()
+            try WorkspaceUITestSupport.visibleDockTabPoint(tabs[target], id: "bailey.tab.file", in: window).click()
             XCTAssertTrue(rows[target].isSelected,
                           "The real Explorer selection must follow the latest Dock tab")
             XCTAssertFalse(rows[1 - target].isSelected,
@@ -3208,7 +3210,8 @@ final class WorkspaceDockUITests: XCTestCase {
     func testNewTabPopoverOpensTerminalAndRestoresMissingTool() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
         XCTAssertTrue(window.waitForExistence(timeout: 15))
@@ -3233,6 +3236,15 @@ final class WorkspaceDockUITests: XCTestCase {
         terminalAction.click()
         let terminal = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        let marker = fixture.root.appendingPathComponent("popover-terminal-input")
+        app.typeText("printf '%s' focused > '\(marker.path)'")
+        app.typeKey(.return, modifierFlags: [])
+        let shellInput = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: marker, encoding: .utf8)) == "focused"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shellInput], timeout: 12), .completed,
+                       "The new shell must accept input without a click in its body")
         let boundaries = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
         XCTAssertGreaterThan(terminal.frame.midX, boundaries[0])
         XCTAssertLessThan(terminal.frame.midX, boundaries[1])
@@ -3324,13 +3336,13 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(cell.waitForExistence(timeout: 15))
         cell.click()
         expect(csvTab, inactive: [files, projects], "CSV native cell input")
-        files.click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
         expect(files, inactive: [csvTab, projects], "Files is the only active group")
-        projects.click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(projects, id: "bailey.dock.git", in: window).click()
         expect(projects, inactive: [files, csvTab], "Git is the only active group")
-        sourceTab.click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(sourceTab, id: "bailey.tab.file", in: window).click()
         expect(sourceTab, inactive: [files, projects], "Source uses the shared Dock appearance")
-        csvTab.click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(csvTab, id: "bailey.tab.file", in: window).click()
         cell.doubleClick()
         expect(csvTab, inactive: [files, projects], "Native field editing retains active CSV")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -3355,6 +3367,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.buttons[XCUIIdentifierCloseWindow].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.windows.firstMatch.title, "Accent workspace",
+                       "Settings must return to the workspace before checking its Dock accent")
         expect(csvTab, inactive: [files, projects], "Restored from Settings without clicking a tab")
         XCTAssertEqual(try String(contentsOf: csv, encoding: .utf8), "Name,Value\nAlpha,25\nBeta,30\n")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "let value = 1\n")

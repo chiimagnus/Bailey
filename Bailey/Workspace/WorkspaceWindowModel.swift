@@ -12,6 +12,49 @@ enum ToolPanel {
     case git
 }
 
+@MainActor
+struct DockInputScope {
+    private weak var manager: WorkspaceWindowModel?
+    private let projectID: UUID
+    let groupID: UUID
+
+    init(manager: WorkspaceWindowModel, projectID: UUID, groupID: UUID) {
+        self.manager = manager
+        self.projectID = projectID
+        self.groupID = groupID
+    }
+
+    var project: Project? {
+        guard let project = manager?.selectedProject, project.id == projectID else { return nil }
+        return project
+    }
+
+    var window: NSWindow? { project == nil ? nil : manager?.attachedWindow }
+
+    private var keyboardProject: Project? {
+        guard let manager, let window = manager.attachedWindow, manager.acceptsDockKeyboard(in: window)
+        else { return nil }
+        return project
+    }
+
+    func allowsProjectKeyboard() -> Bool { keyboardProject != nil }
+
+    func allowsGroupKeyboard() -> Bool { keyboardProject?.dock.activeGroupID == groupID }
+
+    func allowsKeyboard(for item: DockItem) -> Bool {
+        keyboardProject?.dock.isMemberActive(item, in: groupID) == true
+    }
+
+    func shows(_ item: DockItem) -> Bool {
+        project?.dock.isMemberVisible(item, in: groupID) == true
+    }
+
+    func reportFocus(of item: DockItem) {
+        guard NSApp.isActive, let manager, let project, let window = manager.attachedWindow else { return }
+        manager.activateDockBody(item, in: groupID, project: project, window: window)
+    }
+}
+
 /// Owns the window's project collection, current selection and action routing.
 @MainActor
 @Observable
@@ -2294,9 +2337,13 @@ final class WorkspaceWindowModel {
     }
 
     func canFocusDockTool(_ item: DockItem, in project: Project, window: NSWindow) -> Bool {
-        selectedProject === project && window === self.window && window.isKeyWindow && NSApp.isActive
-            && window.attachedSheet == nil && !workspaceInputCovered
+        selectedProject === project && acceptsDockKeyboard(in: window)
             && project.dock.isMemberActive(item) && project.dock.isMemberVisible(item)
+    }
+
+    func acceptsDockKeyboard(in window: NSWindow) -> Bool {
+        self.window === window && window.isKeyWindow && NSApp.isActive
+            && window.attachedSheet == nil && !workspaceInputCovered
     }
 
     @discardableResult

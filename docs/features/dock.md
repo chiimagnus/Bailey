@@ -124,7 +124,8 @@ Files 行单击或通过标签从编辑器／Git 切回 Files 时，把原生第
 工具/空组在事件已交付后，只有新控件未取得焦点时才解除旧组编辑器的输入焦点。
 重命名、新建和查找输入框自行接管，不能被后台读点夺回。
 TextKit、Ghostty、WebKit 和 Diff 的原生焦点回调使用同一个活动成员入口，临时查找栏、
-命令面板和 Sheet 不另选工作组。自动焦点请求只在前台 key window 的活动内容有效，延迟执行前再次核对；
+命令面板和 Sheet 不另选工作组。原生宿主按所属窗口、项目、组和成员核对当前输入许可，
+不依赖标签创建时捕获的项目对象；前台 key window 的有效活动内容才能自动获得输入。
 移动同一活动内容不经过临时工具回退，不因布局变化额外保存。
 
 共享 field editor 按实际输入控件判断归属；
@@ -247,11 +248,13 @@ Dock 右键菜单通过 `.keyboardShortcut` 原生响应 ⌘W，直接关闭本�
 Sheet 和快照归属。
 
 `WorkspaceDockUITests` 验证点击、跨组拖动、分隔线、三区双击、⌘W 与 Files/Git 焦点，
-包括系统与右键菜单按住／松开 Option 的替代项、实际关闭范围，以及在工作组合中编辑、调用原 Shell、
-正常退出后恢复组合和启动新 Shell；`DockWorkspaceTests` 和
+包括文件树浏览后点击 Markdown 源码并实际保存，以及点击预览后将查找交给阅读器。
+另验收系统与右键菜单按住／松开 Option 的替代项、实际关闭范围，
+以及在工作组合中编辑、调用原 Shell、正常退出后恢复组合和启动新 Shell。`DockWorkspaceTests` 和
 `WindowCloseIntegrationTests` 核对多选、后台目标、工具保留及取消保存后的脏标签；
 窗口及系统交互的测试见[macOS 窗口](windows.md)；
-`WorkspaceRetentionUITests` 验证切换标签后 Shell 与浏览器页面仍保留原状态。
+`WorkspaceRetentionUITests` 验证新建终端、点击已有终端和源码标签后无须补点正文即可输入，
+并检查切换后 Shell 与浏览器页面仍保留原状态。
 模型测试不代替真实键盘、拖动和保存结果。
 
 视觉不变量见 [ui.md](../ui.md)，运行入口见 [testing.md](../testing.md)。

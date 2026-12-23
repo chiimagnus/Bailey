@@ -1123,7 +1123,7 @@ struct DockTabGroupView: View {
                 || tabKeyboardFocused || focusedHeaderAction != nil))
     }
     // Appearance follows reactive window and Dock state; commands revalidate
-    // their current target, while canFocusGroup grants native input separately.
+    // their current target, while DockInputScope grants native input separately.
     private var isProjectActive: Bool {
         controlActiveState == .key && manager.selectedProject === project
             && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
@@ -1133,19 +1133,8 @@ struct DockTabGroupView: View {
         isProjectActive && project.dock.activeGroupID == group.id
     }
 
-    private var canFocusProject: () -> Bool {
-        { [weak manager, weak project] in
-            guard let manager, let project else { return false }
-            return manager.selectedProject === project
-                && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
-                && !manager.workspaceInputCovered && manager.attachedWindow?.attachedSheet == nil
-        }
-    }
-
-    private var canFocusGroup: () -> Bool {
-        { [weak project, groupID = group.id, canFocusProject] in
-            canFocusProject() && project?.dock.activeGroupID == groupID
-        }
+    private var inputScope: DockInputScope {
+        DockInputScope(manager: manager, projectID: project.id, groupID: group.id)
     }
 
     private var displayedComposition: DockComposition? {
@@ -1180,7 +1169,7 @@ struct DockTabGroupView: View {
         }
         .background(DockGroupFocusReader(
             wantsFocus: isFocused && displayedComposition == nil && active?.contentTabID == nil,
-            canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused }
+            canFocus: { inputScope.allowsGroupKeyboard() && dragging.position == nil && !tabKeyboardFocused }
         ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
@@ -1614,11 +1603,11 @@ struct DockTabGroupView: View {
     private func contentPathActions(for tab: PaneTab, isValid: (() -> Bool)? = nil) -> FocusedPathActions? {
         switch tab.content {
         case .file(let file):
-            return FocusedPathActions.file(file, in: project, isValid: isValid ?? canFocusGroup)
+            return FocusedPathActions.file(file, in: project, isValid: isValid ?? inputScope.allowsGroupKeyboard)
         case .diff(let diff) where diff.source == .worktree || diff.source == .staged:
             let id = tab.id
             return .worktree(in: project) {
-                guard canFocusGroup(), let path = diffMenuPath(id: id) else { return [] }
+                guard inputScope.allowsGroupKeyboard(), let path = diffMenuPath(id: id) else { return [] }
                 return [path]
             }
         default:
@@ -1897,8 +1886,7 @@ struct DockTabGroupView: View {
     }
 
     private func showsContent(_ item: DockItem) -> Bool {
-        guard let owner = project.dock.group(containing: item), owner.id == group.id else { return false }
-        return project.dock.isMemberVisible(item)
+        inputScope.shows(item)
     }
 
     @ViewBuilder
@@ -1910,21 +1898,14 @@ struct DockTabGroupView: View {
                     project.dock.setFilePreview(of: id, visible: false)
                 }
             } else {
-                let focused = { canFocusGroup() && project.dock.isMemberActive(origin) && showsContent(origin) }
+                let scope = inputScope
+                let canFocus = { scope.allowsKeyboard(for: origin) }
                 PanelContentView(
                         tab: tab,
                         isFocused: isFocused && project.dock.isMemberActive(origin),
-                        canFocus: focused,
-                        isDisplayed: { [weak manager, weak project, groupID = group.id] in
-                            guard let project, manager?.selectedProject === project,
-                                  project.dock.group(containing: origin)?.id == groupID else { return false }
-                            return project.dock.isMemberVisible(origin)
-                        },
-                        onFocused: { [weak manager, weak project, groupID = group.id] in
-                            guard NSApp.isActive, let manager, let project,
-                                  let window = manager.attachedWindow else { return }
-                            manager.activateDockBody(origin, in: groupID, project: project, window: window)
-                        },
+                        canFocus: canFocus,
+                        isDisplayed: { scope.shows(origin) },
+                        onFocused: { scope.reportFocus(of: origin) },
                         onNewBrowserTab: {
                             guard manager.selectedProject === project, showsContent(origin) else { return }
                             manager.newBrowserTab(initialURL: $0)
@@ -1933,17 +1914,17 @@ struct DockTabGroupView: View {
                             guard manager.selectedProject === project, showsContent(origin) else { return }
                             project.openLocalFile($0, inGroup: group.id)
                         },
-                        presentationWindow: { [weak manager] in manager?.attachedWindow },
+                        presentationWindow: { scope.window },
                         resourceDirectory: resourceDirectory(for: tab),
                         rendersOnlyPreview: origin == .filePreview(id),
                         pdfPaneHost: viewport ?? pdfPaneHost,
-                        onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
-                            guard let project else { return false }
-                            return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
-                                                           isCurrent: canFocusProject)
+                        onMarkdownLink: { file, url in
+                            guard let project = scope.project else { return false }
+                            return await project.openMarkdownLink(url, from: file, origin: origin, in: scope.groupID,
+                                                                  isCurrent: scope.allowsProjectKeyboard)
                         },
-                        onPDFLink: { [weak project] file, url in
-                            guard let project, focused(), origin == .tab(id),
+                        onPDFLink: { file, url in
+                            guard let project = scope.project, canFocus(), origin == .tab(id),
                                   let tab = project.tabs.first(where: { $0.id == id }),
                                   case .file(let current) = tab.content, current === file else { return }
                             _ = project.openWebLink(url)
@@ -1967,7 +1948,7 @@ struct DockTabGroupView: View {
                             destination: (projectID: project.id, groupID: group.id)
                         ) }
                     )
-                .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: focused))
+                .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: canFocus))
                 .id(tab.id)
             }
         }
@@ -2007,7 +1988,7 @@ struct DockTabGroupView: View {
             let success: Bool
             if request.action == .restore {
                 success = await diff.restoreHunk(request, isCurrent: {
-                    current() && canFocusProject() && !git.isBusy
+                    current() && inputScope.allowsProjectKeyboard() && !git.isBusy
                 })
                 if !success, visible() { diff.reload() }
             } else {

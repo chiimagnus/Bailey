@@ -714,14 +714,18 @@ final class DockWorkspaceModel {
         return selected.compositionID.map { !isMemberCollapsed(item, in: $0) } ?? true
     }
 
-    func isMemberVisible(_ item: DockItem) -> Bool {
+    func isMemberVisible(_ item: DockItem, in groupID: UUID? = nil) -> Bool {
         let node = root
         guard let group = node.group(containing: item),
+              groupID == nil || group.id == groupID,
               !hiddenGroupIDs(in: node).contains(group.id) else { return false }
         return isMemberDisplayed(item, in: group)
     }
 
-    func isMemberActive(_ item: DockItem) -> Bool { activeMember == item }
+    func isMemberActive(_ item: DockItem, in groupID: UUID? = nil) -> Bool {
+        guard let group = activeGroup, groupID == nil || group.id == groupID else { return false }
+        return member(in: group) == item
+    }
 
     func composition(containing item: DockItem) -> DockComposition? { group(containing: item)?.composition(containing: item) }
 
