@@ -6,6 +6,27 @@ enum TooltipEdge {
     case below
 }
 
+enum TooltipContent: Equatable {
+    case text(String)
+    case path(String)
+
+    var value: String {
+        switch self {
+        case .text(let text), .path(let text): text
+        }
+    }
+
+    var pathParts: (filename: String, directory: String)? {
+        guard case .path(let path) = self else { return nil }
+        let scalars = path.unicodeScalars
+        guard let slash = scalars.lastIndex(of: "/") else { return nil }
+        let filename = scalars[scalars.index(after: slash)...]
+        guard !filename.isEmpty else { return nil }
+        let directory = slash == scalars.startIndex ? scalars[...slash] : scalars[..<slash]
+        return (String(filename), String(directory))
+    }
+}
+
 extension View {
     /// Hover-only help outside scroll/split clips. Disabling the anchor keeps the accessibility hint.
     func tooltip(
@@ -15,18 +36,28 @@ extension View {
         shortcut: ShortcutBinding? = nil,
         showsHover: Bool = true
     ) -> some View {
+        tooltip(.text(text), edge: edge, alignment: alignment, shortcut: shortcut, showsHover: showsHover)
+    }
+
+    func tooltip(
+        _ content: TooltipContent,
+        edge: TooltipEdge = .above,
+        alignment: HorizontalAlignment = .leading,
+        shortcut: ShortcutBinding? = nil,
+        showsHover: Bool = true
+    ) -> some View {
         background {
-            if showsHover, !text.isEmpty {
-                TooltipAnchor(text: text, edge: edge, alignment: alignment, shortcut: shortcut)
+            if showsHover, !content.value.isEmpty {
+                TooltipAnchor(content: content, edge: edge, alignment: alignment, shortcut: shortcut)
                     .accessibilityHidden(true)
             }
         }
-        .accessibilityHint(Text(verbatim: text))
+        .accessibilityHint(Text(verbatim: content.value))
     }
 }
 
 private struct TooltipAnchor: NSViewRepresentable {
-    let text: String
+    let content: TooltipContent
     let edge: TooltipEdge
     let alignment: HorizontalAlignment
     let shortcut: ShortcutBinding?
@@ -34,7 +65,7 @@ private struct TooltipAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> TooltipTrackingView { TooltipTrackingView() }
 
     func updateNSView(_ view: TooltipTrackingView, context: Context) {
-        view.update(text, edge: edge, alignment: alignment, shortcut: shortcut)
+        view.update(content, edge: edge, alignment: alignment, shortcut: shortcut)
     }
 }
 
@@ -43,14 +74,14 @@ extension NSView {
     func setBaileyTooltip(_ text: String?) {
         let current = subviews.first { $0 is TooltipTrackingView } as? TooltipTrackingView
         let text = text.flatMap { $0.isEmpty ? nil : $0 }
-        if let current, current.text == text { return }
+        if let current, let text, current.content == .text(text) { return }
         if current != nil || accessibilityHelp() != text { setAccessibilityHelp(text) }
         guard let text else {
             current?.removeFromSuperview()
             return
         }
         let anchor = current ?? TooltipTrackingView(frame: bounds)
-        anchor.update(text, edge: .above, alignment: .leading, shortcut: nil)
+        anchor.update(.text(text), edge: .above, alignment: .leading, shortcut: nil)
         if current == nil {
             anchor.autoresizingMask = [.width, .height]
             addSubview(anchor)
@@ -59,7 +90,7 @@ extension NSView {
 }
 
 final class TooltipTrackingView: NSView {
-    private(set) var text = ""
+    private(set) var content: TooltipContent = .text("")
     private(set) var edge: TooltipEdge = .above
     private(set) var hintAlignment: HorizontalAlignment = .leading
     private(set) var shortcut: ShortcutBinding?
@@ -67,9 +98,9 @@ final class TooltipTrackingView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
-    func update(_ text: String, edge: TooltipEdge, alignment: HorizontalAlignment, shortcut: ShortcutBinding?) {
-        guard self.text != text || self.shortcut != shortcut || self.edge != edge || hintAlignment != alignment else { return }
-        self.text = text
+    func update(_ content: TooltipContent, edge: TooltipEdge, alignment: HorizontalAlignment, shortcut: ShortcutBinding?) {
+        guard self.content != content || self.shortcut != shortcut || self.edge != edge || hintAlignment != alignment else { return }
+        self.content = content
         self.edge = edge
         hintAlignment = alignment
         self.shortcut = shortcut
@@ -85,7 +116,7 @@ final class TooltipTrackingView: NSView {
     }
 
     func hit(at point: NSPoint) -> (window: NSWindow, frame: CGRect)? {
-        guard let window, window.isKeyWindow, !text.isEmpty, !isHiddenOrHasHiddenAncestor else { return nil }
+        guard let window, window.isKeyWindow, !content.value.isEmpty, !isHiddenOrHasHiddenAncestor else { return nil }
         let rect = visibleRect.intersection(bounds)
         guard rect.contains(convert(point, from: nil)) else { return nil }
         return (window, convert(rect, to: nil))
@@ -173,15 +204,15 @@ final class TooltipPresenter: NSObject {
         let available = TooltipGeometry.availableSize(anchor: rect, in: screenFrame)
         guard available.height >= 28 * AppSettings.shared.interfaceChromeScale else { clear(); return }
         let bubble = TooltipBubble(
-            text: candidate.text, shortcut: candidate.shortcut, maxWidth: available.width,
+            content: candidate.content, shortcut: candidate.shortcut,
             onScaleChange: { [weak self, weak candidate] in
                 Task { @MainActor in
                     if let candidate { self?.refresh(candidate) }
                 }
             }
         )
-        let (controller, size) = bubble.makePanelContent(availableHeight: available.height)
-        guard let frame = TooltipGeometry.frame(anchor: rect, size: size, in: screenFrame,
+        guard let (controller, size) = bubble.makePanelContent(in: available),
+              let frame = TooltipGeometry.frame(anchor: rect, size: size, in: screenFrame,
                                                 edge: candidate.edge, alignment: candidate.hintAlignment)
         else { clear(); return }
         let floating = panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -189,7 +220,7 @@ final class TooltipPresenter: NSObject {
         if panel == nil {
             floating.isOpaque = false
             floating.backgroundColor = .clear
-            floating.hasShadow = false
+            floating.hasShadow = true
             floating.ignoresMouseEvents = true
             floating.hidesOnDeactivate = true
             floating.isExcludedFromWindowsMenu = true
@@ -205,6 +236,7 @@ final class TooltipPresenter: NSObject {
         // Apply the pointer anchor after attachment and ordering, before revealing it.
         floating.setFrame(frame, display: true)
         floating.alphaValue = 1
+        floating.invalidateShadow()
     }
 
     private func clear() {
@@ -226,56 +258,124 @@ final class TooltipPresenter: NSObject {
 
 enum TooltipGeometry {
     private static let gap: CGFloat = 4
+    private static let margin: CGFloat = 8
+
+    private struct Placement {
+        let anchor: CGRect
+        let limits: CGRect
+        let above: CGFloat
+        let below: CGFloat
+
+        var available: CGSize {
+            CGSize(width: floor(limits.width),
+                   height: floor(max(0, limits.maxY - above, below - limits.minY)))
+        }
+    }
+
+    private static func placement(anchor: CGRect, in screen: CGRect) -> Placement? {
+        let anchor = anchor.intersection(screen)
+        let limits = screen.insetBy(dx: margin, dy: margin)
+        guard !anchor.isEmpty, !limits.isEmpty else { return nil }
+        return Placement(anchor: anchor, limits: limits, above: max(limits.minY, anchor.maxY + gap),
+                         below: min(limits.maxY, anchor.minY - gap))
+    }
 
     static func availableSize(anchor: CGRect, in screen: CGRect) -> CGSize {
-        let anchor = anchor.intersection(screen)
-        guard !anchor.isEmpty else { return .zero }
-        return CGSize(width: floor(max(0, screen.width - 16)),
-                      height: floor(max(0, screen.maxY - anchor.maxY - gap, anchor.minY - screen.minY - gap)))
+        placement(anchor: anchor, in: screen)?.available ?? .zero
     }
 
     static func frame(anchor: CGRect, size: CGSize, in screen: CGRect,
                       edge: TooltipEdge, alignment: HorizontalAlignment) -> CGRect? {
-        let available = availableSize(anchor: anchor, in: screen)
-        guard size.width > 0, size.height > 0,
-              size.width <= available.width, size.height <= available.height else { return nil }
-        let anchor = anchor.intersection(screen)
+        guard let placement = placement(anchor: anchor, in: screen), size.width > 0, size.height > 0,
+              size.width <= placement.available.width, size.height <= placement.available.height else { return nil }
+        let anchor = placement.anchor
+        let limits = placement.limits
         let x = alignment == .center ? anchor.midX - size.width / 2
             : alignment == .trailing ? anchor.maxX - size.width : anchor.minX
-        let above = anchor.maxY + gap
-        let below = anchor.minY - gap - size.height
-        let fitsAbove = above + size.height <= screen.maxY
-        let fitsBelow = below >= screen.minY
+        let above = placement.above
+        let below = placement.below - size.height
+        let fitsAbove = above + size.height <= limits.maxY
+        let fitsBelow = below >= limits.minY
         let y = switch edge {
         case .above: fitsAbove ? above : below
         case .below: fitsBelow ? below : above
         }
-        return CGRect(x: max(screen.minX, min(x, screen.maxX - size.width)),
+        return CGRect(x: max(limits.minX, min(x, limits.maxX - size.width)),
                       y: y,
                       width: size.width, height: size.height)
     }
 }
 
 struct TooltipBubble: View {
-    let text: String
-    let shortcut: ShortcutBinding?
-    let maxWidth: CGFloat
-    var onScaleChange: () -> Void = {}
+    private enum Arrangement: CaseIterable { case inline, keyRow, keyColumn }
 
-    /// Measure height with the exact width that the panel will use, not the
-    /// hosting view's unconstrained ideal height (which can be one line).
-    func makePanelContent(availableHeight: CGFloat) -> (NSHostingController<Self>, CGSize) {
-        let controller = NSHostingController(rootView: self)
-        let width = min(maxWidth, ceil(controller.view.fittingSize.width))
-        let size = controller.sizeThatFits(in: CGSize(width: width, height: availableHeight))
-        controller.sizingOptions = []
-        return (controller, CGSize(width: width, height: ceil(size.height)))
+    let content: TooltipContent
+    let shortcut: ShortcutBinding?
+    let onScaleChange: () -> Void
+    private var arrangement: Arrangement = .inline
+    private var panelWidth: CGFloat?
+    private var measuredScale: CGFloat?
+
+    init(content: TooltipContent, shortcut: ShortcutBinding?, onScaleChange: @escaping () -> Void = {}) {
+        self.content = content
+        self.shortcut = shortcut
+        self.onScaleChange = onScaleChange
     }
 
-    private var label: some View {
-        Text(verbatim: text)
-            .lineLimit(8)
+    /// The panel mounts the chosen arrangement at the same width that was measured.
+    func makePanelContent(in available: CGSize) -> (NSViewController, CGSize)? {
+        let scale = AppSettings.shared.interfaceChromeScale
+        let maxWidth = floor(min(available.width, 360 * scale))
+        guard maxWidth > 0, available.height > 0 else { return nil }
+        let proposal = CGSize(width: maxWidth, height: .greatestFiniteMagnitude)
+        for arrangement in shortcut == nil ? [.inline] : Arrangement.allCases {
+            var bubble = self
+            bubble.arrangement = arrangement
+            bubble.measuredScale = scale
+            let controller = NSHostingController(rootView: bubble)
+            controller.sizingOptions = []
+            let width = ceil(controller.sizeThatFits(in: proposal).width)
+            guard width > 0, width <= maxWidth else { continue }
+            bubble.panelWidth = width
+            controller.rootView = bubble
+            let measured = controller.sizeThatFits(in: CGSize(width: width, height: proposal.height))
+            let height = ceil(measured.height)
+            guard measured.width <= width, height > 0, height <= available.height else { continue }
+            let size = CGSize(width: width, height: height)
+            let surface = NSViewController()
+            surface.view = NSView(frame: CGRect(origin: .zero, size: size))
+            surface.addChild(controller)
+            controller.view.frame = surface.view.bounds
+            controller.view.autoresizingMask = [.width, .height]
+            surface.view.addSubview(controller.view)
+            return (surface, size)
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func label(_ path: (filename: String, directory: String)?, scale: CGFloat) -> some View {
+        if let path {
+            VStack(alignment: .leading, spacing: 3 * scale) {
+                Text(verbatim: path.filename)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(verbatim: path.directory)
+                    .font(.system(size: 11 * scale, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: content.value))
+            .accessibilityAddTraits(.isStaticText)
             .accessibilityIdentifier("bailey.tooltip")
+        } else {
+            Text(verbatim: content.value)
+                .lineLimit(8)
+                .accessibilityIdentifier("bailey.tooltip")
+        }
     }
 
     private func keycaps(_ shortcut: ShortcutBinding, scale: CGFloat) -> some View {
@@ -289,36 +389,45 @@ struct TooltipBubble: View {
     }
 
     var body: some View {
-        let scale = AppSettings.shared.interfaceChromeScale
+        let interfaceScale = AppSettings.shared.interfaceChromeScale
+        let scale = measuredScale ?? interfaceScale
+        let path = content.pathParts
+        let caption = label(path, scale: scale).fixedSize(horizontal: false, vertical: true)
         Group {
             if let shortcut {
-                ViewThatFits(in: .horizontal) {
+                switch arrangement {
+                case .inline:
                     HStack(spacing: 8 * scale) {
-                        label
+                        caption
                         HStack(spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
                     }
+                    .fixedSize()
+                case .keyRow:
                     VStack(alignment: .leading, spacing: 4 * scale) {
-                        label
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
-                            VStack(alignment: .leading, spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
-                        }
+                        caption
+                        HStack(spacing: 2 * scale) { keycaps(shortcut, scale: scale) }.fixedSize()
+                    }
+                case .keyColumn:
+                    VStack(alignment: .leading, spacing: 4 * scale) {
+                        caption
+                        VStack(alignment: .leading, spacing: 2 * scale) { keycaps(shortcut, scale: scale) }
                     }
                 }
             } else {
-                label
+                caption
             }
         }
-        .font(.system(size: 12 * scale, weight: .semibold))
+        .multilineTextAlignment(.leading)
+        .font(.system(size: 12 * scale, weight: .medium))
         .foregroundStyle(.white)
         .padding(.leading, 8 * scale)
         .padding(.trailing, (shortcut == nil ? 8 : 4) * scale)
-        .padding(.vertical, 4 * scale)
+        .padding(.vertical, (path == nil ? 4 : 6) * scale)
         .frame(minHeight: 28 * scale)
-        .frame(maxWidth: min(maxWidth, 360 * scale))
+        .frame(width: panelWidth, alignment: .leading)
         .background(.black.opacity(0.45), in: .rect(cornerRadius: 8 * scale))
-        .workspaceFloatingSurface(cornerRadius: 8 * scale)
+        .workspaceFloatingSurface(cornerRadius: 8 * scale, drawsShadow: false)
         .environment(\.colorScheme, .dark)
-        .onChange(of: scale) { onScaleChange() }
+        .onChange(of: interfaceScale) { onScaleChange() }
     }
 }

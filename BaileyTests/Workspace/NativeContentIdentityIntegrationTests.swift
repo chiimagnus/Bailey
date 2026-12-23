@@ -1674,7 +1674,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             XCTAssertEqual(project.selectedTabID, tab.id)
             try await wait {
                 layout()
-                return file.editorView?.window === window
+                return file.editorView?.window === window && descendants(host).contains { view in
+                    guard let anchor = view as? TooltipTrackingView else { return false }
+                    return anchor.content == .path(file.path) && !anchor.visibleRect.isEmpty
+                }
             }
             XCTAssertEqual(file.nativeTextStorage.string, source)
         }

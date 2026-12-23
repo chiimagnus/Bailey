@@ -34,7 +34,7 @@ final class TooltipGeometryTests: XCTestCase {
         for shortcut in shortcuts {
             func size(_ font: Double) -> CGSize {
                 settings.panelFontSize = font
-                let host = NSHostingView(rootView: TooltipBubble(text: "Open project", shortcut: shortcut, maxWidth: 600))
+                let host = NSHostingView(rootView: TooltipBubble(content: .text("Open project"), shortcut: shortcut))
                 return host.fittingSize
             }
             let normal = size(17)
@@ -56,30 +56,32 @@ final class TooltipGeometryTests: XCTestCase {
         settings.panelFontSize = 17
         let changed = expectation(description: "Mounted tooltip requests reposition after interface font change")
         var updates = 0
-        let host = NSHostingView(rootView: TooltipBubble(text: "Open project", shortcut: .init(key: "k", modifiers: [.command, .shift]), maxWidth: 600, onScaleChange: {
+        let bubble = TooltipBubble(content: .text("Open project"), shortcut: .init(key: "k", modifiers: [.command, .shift]), onScaleChange: {
             updates += 1
             changed.fulfill()
-        }))
-        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 600, height: 100),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+        })
+        let available = CGSize(width: 600, height: 200)
+        let (controller, before) = try XCTUnwrap(bubble.makePanelContent(in: available))
+        let window = NSPanel(contentRect: CGRect(origin: CGPoint(x: -2000, y: -2000), size: before),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = host
+        window.contentViewController = controller
+        window.setContentSize(before)
         window.orderBack(nil)
-        defer { window.contentView = nil; window.close() }
-        host.layoutSubtreeIfNeeded()
-        let before = host.fittingSize
+        defer { window.contentViewController = nil; window.close() }
+        controller.view.layoutSubtreeIfNeeded()
         settings.editorFontSize = editor == 32 ? 8 : 32
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(updates, 0)
-        XCTAssertEqual(host.fittingSize, before)
+        XCTAssertEqual(bubble.makePanelContent(in: available)?.1, before)
         settings.panelFontSize = 32
         await fulfillment(of: [changed], timeout: 3)
-        host.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(host.fittingSize.width, before.width)
-        XCTAssertGreaterThan(host.fittingSize.height, before.height)
+        let (_, after) = try XCTUnwrap(bubble.makePanelContent(in: available))
+        XCTAssertGreaterThan(after.width, before.width)
+        XCTAssertGreaterThan(after.height, before.height)
     }
 
-    func testLongUnicodeAndShortcutBubblesFitTheirAvailableWidth() {
+    func testLongUnicodeAndShortcutBubblesFitTheirAvailableWidth() throws {
         let settings = AppSettings.shared
         let original = settings.panelFontSize
         defer { settings.panelFontSize = original }
@@ -89,8 +91,9 @@ final class TooltipGeometryTests: XCTestCase {
             settings.panelFontSize = font
             for width in widths {
                 for shortcut in shortcuts {
-                    let host = NSHostingView(rootView: TooltipBubble(text: String(repeating: "目录/文件名_λ_🚀\n", count: 30), shortcut: shortcut, maxWidth: width))
-                    let size = host.fittingSize
+                    let bubble = TooltipBubble(content: .text(String(repeating: "目录/文件名_λ_🚀\n", count: 30)),
+                                               shortcut: shortcut)
+                    let (_, size) = try XCTUnwrap(bubble.makePanelContent(in: CGSize(width: width, height: 600)))
                     XCTAssertGreaterThan(size.height, 0)
                     XCTAssertLessThanOrEqual(size.width, width + 0.5)
                 }
@@ -106,12 +109,13 @@ final class TooltipGeometryTests: XCTestCase {
         for font in [8.0, 17, 32] {
             settings.panelFontSize = font
             for width: CGFloat in [240, 360, 600] {
-                let bubble = TooltipBubble(text: path, shortcut: nil, maxWidth: width)
-                let (_, size) = bubble.makePanelContent(availableHeight: 2000)
-                let controller = NSHostingController(rootView: bubble)
+                let bubble = TooltipBubble(content: .path(path), shortcut: nil)
+                let (controller, size) = try XCTUnwrap(bubble.makePanelContent(in: CGSize(width: width, height: 2000)))
                 XCTAssertGreaterThan(size.width, 0)
                 XCTAssertLessThanOrEqual(size.width, width)
-                let wrapped = controller.sizeThatFits(in: CGSize(width: size.width, height: 2000))
+                let host = try XCTUnwrap(controller.children.first as? NSHostingController<TooltipBubble>)
+                let wrapped = host.sizeThatFits(in: CGSize(width: size.width, height: 2000))
+                XCTAssertEqual(host.view.bounds.size, size)
                 XCTAssertGreaterThan(wrapped.height, 28 * settings.interfaceChromeScale,
                                      "The actual path wraps at the measured width")
                 XCTAssertGreaterThanOrEqual(size.height + 0.5, wrapped.height,
@@ -120,7 +124,82 @@ final class TooltipGeometryTests: XCTestCase {
         }
     }
 
-    func testTallBubblesRespectAvailableHeightWithoutOverlappingAnchor() throws {
+    func testPathPresentationPreservesTheOriginalAndHandlesRootAndUnicode() {
+        let cases: [(value: String, filename: String?, directory: String?)] = [
+            ("README.md", nil, nil),
+            ("", nil, nil),
+            ("/", nil, nil),
+            ("/README.md", "README.md", "/"),
+            ("Sources/README.md", "README.md", "Sources"),
+            ("/中文/👩🏽‍💻/תיקייה/ファイル.swift", "ファイル.swift", "/中文/👩🏽‍💻/תיקייה"),
+            ("/Volumes/\u{0301}draft.swift", "\u{0301}draft.swift", "/Volumes"),
+            ("Sources//new\nname.txt", "new\nname.txt", "Sources/"),
+            ("/Volumes/Untitled/", nil, nil)
+        ]
+        for (value, filename, directory) in cases {
+            let content = TooltipContent.path(value)
+            XCTAssertEqual(content.value, value)
+            XCTAssertEqual(content.pathParts?.filename, filename)
+            XCTAssertEqual(content.pathParts?.directory, directory)
+        }
+        XCTAssertNil(TooltipContent.text("/Open/Project").pathParts)
+    }
+
+    func testShortHintsShrinkToTheirContentAndRejectImpossiblePanels() throws {
+        let settings = AppSettings.shared
+        let previous = settings.panelFontSize
+        defer { settings.panelFontSize = previous }
+        settings.panelFontSize = 17
+        let bubble = TooltipBubble(content: .text("Open"), shortcut: nil)
+        let (_, size) = try XCTUnwrap(bubble.makePanelContent(in: CGSize(width: 600, height: 500)))
+        XCTAssertGreaterThan(size.width, 24)
+        XCTAssertLessThan(size.width, 80)
+        XCTAssertEqual(bubble.makePanelContent(in: CGSize(width: 180, height: 120))?.1, size)
+        XCTAssertNil(bubble.makePanelContent(in: CGSize(width: 8, height: 40)))
+        XCTAssertNil(bubble.makePanelContent(in: CGSize(width: 600, height: 15)))
+    }
+
+    func testDockPathPaintsNextToTheLeadingInsetWithoutAnEmptyGutter() throws {
+        let settings = AppSettings.shared
+        let previous = settings.panelFontSize
+        defer { settings.panelFontSize = previous }
+        settings.panelFontSize = 17
+        let path = "Packages/PianoPerformance/Tests/PianoPerformanceTests/PianoContactGeometryTests.swift"
+        let bubble = TooltipBubble(content: .path(path), shortcut: nil)
+        let (controller, size) = try XCTUnwrap(bubble.makePanelContent(in: CGSize(width: 360, height: 400)))
+        let window = NSPanel(contentRect: CGRect(origin: CGPoint(x: -2200, y: -2200), size: size),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentViewController = nil; window.close() }
+        window.contentViewController = controller
+        window.setContentSize(size)
+        window.orderBack(nil)
+        let view = controller.view
+        view.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = NSImage(size: size)
+        image.addRepresentation(bitmap)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Dock path tooltip"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let columns = (0..<bitmap.pixelsWide).filter { column in
+            (0..<bitmap.pixelsHigh).contains { row in
+                guard let color = bitmap.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB) else { return false }
+                return color.alphaComponent > 0.9 && min(color.redComponent, color.greenComponent, color.blueComponent) > 0.76
+            }
+        }
+        let firstInk = try XCTUnwrap(columns.first, "The real tooltip must paint visible text")
+        let lastInk = try XCTUnwrap(columns.last)
+        let pointsPerPixel = size.width / CGFloat(bitmap.pixelsWide)
+        XCTAssertLessThanOrEqual(CGFloat(firstInk) * pointsPerPixel, 20, "The path should start at its leading inset")
+        XCTAssertLessThanOrEqual(CGFloat(bitmap.pixelsWide - lastInk - 1) * pointsPerPixel, 20,
+                                 "The bubble should not reserve an unused trailing gutter")
+    }
+
+    func testTallBubblesAreNotCompressedToFitNextToAnAnchor() throws {
         let settings = AppSettings.shared
         let previous = settings.panelFontSize
         defer { settings.panelFontSize = previous }
@@ -129,22 +208,23 @@ final class TooltipGeometryTests: XCTestCase {
             let screen = CGRect(x: -900, y: 30, width: 320, height: 300)
             let anchor = CGRect(x: -750, y: 170, width: 40, height: 30)
             let available = TooltipGeometry.availableSize(anchor: anchor, in: screen)
-            let bubble = TooltipBubble(text: String(repeating: "目录/文件名_λ_🚀\n", count: 30),
-                                       shortcut: nil, maxWidth: available.width)
-            let (_, size) = bubble.makePanelContent(availableHeight: available.height)
-            XCTAssertGreaterThan(size.width, 0)
-            XCTAssertGreaterThanOrEqual(size.height, 28 * settings.interfaceChromeScale)
-            XCTAssertLessThanOrEqual(size.height, available.height)
-            XCTAssertLessThanOrEqual(size.width, available.width)
-            let frame = try XCTUnwrap(TooltipGeometry.frame(anchor: anchor, size: size, in: screen,
-                                                              edge: .above, alignment: .leading))
-            XCTAssertTrue(screen.contains(frame))
-            XCTAssertFalse(frame.intersects(anchor))
-            XCTAssertEqual(frame.size, size)
+            let bubble = TooltipBubble(content: .text(String(repeating: "目录/文件名_λ_🚀\n", count: 30)),
+                                       shortcut: nil)
+            let (_, natural) = try XCTUnwrap(bubble.makePanelContent(in: CGSize(width: available.width, height: 1000)))
+            let limited = bubble.makePanelContent(in: available)?.1
+            if natural.height > available.height {
+                XCTAssertNil(limited, "Never crop a measured bubble just to make it fit")
+            } else {
+                XCTAssertEqual(limited, natural)
+                let frame = try XCTUnwrap(TooltipGeometry.frame(anchor: anchor, size: natural, in: screen,
+                                                                edge: .above, alignment: .leading))
+                XCTAssertTrue(screen.insetBy(dx: 8, dy: 8).contains(frame))
+                XCTAssertFalse(frame.intersects(anchor))
+            }
         }
     }
 
-    func testMountedShortcutAndTextStayInsideConstrainedPanel() async throws {
+    func testMountedShortcutsAndPathsStayInsideConstrainedPanel() async throws {
         let settings = AppSettings.shared
         let previous = settings.panelFontSize
         defer { settings.panelFontSize = previous }
@@ -161,11 +241,13 @@ final class TooltipGeometryTests: XCTestCase {
                 ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
             return [node] + children.flatMap(elements)
         }
-        for font in [8.0, 17, 32] {
-            settings.panelFontSize = font
-            for width: CGFloat in [160, 240, 360, 680] {
-                let bubble = TooltipBubble(text: message, shortcut: shortcut, maxWidth: width)
-                let (controller, size) = bubble.makePanelContent(availableHeight: 600)
+        for (content, binding) in [(TooltipContent.text(message), shortcut as ShortcutBinding?), (.path(message), nil)] {
+            for (font, width) in [8.0, 17, 32].flatMap({ font in
+                [160, 240, 360, 680].map { (font, CGFloat($0)) }
+            }) {
+                settings.panelFontSize = font
+                let bubble = TooltipBubble(content: content, shortcut: binding)
+                let (controller, size) = try XCTUnwrap(bubble.makePanelContent(in: CGSize(width: width, height: 600)))
                 XCTAssertGreaterThan(size.width, 0)
                 XCTAssertLessThanOrEqual(size.width, width)
                 XCTAssertLessThanOrEqual(size.height, 600)
@@ -186,17 +268,17 @@ final class TooltipGeometryTests: XCTestCase {
                 }.value
                 controller.view.layoutSubtreeIfNeeded()
                 let nodes = (controller.view.accessibilityChildren() as? [NSObject] ?? []).flatMap(elements)
-                let expected = shortcut.keycaps + [message]
+                let expected = (binding?.keycaps ?? []) + [message]
                 let bounds = window.convertToScreen(controller.view.convert(controller.view.bounds, to: nil))
                 for value in expected {
                     let node = try XCTUnwrap(nodes.first {
                         attribute($0, "accessibilityValue") as? String == value ||
                         attribute($0, "accessibilityLabel") as? String == value
-                    }, "Missing mounted text: \(value), font \(font), width \(width)")
+                    }, "Missing mounted text: \(value), \(content), font \(font), width \(width)")
                     let frame = try XCTUnwrap(attribute(node, "accessibilityFrame") as? NSValue).rectValue
                     XCTAssertFalse(frame.isEmpty)
                     XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(frame),
-                                  "Clipped \(value): \(frame), panel \(bounds), font \(font), width \(width)")
+                                  "Clipped \(value): \(frame), panel \(bounds), \(content), font \(font), width \(width)")
                 }
             }
         }
@@ -225,8 +307,8 @@ final class TooltipGeometryTests: XCTestCase {
         let right = TooltipTrackingView(frame: CGRect(x: 90, y: 10, width: 70, height: 30))
         group.addSubview(left)
         group.addSubview(right)
-        left.update("left", edge: .above, alignment: .leading, shortcut: nil)
-        right.update("right", edge: .above, alignment: .leading, shortcut: nil)
+        left.update(.text("left"), edge: .above, alignment: .leading, shortcut: nil)
+        right.update(.text("right"), edge: .above, alignment: .leading, shortcut: nil)
         let presenter = TooltipPresenter.shared
         defer { presenter.dismiss(left); presenter.dismiss(right) }
         func center(_ view: NSView) -> CGPoint {
@@ -287,18 +369,21 @@ final class TooltipGeometryTests: XCTestCase {
         let fractions: [CGFloat] = [-0.05, 0, 0.1, 0.5, 0.9, 1, 1.05]
         var cases = 0
         for screen in screens {
+            let limits = screen.insetBy(dx: 8, dy: 8)
             for x in fractions {
                 for y in fractions {
                     let anchor = CGRect(x: screen.minX + screen.width * x - 15,
                                         y: screen.minY + screen.height * y - 12,
                                         width: 30, height: 24)
                     let clipped = anchor.intersection(screen)
-                    let height = max(screen.maxY - clipped.maxY - 4, clipped.minY - screen.minY - 4)
+                    let above = max(limits.minY, clipped.maxY + 4)
+                    let below = min(limits.maxY, clipped.minY - 4)
+                    let height = max(limits.maxY - above, below - limits.minY)
                     for size in [CGSize.zero, CGSize(width: 80, height: 21),
                                  CGSize(width: 160, height: 56), CGSize(width: 360, height: 120),
                                  CGSize(width: 600, height: 380), CGSize(width: 1000, height: 900)] {
                         let canFit = !clipped.isEmpty && size.width > 0 && size.height > 0
-                            && size.width <= floor(screen.width - 16) && size.height <= floor(height)
+                            && size.width <= floor(limits.width) && size.height <= floor(height)
                         for edge in [TooltipEdge.above, .below] {
                             for alignment in [HorizontalAlignment.leading, .center, .trailing] {
                                 cases += 1
@@ -306,16 +391,16 @@ final class TooltipGeometryTests: XCTestCase {
                                                                    in: screen, edge: edge, alignment: alignment)
                                 XCTAssertEqual(result != nil, canFit)
                                 if let result {
-                                    XCTAssertTrue(screen.contains(result))
+                                    XCTAssertTrue(limits.contains(result))
                                     XCTAssertFalse(result.intersects(clipped))
                                     XCTAssertEqual(result.size, size)
                                     let preferAbove = edge == .above
                                     let preferredFits = preferAbove
-                                        ? clipped.maxY + 4 + size.height <= screen.maxY
-                                        : clipped.minY - 4 - size.height >= screen.minY
+                                        ? above + size.height <= limits.maxY
+                                        : below - size.height >= limits.minY
                                     if preferredFits {
                                         XCTAssertEqual(preferAbove ? result.minY : result.maxY,
-                                                       preferAbove ? clipped.maxY + 4 : clipped.minY - 4,
+                                                       preferAbove ? above : below,
                                                        accuracy: 0.001)
                                     }
                                 }
@@ -342,17 +427,25 @@ final class TooltipGeometryTests: XCTestCase {
         }
     }
 
+    func testScreenEdgeKeepsAnInsetForTheFloatingBubble() throws {
+        let screen = CGRect(x: -1200, y: 80, width: 1200, height: 700)
+        let anchor = CGRect(x: -1199, y: 350, width: 20, height: 24)
+        let frame = try XCTUnwrap(TooltipGeometry.frame(anchor: anchor, size: CGSize(width: 180, height: 28),
+                                                       in: screen, edge: .above, alignment: .leading))
+        XCTAssertEqual(frame.minX, screen.minX + 8)
+    }
+
     func testPreferredEdgeFlipsAndClampsToOwningScreen() {
         let screen = CGRect(x: -1200, y: 80, width: 1200, height: 700)
         let size = CGSize(width: 180, height: 28)
         let topRight = CGRect(x: -22, y: 746, width: 18, height: 24)
         XCTAssertEqual(TooltipGeometry.frame(anchor: topRight, size: size, in: screen,
                                              edge: .above, alignment: .center),
-                       CGRect(x: -180, y: 714, width: 180, height: 28))
+                       CGRect(x: -188, y: 714, width: 180, height: 28))
         let bottomLeft = CGRect(x: -1195, y: 83, width: 30, height: 22)
         XCTAssertEqual(TooltipGeometry.frame(anchor: bottomLeft, size: size, in: screen,
                                              edge: .below, alignment: .trailing),
-                       CGRect(x: -1200, y: 109, width: 180, height: 28))
+                       CGRect(x: -1192, y: 109, width: 180, height: 28))
         let center = CGRect(x: -600, y: 380, width: 30, height: 24)
         XCTAssertEqual(TooltipGeometry.frame(anchor: center, size: size, in: screen,
                                              edge: .above, alignment: .center),

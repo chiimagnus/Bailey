@@ -48,11 +48,11 @@ struct MoveProjectToSpaceMenu: View {
 
 extension View {
     /// A surface for controls and notices that actually float over workspace content.
-    func workspaceFloatingSurface(cornerRadius: CGFloat = 8) -> some View {
+    func workspaceFloatingSurface(cornerRadius: CGFloat = 8, drawsShadow: Bool = true) -> some View {
         background {
             let shape = RoundedRectangle(cornerRadius: cornerRadius)
             shape.fill(.regularMaterial)
-                .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                .shadow(color: drawsShadow ? .black.opacity(0.22) : .clear, radius: 5, y: 2)
                 .overlay { shape.strokeBorder(Color.primary.opacity(0.08)) }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -108,7 +108,7 @@ struct PaneTabItem: View {
                 close: close, closeTitle: closeTitle, accessibilityID: "bailey.tab.file",
                 accessibilityValue: file.path, select: select
             )
-            .tooltip(file.path, showsHover: mountsTooltip)
+            .tooltip(.path(file.path), edge: .below, showsHover: mountsTooltip)
         case .browser(let browser):
             TabItemChrome(
                 systemImage: "globe", browserIcon: browser,
@@ -118,7 +118,7 @@ struct PaneTabItem: View {
                 isContextTarget: isContextTarget, close: close, closeTitle: closeTitle,
                 accessibilityID: "bailey.tab.browser", select: select
             )
-            .tooltip(browser.urlString, showsHover: mountsTooltip)
+            .tooltip(browser.urlString, edge: .below, showsHover: mountsTooltip)
         case .diff(let diff):
             TabItemChrome(
                 systemImage: "plus.forwardslash.minus", fileIconPath: diff.path,
@@ -128,7 +128,7 @@ struct PaneTabItem: View {
                 isContextTarget: isContextTarget, isDirty: diff.isDirty, isBrowsing: isBrowsing,
                 close: close, closeTitle: closeTitle, accessibilityID: "bailey.tab.diff", select: select
             )
-            .tooltip(diff.path, showsHover: mountsTooltip)
+            .tooltip(.path(diff.path), edge: .below, showsHover: mountsTooltip)
         }
     }
 }
