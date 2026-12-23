@@ -2141,6 +2141,103 @@ final class FileTreeTests: FileTreeFixture {
         print("FILES_TREE_SCALE rows=\(original.count) remount_ms=\((CFAbsoluteTimeGetCurrent() - switchStart) * 1_000)")
     }
 
+    func testSingleDirectoryEntryChangesPreserveNaturalOrderAndTheSelectedFile() async throws {
+        let capacity = ProcessInfo.processInfo.environment["BAILEY_FILES_PROJECTION_BENCHMARK"] == "1" ? 100_000 : 20
+        let root = fixture.appendingPathComponent("single-directory-entry")
+        let folder = root.appendingPathComponent("Assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try createEmptyFiles(in: root, count: capacity) { String(format: "entry-%06d.swift", $0) }
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("config.toml"))
+        let tree = FileTreeModel(settings: settings)
+        let backend = LocalWorkspaceBackend.shared
+        let synced = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(synced)
+        let original = tree.items
+        XCTAssertEqual(original.count, capacity + 1)
+        let selected = original[capacity / 2 + 1]
+        tree.select(selected)
+
+        func refresh(_ phase: String) async {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let startCPU = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            let success = await tree.sync(root: root.path, backend: backend)
+            let endCPU = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            let end = DispatchTime.now().uptimeNanoseconds
+            print("FILES_MEMBERSHIP|\(capacity)|\(phase)|wall_ms=\(Double(end-start)/1e6)|cpu_ms=\(Double(endCPU-startCPU)/1e6)")
+            XCTAssertTrue(success)
+            XCTAssertEqual(tree.selectedPath, selected.path)
+        }
+
+        let additions = ["entry-000017-extra.swift", "line\nbreak—中文.swift", "A café.swift"]
+        for (index, name) in additions.enumerated() {
+            let item = root.appendingPathComponent(name)
+            try Data(name.utf8).write(to: item)
+            await refresh("add-\(index)")
+            let added = try XCTUnwrap(tree.visibleItem(at: item.path))
+            var expected = original + [added]
+            TreeDisplayModel.sortChildren(&expected)
+            XCTAssertEqual(tree.items, expected)
+            XCTAssertEqual(tree.displayRowIndex(of: item.path, includingDraft: false), expected.firstIndex(of: added))
+            try FileManager.default.removeItem(at: item)
+            await refresh("remove-\(index)")
+            XCTAssertEqual(tree.items, original)
+            XCTAssertNil(tree.displayRowIndex(of: item.path, includingDraft: false))
+        }
+
+        let hidden = root.appendingPathComponent(".DS_Store")
+        let beforeHidden = tree.contentRevision
+        try Data().write(to: hidden)
+        await refresh("hidden-add")
+        XCTAssertGreaterThan(tree.contentRevision, beforeHidden)
+        XCTAssertEqual(tree.items, original)
+        await tree.setShowExcluded(true)
+        XCTAssertNotNil(tree.visibleItem(at: hidden.path), "The raw listing must also keep the hidden member")
+        await tree.setShowExcluded(false)
+        XCTAssertNil(tree.visibleItem(at: hidden.path))
+        try FileManager.default.removeItem(at: hidden)
+        await refresh("hidden-remove")
+        XCTAssertEqual(tree.items, original)
+
+        let alias = root.appendingPathComponent("LocalAlias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+        await refresh("alias-add")
+        let directoryAlias = try XCTUnwrap(tree.visibleItem(at: alias.path))
+        XCTAssertTrue(directoryAlias.isDirectory && directoryAlias.isSymlink)
+        XCTAssertTrue(tree.hasVisibleDirectorySymlinks)
+        try FileManager.default.removeItem(at: alias)
+        await refresh("alias-remove")
+        XCTAssertEqual(tree.items, original)
+        XCTAssertFalse(tree.hasVisibleDirectorySymlinks)
+    }
+
+    func testDirectoryRefreshWithRenameAndAdditionKeepsBothNewLocations() async throws {
+        let root = fixture.appendingPathComponent("rename-and-add")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try createEmptyFiles(in: root, count: 128) { String(format: "entry-%03d.swift", $0) }
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("config.toml"))
+        let tree = FileTreeModel(settings: settings)
+        let backend = LocalWorkspaceBackend.shared
+        let synced = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(synced)
+        let previous = try XCTUnwrap(tree.items.last)
+        let selected = tree.items[74]
+        tree.select(selected)
+        let renamed = root.appendingPathComponent("entry-117-from-end.swift")
+        let added = root.appendingPathComponent("gone-now-replaced.swift")
+        try FileManager.default.moveItem(atPath: previous.path, toPath: renamed.path)
+        try Data("added".utf8).write(to: added)
+        let refreshed = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(refreshed)
+        XCTAssertNil(tree.displayRowIndex(of: previous.path, includingDraft: false))
+        XCTAssertNotNil(tree.displayRowIndex(of: renamed.path, includingDraft: false))
+        XCTAssertNotNil(tree.displayRowIndex(of: added.path, includingDraft: false))
+        XCTAssertEqual(tree.selectedPath, selected.path)
+        let clean = FileTreeModel(settings: settings)
+        let reread = await clean.sync(root: root.path, backend: backend)
+        XCTAssertTrue(reread)
+        XCTAssertEqual(tree.items, clean.items)
+    }
+
     func testUnchangedDirectoryProjectionKeepsSelectionAndUpdatesLookupAfterRename() async throws {
         let capacity = ProcessInfo.processInfo.environment["BAILEY_FILES_PROJECTION_BENCHMARK"] == "1"
             ? 100_000 : 1_000

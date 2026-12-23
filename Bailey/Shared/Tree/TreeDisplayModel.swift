@@ -222,12 +222,16 @@ nonisolated enum TreeDisplayModel {
         }
     }
 
-    static func sortChildren(_ rows: inout [Row]) {
-        rows.sort { first, second in
-            if first.isDraft != second.isDraft { return first.isDraft }
-            if first.isDirectory != second.isDirectory { return first.isDirectory }
-            return first.name.localizedStandardCompare(second.name) == .orderedAscending
+    static func compareChildren(_ first: Row, _ second: Row) -> ComparisonResult {
+        if first.isDraft != second.isDraft { return first.isDraft ? .orderedAscending : .orderedDescending }
+        if first.isDirectory != second.isDirectory {
+            return first.isDirectory ? .orderedAscending : .orderedDescending
         }
+        return first.name.localizedStandardCompare(second.name)
+    }
+
+    static func sortChildren(_ rows: inout [Row]) {
+        rows.sort { compareChildren($0, $1) == .orderedAscending }
     }
 
     // The hierarchy and sibling order depend on the source, not disclosure.
