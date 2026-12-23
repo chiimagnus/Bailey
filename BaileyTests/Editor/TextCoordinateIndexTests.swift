@@ -222,6 +222,57 @@ final class TextCoordinateCorrectnessTests: TextCoordinateIndexFixture {
         XCTAssertEqual(prepared.length, text.utf16.count, "Native edits belong to the handed-off index")
     }
 
+    func testNativeLineScanPreservesFoundationBoundariesAcrossUTF16Pages() {
+        for start in [15, 16, 255, 256, 4_094, 4_095, 4_096, 4_097, 8_191, 8_192] {
+            for ending in ["", "\r", "\n", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"] {
+                let source = (String(repeating: "x", count: start)
+                    + "\r\n👩🏽‍💻\u{0085}a\u{2028}b\u{2029}中\u{000C}\u{000B}c\r" + ending) as NSString
+                var expected = [0]
+                var offset = 0
+                while offset < source.length {
+                    var end = 0, body = 0
+                    source.getLineStart(nil, end: &end, contentsEnd: &body,
+                                        for: NSRange(location: offset, length: 0))
+                    if end < source.length || body < end { expected.append(end) }
+                    offset = end
+                }
+                let index = NativeTextLineIndex(source)
+                XCTAssertEqual((0..<index.lineCount).map { index.offset(atLine: $0) }, expected)
+                XCTAssertEqual(index.offset(atLine: index.lineCount), source.length)
+            }
+        }
+    }
+
+    func testRelativeLineBlockWidensWithoutChangingOtherCoordinates() {
+        let text = NSMutableString(string: String(repeating: "a", count: 32_573) + "\r"
+                                  + String(repeating: "x\n", count: 95)
+                                  + String(repeating: "👋\r\n", count: 120))
+        var native = NativeTextLineIndex(text)
+        var git = NativeTextLineIndex(text, breakMode: .gitLF)
+        XCTAssertEqual(native.offset(atLine: 96), 32_764)
+        func replace(_ range: NSRange, with written: String) {
+            text.replaceCharacters(in: range, with: written)
+            native.replace(in: range, replacementLength: written.utf16.count, text: text)
+            git.replace(in: range, replacementLength: written.utf16.count, text: text)
+            let fresh = NativeTextLineIndex(text)
+            XCTAssertEqual((0...native.lineCount).map { native.offset(atLine: $0) },
+                           (0...fresh.lineCount).map { fresh.offset(atLine: $0) })
+            XCTAssertEqual(native.nativeOnlyLineEndOffsets(), fresh.nativeOnlyLineEndOffsets())
+            XCTAssertEqual((0..<git.lineCount).map { git.offset(atLine: $0) }, fullLFStarts(text))
+        }
+        replace(NSRange(location: 10, length: 0), with: "ABC")
+        XCTAssertEqual(native.offset(atLine: 96), 32_767)
+        replace(NSRange(location: 10, length: 0), with: "D")
+        XCTAssertEqual(native.offset(atLine: 96), 32_768)
+        replace(NSRange(location: 10, length: 4), with: "\r\n\r")
+        replace(NSRange(location: 10, length: 3), with: "")
+        XCTAssertEqual(native.offset(atLine: 96), 32_764)
+
+        let maxCompact = NativeTextLineIndex((String(repeating: "a", count: 32_766) + "\r") as NSString)
+        XCTAssertEqual(maxCompact.offset(atLine: 1), 32_767)
+        XCTAssertEqual(maxCompact.nativeOnlyLineEndOffsets(), [32_767, 32_767])
+    }
+
     func testNativeLineIndexHandlesBoundaryJoinsAndRandomEdits() throws {
         var trailing = NativeTextLineIndex("a\nb\nc\n")
         trailing.replace(in: NSRange(location: 2, length: 1), replacementLength: 1, text: "a\nx\nc\n")
