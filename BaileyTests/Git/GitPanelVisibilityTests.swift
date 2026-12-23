@@ -1701,7 +1701,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         dock.select(.git)
         XCTAssertTrue(dock.compose(.files, with: .git))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
-        let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
+        let empty = try XCTUnwrap(dock.root.groups.first(where: \.isVacant))
         XCTAssertTrue(project.movePanels(composition.item, into: empty.id))
         XCTAssertTrue(dock.setCompositionFraction(0.63, for: composition.id))
         XCTAssertEqual(dock.root.groups.count, 1)

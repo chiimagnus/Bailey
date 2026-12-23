@@ -1261,7 +1261,7 @@ final class WorkspaceWindowModel {
         case .session(let session): session.find.present()
         case .diff(let diff) where !diff.showsVersionPreview: diff.nativeSurface?.presentFind()
         case .file, .diff: focusedRenderedFile?.textFind.present()
-        case .blank, .browser, .none: break
+        case .browser, .none: break
         }
     }
 
@@ -1278,7 +1278,7 @@ final class WorkspaceWindowModel {
         case .file, .diff:
             guard let file = focusedRenderedFile, case .text = file.content else { return false }
             return selectedProject?.dock.activeMember?.tabID != nil
-        case .blank, .browser, .none: return false
+        case .browser, .none: return false
         }
     }
 
@@ -1394,7 +1394,7 @@ final class WorkspaceWindowModel {
                 }
                 if let file = focusedRenderedFile, case .text = file.content { return .editor }
                 return nil
-            case .blank, .browser, .none: return nil
+            case .browser, .none: return nil
             }
         }
     }
@@ -1451,16 +1451,10 @@ final class WorkspaceWindowModel {
         }
         if selectedProject == nil {
             let root = dockLayout.root
-            func closableTab(in group: DockGroup) -> DockItem? {
-                guard let selected = group.selected else { return nil }
-                if selected.isWorkspaceBlank { return selected }
-                return group.outerItem(containing: .plugins) == selected ? .plugins : nil
-            }
-            let active = emptyWorkspaceActiveGroupID.flatMap(root.group(id:))
-            let target = if let active { closableTab(in: active) }
-                else { root.groups.lazy.compactMap { closableTab(in: $0) }.first }
-            if let target {
-                closeEmptyWorkspaceTab(target)
+            let active = emptyWorkspaceActiveGroupID.flatMap(root.group(id:)) ?? root.group(containing: .plugins)
+            if let active, let selected = active.selected,
+               selected.isWorkspaceBlank || active.outerItem(containing: .plugins) == selected {
+                closeEmptyWorkspaceTab(selected.isWorkspaceBlank ? selected : .plugins)
                 return
             }
         }
@@ -1690,7 +1684,7 @@ final class WorkspaceWindowModel {
             switch target.content {
             case .file(let file): await file.save(as: encoding)
             case .diff(let diff): await diff.save(as: encoding)
-            case .blank, .session, .browser: break
+            case .session, .browser: break
             }
         }
     }
@@ -1703,7 +1697,7 @@ final class WorkspaceWindowModel {
             // A terminal, like Files or Git, leaves the recent document eligible.
             switch displayed.content {
             case .session: break
-            case .blank, .file, .diff, .browser: return (project, displayed)
+            case .file, .diff, .browser: return (project, displayed)
             }
         }
         guard let tab = project.recentTabTarget(matching: { tab in
@@ -2308,24 +2302,25 @@ final class WorkspaceWindowModel {
     @discardableResult
     func activateDockTool(_ item: DockItem, in project: Project) -> Bool {
         guard selectedProject === project, !workspaceInputCovered, window?.attachedSheet == nil,
-              project.dock.composition(containing: item) != nil, project.dock.isMemberVisible(item),
+              let group = project.dock.group(containing: item), group.composition(containing: item) != nil,
               !project.dock.isMemberActive(item) else { return false }
-        project.dock.selectMember(item)
-        return project.dock.isMemberActive(item)
+        return project.activateVisibleDockBody(item, in: group.id)
     }
 
-    func activateDockBody(_ item: DockItem?, in groupID: UUID, project: Project,
-                          window: NSWindow, fromPress: Bool = false) {
+    @discardableResult
+    func activateDockBody(_ item: DockItem, in groupID: UUID, project: Project,
+                          window: NSWindow, fromPress: Bool = false) -> Bool {
         guard self.window === window, window.isKeyWindow, selectedProject === project,
-              !workspaceInputCovered, window.attachedSheet == nil else { return }
+              !workspaceInputCovered, window.attachedSheet == nil else { return false }
         let handOffTool = fromPress && (item == .files || item == .git)
-            && project.dock.activeMember != item
-        guard project.activateVisibleDockBody(item, in: groupID),
-              handOffTool, let item,
-              canFocusDockTool(item, in: project, window: window),
-              !dockToolOwnsResponder(window.firstResponder, item: item) else { return }
-        if registeredToolResponder(in: window) == nil, !window.makeFirstResponder(nil) { return }
-        requestDockToolFocus(in: project)
+            && project.dock.activeMember != item && project.dock.composition(containing: item) != nil
+        guard project.activateVisibleDockBody(item, in: groupID) else { return false }
+        if handOffTool, canFocusDockTool(item, in: project, window: window),
+           !dockToolOwnsResponder(window.firstResponder, item: item),
+           registeredToolResponder(in: window) != nil || window.makeFirstResponder(nil) {
+            requestDockToolFocus(in: project)
+        }
+        return true
     }
 
     private func dockToolOwnsResponder(_ responder: NSResponder?, item: DockItem) -> Bool {
@@ -2428,7 +2423,6 @@ final class WorkspaceWindowModel {
         guard let content = project.focusedContent else { return false }
         let root: NSView?
         switch content {
-        case .blank: return false
         case .session(let session):
             guard session.surface.superview is TerminalContainerView else { return false }
             root = session.surface
@@ -2494,16 +2488,16 @@ final class WorkspaceWindowModel {
 
     func closeEmptyWorkspaceTab(_ item: DockItem) {
         guard !isClosed, selectedProject == nil, item == .plugins || item.isWorkspaceBlank,
-              let group = dockLayout.root.group(containing: item) else { return }
+              dockLayout.root.group(containing: item) != nil else { return }
         let previous = dockLayout.root
-        let remaining = previous.editingGroup(group.id) { $0.removeMembers([item]) }
-        dockLayout.root = remaining.fillingVacatedGroups(from: previous) { _ in .workspaceBlank(UUID()) }
+        dockLayout.root = previous.closingLayoutItems([item])
+        guard dockLayout.root != previous else { return }
         requestSave()
     }
 
     private func updateEmptyWorkspaceToolGroup(_ groupID: UUID, _ update: (inout DockGroup) -> Void) {
         guard !isClosed, selectedProject == nil else { return }
-        let updated = dockLayout.root.editingGroup(groupID, update).removingSupersededBlanks().node
+        let updated = dockLayout.root.editingGroup(groupID, update)
         guard updated != dockLayout.root else { return }
         dockLayout.root = updated
         requestSave()

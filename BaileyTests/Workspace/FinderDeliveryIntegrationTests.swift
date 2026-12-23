@@ -236,7 +236,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         defer { manager.windowClosed() }
         manager.addLocalFolders([firstRoot])
         let first = try XCTUnwrap(manager.selectedProject)
-        let empty = try XCTUnwrap(first.dock.root.groups.first(where: { $0.items.isEmpty }))
+        let empty = try XCTUnwrap(first.dock.root.groups.first(where: { $0.isVacant }))
         manager.addLocalFolders([otherRoot])
         let other = try XCTUnwrap(manager.selectedProject)
         manager.selectedProjectID = first.id
@@ -270,9 +270,8 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
 
         manager.closePanel(.tab(firstTab.id), in: first)
         manager.closePanel(.tab(secondTab.id), in: first)
-        let blank = try XCTUnwrap(first.tabs.first)
-        XCTAssertTrue(blank.content.isBlank)
-        XCTAssertEqual(first.dock.root.group(id: empty.id)?.items, [.tab(blank.id)])
+        XCTAssertTrue(first.tabs.isEmpty)
+        XCTAssertEqual(first.dock.root.group(id: empty.id)?.items, [.workspaceBlank(empty.id)])
 
         XCTAssertTrue(FinderWindowDrop.receive(
             [NSItemProvider(object: firstFile as NSURL)], preferred: manager, destination: destination

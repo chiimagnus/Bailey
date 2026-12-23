@@ -166,7 +166,7 @@ final class SessionStoreTests: XCTestCase {
     func testWorkCompositionSkipsInvalidSavedReferencesWithoutRenumberingUnrelatedTabs() throws {
         let owner = workspaceApplication.makeWindow()
         defer { owner.windowClosed() }
-        let target = try XCTUnwrap(owner.dockLayout.root.groups.first(where: { $0.items.isEmpty }))
+        let target = try XCTUnwrap(owner.dockLayout.root.groups.first(where: { $0.isVacant }))
         let first = UUID(), second = UUID()
         let saved = DockSavedGroup(id: target.id, items: [.composition(first), .composition(second)],
             selected: .composition(first), workCompositions: [
@@ -1255,7 +1255,6 @@ final class SessionStoreTests: XCTestCase {
             .session(workingDirectory: "/fixture"),
             .file(path: "/fixture/file", editorState: EditorState(selectionLocation: 4, scrollY: 22)),
             .browser(url: nil),
-            .blank,
             .diff(repoRoot: "/fixture", path: "file", source: .staged, untracked: false, origPath: nil),
             .diff(repoRoot: "/fixture", path: "file", source: .commit(hash: "fixture", parent: nil, status: "A"), untracked: false, origPath: "old"),
         ]

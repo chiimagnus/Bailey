@@ -25,10 +25,6 @@ struct PanelContentView: View {
         let _ = themeChanges.revision
         Group {
             switch tab.content {
-            case .blank:
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
             case .session(let session):
                 TerminalHostView(
                     session: session,

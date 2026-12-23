@@ -714,8 +714,6 @@ private struct TabContentThumbnail: View {
     var body: some View {
         Group {
             switch content {
-            case .blank:
-                Color.clear
             case .session(let session):
                 terminal(session)
             case .file(let file):

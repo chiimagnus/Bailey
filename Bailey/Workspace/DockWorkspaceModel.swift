@@ -153,6 +153,19 @@ nonisolated struct DockGroup: Codable, Equatable, Sendable {
         item.tabID != nil || item.compositionID.flatMap(composition(id:))?.members.contains { $0.tabID != nil } == true
     }
 
+    var isVacant: Bool { items.isEmpty || (items.count == 1 && items[0].isWorkspaceBlank) }
+
+    mutating func presentVacancy() {
+        let blank = DockItem.workspaceBlank(id)
+        if items.count == 1, items.first == blank {
+            selected = blank
+            return
+        }
+        items.removeAll(where: \.isWorkspaceBlank)
+        if items.isEmpty { items = [blank] }
+        if selected.map(items.contains) != true { selected = items.first }
+    }
+
     var hasWorkContent: Bool {
         items.contains { item in
             item.isWorkspaceBlank || item.contentTabID != nil
@@ -297,7 +310,7 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 
     func tabDestination(near selectedTab: UUID?, excluding hidden: Set<UUID> = []) -> DockGroup? {
         selectedTab.flatMap { group(containing: .tab($0)) }.flatMap { hidden.contains($0.id) ? nil : $0 }
-            ?? firstGroup { !hidden.contains($0.id) && $0.items.isEmpty }
+            ?? firstGroup { !hidden.contains($0.id) && $0.isVacant }
             ?? firstGroup { !hidden.contains($0.id) && $0.hasWorkContent }
             ?? firstGroup { !hidden.contains($0.id) }
     }
@@ -343,29 +356,17 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
         }
     }
 
-    func fillingVacatedGroups(from previous: DockNode, makeBlank: (UUID) -> DockItem) -> DockNode {
-        let occupied = Set(previous.groups.lazy.filter { $0.items.contains { !$0.isWorkspaceBlank } }.map(\.id))
-        return mappingGroups { group in
-            guard group.items.isEmpty, occupied.contains(group.id) else { return }
-            let blank = makeBlank(group.id)
-            group.items = [blank]
-            group.selected = blank
-        }
-    }
-
-    func removingSupersededBlanks(projectBlanks: Set<UUID> = []) -> (node: DockNode, removed: Set<DockItem>) {
-        var removed = Set<DockItem>()
-        let node = mappingGroups { group in
-            guard group.items.count > 1 else { return }
-            var blanks = Set(group.items.filter { $0.isWorkspaceBlank || $0.tabID.map(projectBlanks.contains) == true })
-            if blanks.count == group.items.count, let retained = group.selected ?? group.items.first {
-                blanks.remove(retained)
+    func closingLayoutItems(_ items: Set<DockItem>, hidden: Set<UUID> = []) -> DockNode {
+        var result = mappingGroups { $0.removeMembers(items) }
+        var available = Set(groups.map(\.id)).subtracting(hidden)
+        for group in groups where group.isVacant && available.contains(group.id)
+            && group.selected.map(items.contains) == true && available.count > 1 {
+            if let reduced = result.removingEmptyGroup(group.id) {
+                available.remove(group.id)
+                result = reduced
             }
-            guard !blanks.isEmpty else { return }
-            group.remove(blanks)
-            removed.formUnion(blanks)
         }
-        return (node, removed)
+        return result
     }
 
     func removingEmptyGroup(_ groupID: UUID) -> DockNode? {
@@ -512,7 +513,7 @@ extension DockSavedGroup {
 @MainActor
 @Observable
 final class DockWindowLayout {
-    var root = DockNode.split(DockSplit(
+    private var structure = DockNode.split(DockSplit(
         axis: .horizontal, fraction: 0.24,
         first: .group(DockGroup(items: [.files])),
         second: .split(DockSplit(
@@ -520,7 +521,15 @@ final class DockWindowLayout {
             first: .group(DockGroup(items: [])),
             second: .group(DockGroup(items: [.git]))
         ))
-    ))
+    )).mappingGroups { $0.presentVacancy() }
+
+    var root: DockNode {
+        get { structure }
+        set {
+            let presented = newValue.mappingGroups { $0.presentVacancy() }
+            if presented != structure { structure = presented }
+        }
+    }
 
     var availableTools: [DockItem] {
         [DockItem.files, .git].filter { root.group(containing: $0) == nil }
@@ -573,7 +582,7 @@ final class DockWorkspaceModel {
         if contents.contains(where: { $0.compositions?.contains(where: \.hasProjectMembers) == true }) {
             let borrowed = DockProjectLayout.borrowedTools(in: node)
             if !borrowed.isEmpty {
-                hidden.formUnion(node.groups.lazy.filter { $0.items.isEmpty && self.keepsWindowSlot($0.id, borrowing: borrowed) }.map(\.id))
+                hidden.formUnion(node.groups.lazy.filter { $0.isVacant && self.keepsWindowSlot($0.id, borrowing: borrowed) }.map(\.id))
             }
         }
         for (side, groups) in collapsedSides where node.sideGroups(side) == groups {
@@ -597,7 +606,7 @@ final class DockWorkspaceModel {
         }
         func canShowIn(_ group: DockGroup) -> Bool {
             group.id != source.id && !hidden.contains(group.id) && group.selected?.compositionID == nil
-                && (group.items.isEmpty || group.hasWorkContent)
+                && group.hasWorkContent
         }
         if let selectedTab, let group = current.group(containing: .tab(selectedTab)), canShowIn(group) {
             return (group, true)
@@ -624,8 +633,8 @@ final class DockWorkspaceModel {
             return
         }
         if let activeGroupID, ids.contains(activeGroupID) {
-            if let target = current.groups.first(where: \.hasWorkContent)
-                ?? current.groups.first(where: { $0.items.isEmpty }) {
+            let hidden = hiddenGroupIDs(in: current)
+            if let target = current.groups.first(where: { $0.hasWorkContent && !hidden.contains($0.id) }) {
                 activate(target.id)
             }
         }
@@ -653,8 +662,6 @@ final class DockWorkspaceModel {
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onDeactivate: ((DockItem) -> Void)?
     @ObservationIgnored var onActiveItemChange: ((DockItem?, DockItem?) -> Void)?
-    @ObservationIgnored var projectBlankIDs: (() -> Set<UUID>)?
-    @ObservationIgnored var onSupersededProjectBlanks: ((Set<UUID>) -> Void)?
 
     init(layout: DockWindowLayout) {
         self.layout = layout
@@ -760,36 +767,25 @@ final class DockWorkspaceModel {
 
     func clearContextTarget() { contextTarget = nil }
 
-    typealias BlankTabFactory = (UUID) -> DockItem
-
     @discardableResult
     private func update(_ edited: DockNode, from old: DockNode, activating groupID: UUID? = nil,
-                        changesLayout: Bool = false, selecting memberToReveal: DockItem? = nil,
-                        makeBlank: BlankTabFactory? = nil) -> Bool {
+                        changesLayout: Bool = false, selecting memberToReveal: DockItem? = nil) -> Bool {
         let borrowed = DockProjectLayout.borrowedTools(in: old).union(DockProjectLayout.borrowedTools(in: edited))
-        var structure: DockNode
+        let structure: DockNode
         if changesLayout {
             guard let lifted = DockProjectLayout.windowStructure(from: edited, preserving: layout.root,
                                                                  borrowed: borrowed) else { return false }
-            structure = lifted
+            structure = lifted.mappingGroups { $0.presentVacancy() }
         } else {
             structure = layout.root
         }
-        var updated = edited
-        if !borrowed.isEmpty {
+        let updated: DockNode
+        if borrowed.isEmpty {
+            updated = edited.mappingGroups { $0.presentVacancy() }
+        } else {
             let groups = edited.groups.filter { structure.group(id: $0.id) != $0 }
             updated = DockProjectLayout.project(window: structure, overrides: groups,
                                                 preferredGroupID: groupID ?? preferredGroupID)
-        }
-        if let makeBlank { updated = updated.fillingVacatedGroups(from: old, makeBlank: makeBlank) }
-        let normalized = updated.removingSupersededBlanks(projectBlanks: projectBlankIDs?() ?? [])
-        updated = normalized.node
-        if !normalized.removed.isEmpty {
-            let removedProjectIDs = Set(normalized.removed.compactMap(\.tabID))
-            if !removedProjectIDs.isEmpty { onSupersededProjectBlanks?(removedProjectIDs) }
-            if normalized.removed.contains(where: \.isWorkspaceBlank) {
-                structure = structure.mappingGroups { $0.remove(normalized.removed) }
-            }
         }
         let previousGroupID = activeGroupID(in: old)
         let previous = member(in: previousGroupID.flatMap(old.group(id:)))
@@ -959,7 +955,7 @@ final class DockWorkspaceModel {
     private func canEmbed(_ item: DockItem, in group: DockGroup) -> Bool {
         if item.isWindowTool { return true }
         guard let id = item.contentTabID else { return false }
-        return id != group.browsingTabID && projectBlankIDs?().contains(id) != true
+        return id != group.browsingTabID
     }
 
     func canCompose(_ source: DockItem, with target: DockItem) -> Bool {
@@ -1079,8 +1075,7 @@ final class DockWorkspaceModel {
 
     /// Keep new tabs near the selected tab, otherwise prefer an empty group.
     /// A browse replaces only the previous temporary slot, at its existing position.
-    func syncTabs(_ tabIDs: [UUID], near selectedTab: UUID?, browsing: BrowsingPlacement? = nil,
-                  makeBlank: BlankTabFactory? = nil) {
+    func syncTabs(_ tabIDs: [UUID], near selectedTab: UUID?, browsing: BrowsingPlacement? = nil) {
         let allowed = Set(tabIDs)
         var seen = Set<DockItem>()
         let current = root
@@ -1124,7 +1119,7 @@ final class DockWorkspaceModel {
             }
         }
         // Opening or closing project content does not create or remove window regions.
-        update(updated, from: current, makeBlank: makeBlank)
+        update(updated, from: current)
     }
 
     func move(_ item: DockItem, into destinationID: UUID, edge: DockEdge? = nil, index: Int? = nil,
@@ -1185,32 +1180,31 @@ final class DockWorkspaceModel {
         let current = root
         guard current.group(id: groupID) != nil else { return false }
         if current.group(containing: item) != nil { return move(item, into: groupID) }
-        guard item.compositionID == nil else { return false }
+        guard item.compositionID == nil, !item.isWorkspaceBlank else { return false }
         return update(current.editingGroup(groupID) { group in
             group.items.append(item)
             group.selected = item
         }, from: current, activating: groupID, changesLayout: item.contentTabID == nil)
     }
 
-    func removeWorkComposition(_ composition: DockComposition, in groupID: UUID, makeBlank: BlankTabFactory?) {
+    func removeWorkComposition(_ composition: DockComposition, in groupID: UUID) {
         let current = root
         let closedPreviews = Set(composition.members.compactMap { $0.tabID.map(DockItem.filePreview) })
         let updated = current.mappingGroups { group in
             if group.id == groupID { group.remove([composition.item]) }
             group.removeMembers(closedPreviews)
         }
-        update(updated, from: current, makeBlank: makeBlank)
+        update(updated, from: current)
     }
 
-    func closeLayoutItems(_ items: Set<DockItem>, makeBlank: BlankTabFactory? = nil) {
+    func closeLayoutItems(_ items: Set<DockItem>) {
         let current = root
         let closed = current.groups.reduce(into: Set<DockItem>()) { result, group in
             result.formUnion(group.items.filter { $0.tabID == nil && items.contains($0) })
         }
         guard !closed.isEmpty else { return }
-        let remaining = current.mappingGroups { $0.remove(closed) }
-        update(remaining, from: current, changesLayout: closed.contains { $0.contentTabID == nil },
-               makeBlank: makeBlank)
+        let remaining = current.closingLayoutItems(closed, hidden: hiddenGroupIDs(in: current))
+        update(remaining, from: current, changesLayout: closed.contains { $0.contentTabID == nil })
     }
 
     private func removingOuter(_ item: DockItem, from current: DockNode) -> DockNode {

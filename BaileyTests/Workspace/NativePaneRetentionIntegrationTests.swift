@@ -928,7 +928,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let model = app.makeWindow()
         defer { model.windowClosed() }
         let layout = DockWindowLayout().root
-        let pane = try XCTUnwrap(layout.groups.first(where: { $0.items.isEmpty }))
+        let pane = try XCTUnwrap(layout.groups.first(where: { $0.isVacant }))
         let group = DockSavedGroup(id: pane.id, items: tabs.indices.map { .tab($0) }, selected: .tab(4))
         let project = Saved(customDirectory: directory.path, tabs: tabs, selectedTabIndex: 4, groups: [group])
         XCTAssertTrue(model.restore(from: .init(projects: [project], selectedProjectIndex: 0, layout: layout),
@@ -1443,7 +1443,8 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 XCTAssertTrue(window.firstResponder === focusedEditor)
             }
             project.closePanels(project.tabs.map { .tab($0.id) })
-            XCTAssertEqual(project.tabs.map(\.content.isBlank), Array(repeating: true, count: groups.count))
+            XCTAssertTrue(project.tabs.isEmpty)
+            XCTAssertTrue(groups.allSatisfy { project.dock.root.group(id: $0.id)?.isVacant == true })
             XCTAssertTrue(cachedScrollViews.allSatisfy { $0.documentView == nil },
                           "Actual tab closure must retire document views even when AppKit caches old scroll views")
             try await settle { weakContents.allSatisfy { $0.file == nil } }
@@ -2112,7 +2113,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             XCTAssertEqual(ObjectIdentifier(markdown.nativeTextStorage), identities[0])
 
             project.closePanels(project.tabs.map { .tab($0.id) })
-            XCTAssertTrue(project.tabs.allSatisfy(\.content.isBlank))
+            XCTAssertTrue(project.tabs.isEmpty)
             for file in files {
                 XCTAssertNil(file.mediaPlayer)
                 XCTAssertNil(file.htmlPreview)
@@ -2259,8 +2260,8 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             }
 
             project.closePanels(project.tabs.map { .tab($0.id) })
-            XCTAssertEqual(project.tabs.map(\.content.isBlank), [true],
-                           "Closing the selected tabs must retire all five and leave only the blank tab")
+            XCTAssertTrue(project.tabs.isEmpty, "Closing the selected tabs must retire all five")
+            XCTAssertTrue(project.dock.activeMember?.isWorkspaceBlank == true)
             XCTAssertTrue(cachedScrollViews.allSatisfy { $0.documentView == nil })
             XCTAssertTrue(oldStorages.allSatisfy { $0.length == 0 },
                           "AppKit must not retain the retired text in cached views")

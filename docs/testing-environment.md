@@ -23,8 +23,10 @@ GUI 测试须独占鼠标和键盘。`automationmodetool` 在测试结束后可�
 
 宿主 `Bailey` Scheme 的 TestAction 向测试宿主传入 `--isolated-ui-test`。
 `BaileyInstanceMode` 识别该参数或合法 UUID 的 `BAILEY_UI_TEST_RUN_ID`；
-隔离快照使用专用 UserDefaults suite，终端历史使用测试临时目录；
-指定专用 HOME 时从该 HOME 检查同一份历史，避免不同沙盒的临时目录不一致。
+隔离快照使用专用 UserDefaults suite。`make test` 给宿主分配临时 `HOME` 和 `CFFIXED_USER_HOME`，
+启动时不读取普通 Dev 的 TOML，测试结束删除临时目录；终端历史也不读取本人数据。
+需要预置配置时，将 `TEST_RUNNER_HOME` 和 `TEST_RUNNER_CFFIXED_USER_HOME` 同时指向同一个独立目录，
+终端历史从该 HOME 检查，目录由调用方保留与清理。
 宿主中临时创建的工作区默认只在内存运行，只有验证持久化的用例显式接入存储并等待最后的写入。
 Makefile 的测试构建使用独立 Bundle ID `chiimagnus.bailey.dev`；
 独立 UI Test 显式通过 `XCUIApplication(bundleIdentifier:)` 启动 Bailey Dev，

@@ -7,7 +7,7 @@ nonisolated enum DockProjectLayout {
         guard !overrides.isEmpty else { return window }
         let slots = window.groups
         let windowIDs = Set(slots.map(\.id))
-        let fallback = slots.first { $0.items.isEmpty } ?? slots.first
+        let fallback = slots.first(where: \.isVacant) ?? slots.first
         let hasProjectCompositions = overrides.contains { $0.compositions?.contains(where: \.hasProjectMembers) == true }
         var borrowed = Set<DockItem>()
         var projectMembers = Set<DockItem>()
@@ -78,6 +78,7 @@ nonisolated enum DockProjectLayout {
             if base.id == fallback?.id { for group in displaced { append(group, displaced: true) } }
             base = DockGroup(id: base.id, items: items, selected: selection,
                              browsingTabID: browsing, compositions: compositions)
+            base.presentVacancy()
         }
     }
 

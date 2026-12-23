@@ -2663,7 +2663,7 @@ final class FileTabPersistenceTests: XCTestCase {
         local.replaceFixtureText("new draft before close finishes")
         local.refreshDirtyState()
         await backend.finishWrite()
-        try await waitForFileTabState { project.tabs.map(\.content.isBlank) == [true] }
+        try await waitForFileTabState { project.tabs.isEmpty }
 
         XCTAssertFalse(local.isDirty)
         XCTAssertEqual(try String(contentsOf: localURL, encoding: .utf8),

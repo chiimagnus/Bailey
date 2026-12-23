@@ -121,7 +121,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             manager.selectedProjectID = project.id
             let toolGroup = try XCTUnwrap(project.dock.group(containing: .git))
             XCTAssertTrue(project.dock.move(.files, into: toolGroup.id, index: 0))
-            let empty = try XCTUnwrap(project.dock.root.groups.first { $0.items.isEmpty })
+            let empty = try XCTUnwrap(project.dock.root.groups.first { $0.isVacant })
             project.dock.activate(empty.id)
             project.dock.select(.files, activating: false)
             if multiple { project.dock.select(.git, activating: false, extending: .toggle) }
@@ -647,7 +647,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         manager.tabSwitcher.finish()
         XCTAssertEqual(project.selectedTabID, tabs.first?.id)
         XCTAssertFalse(manager.tabSwitcher.isPresented)
-        try XCTUnwrap(reader.bodyPress?(CGPoint(x: 10, y: 10), window))()
+        XCTAssertTrue(try XCTUnwrap(reader.bodyPress?(CGPoint(x: 10, y: 10), window))())
         XCTAssertEqual(project.dock.activeGroupID, filesGroup.id)
     }
 
@@ -1140,6 +1140,130 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             .max { ($0.documentView?.frame.width ?? 0) < ($1.documentView?.frame.width ?? 0) }
     }
 
+    func testStackedMarkdownSourceAndPreviewTransferOnlyThePressedVisibleMember() async throws {
+        final class FocusWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        let (folder, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let markdown = folder.appendingPathComponent("stack.md")
+        try "# Heading\n".write(to: markdown, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([folder])
+        let project = try XCTUnwrap(manager.selectedProject)
+        project.openFile(markdown.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected Markdown") }
+        try await file.waitForText()
+        project.setFilePreviewMode(.sideBySide, for: tab)
+        let source = DockItem.tab(tab.id)
+        let preview = DockItem.filePreview(tab.id)
+        XCTAssertTrue(project.dock.compose(preview, with: source))
+        let group = try XCTUnwrap(project.dock.group(containing: source))
+        let composition = try XCTUnwrap(group.composition(containing: source))
+        project.dock.select(.git)
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        let window = FocusWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func reader(in view: NSView) -> DockGroupFocusView? {
+            if let reader = view as? DockGroupFocusView, reader.groupID == group.id { return reader }
+            return view.subviews.lazy.compactMap { reader(in: $0) }.first
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return (reader(in: host)?.bounds.height ?? 0) > 100
+        }
+        let scope = try XCTUnwrap(reader(in: host))
+        let metrics = DockMetrics(scale: AppSettings.shared.interfaceChromeScale)
+        let layout = DockCompositionLayout(composition,
+            in: CGRect(x: 0, y: 0, width: scope.bounds.width, height: scope.bounds.height - scope.headerHeight),
+            metrics: metrics, collapsed: [])
+        let sourceSection = try XCTUnwrap(layout.members.first { $0.id == source })
+        let previewSection = try XCTUnwrap(layout.members.first { $0.id == preview })
+        func midpoint(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+        XCTAssertNil(scope.bodyPress?(midpoint(sourceSection.header), window))
+        let divider = try XCTUnwrap(layout.dividers.first)
+        XCTAssertNil(scope.bodyPress?(midpoint(divider.frame), window))
+        XCTAssertEqual(project.dock.activeMember, .git)
+        let sourcePress = try XCTUnwrap(scope.bodyPress?(midpoint(sourceSection.body), window))
+        XCTAssertTrue(sourcePress())
+        XCTAssertEqual(project.dock.activeMember, source)
+        XCTAssertTrue(try XCTUnwrap(scope.bodyPress?(midpoint(previewSection.body), window))())
+        XCTAssertEqual(project.dock.activeMember, preview)
+        XCTAssertTrue(project.focusedTab === tab)
+        XCTAssertTrue(project.dock.setMemberCollapsed(source, in: composition.id, collapsed: true))
+        XCTAssertFalse(sourcePress())
+        XCTAssertEqual(project.dock.activeMember, preview)
+        XCTAssertFalse(project.dock.isMemberVisible(source))
+    }
+
+    func testStackedToolsRenderTheVacantWorkGroupAsABlankTabAndBody() async throws {
+        let (folder, url) = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([folder])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let work = try XCTUnwrap(project.dock.root.groups.first(where: \.isVacant))
+        XCTAssertTrue(project.dock.compose(.git, with: .files))
+        XCTAssertEqual(project.dock.root.group(id: work.id)?.selected, .workspaceBlank(work.id))
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+
+        func element(_ id: String) -> NSObject? {
+            dockAccessibilityElement(in: host, identifier: id)
+        }
+        func layout() {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        let blankID = "bailey.tab.blank"
+        let newTabID = "bailey.blankTab.newTab"
+        try await wait { layout(); return element(blankID) != nil && element(newTabID) != nil }
+        let blank = try XCTUnwrap(element(blankID))
+        let button = try XCTUnwrap(element(newTabID))
+        let blankFrame = try XCTUnwrap((blank.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+        let buttonFrame = try XCTUnwrap((button.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+        let pane = try XCTUnwrap(DockLayout(project.dock.root, in: host.bounds).panes.first { $0.id == work.id })
+        let horizontal = window.convertToScreen(host.convert(pane.frame, to: nil))
+        XCTAssertTrue((horizontal.minX..<horizontal.maxX).contains(blankFrame.midX))
+        XCTAssertTrue((horizontal.minX..<horizontal.maxX).contains(buttonFrame.midX))
+        XCTAssertTrue(project.tabs.isEmpty)
+
+        project.openFile(url.path, inGroup: work.id)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected the newly opened source") }
+        try await wait { layout(); return file.editorView?.window === window && element(blankID) == nil }
+        XCTAssertNil(element(newTabID))
+        XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.id, work.id)
+        manager.closePanel(.tab(tab.id), in: project)
+        try await wait { layout(); return element(blankID) != nil && element(newTabID) != nil }
+        XCTAssertTrue(project.tabs.isEmpty)
+    }
+
     func testDockHeaderActionsPreserveNativeTabViewportAndExposeOnlyAvailableButtons() async throws {
         let (root, url) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1147,7 +1271,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         defer { manager.windowClosed() }
         manager.addLocalFolders([root])
         let project = try XCTUnwrap(manager.selectedProject)
-        let empty = try XCTUnwrap(project.dock.root.groups.first(where: { $0.items.isEmpty }))
+        let empty = try XCTUnwrap(project.dock.root.groups.first(where: { $0.isVacant }))
         let git = GitStatusModel()
         let dragging = DockTabDragCoordinator()
         func groupView(_ group: DockGroup, state: ControlActiveState) -> some View {

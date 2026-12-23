@@ -2462,7 +2462,7 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(blank.waitForNonExistence(timeout: 5))
         XCTAssertTrue(window.exists)
-        XCTAssertEqual(dividers.count, originalDividerCount)
+        XCTAssertEqual(dividers.count, originalDividerCount - 1)
         XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "alpha")
         XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "beta")
     }

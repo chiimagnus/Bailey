@@ -11,7 +11,6 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
         /// A tab's content — the terminal, file, browser, or diff it
         /// holds.
         enum ContentSnapshot: Codable, Equatable, Sendable {
-            case blank
             case session(workingDirectory: String)
             case file(path: String, editorState: EditorState?)
             case browser(url: String?)

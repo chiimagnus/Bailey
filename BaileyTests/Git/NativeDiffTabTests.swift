@@ -360,7 +360,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertFalse(browser.isRetired, "A late edit invalidates the first discard, not the entire group")
         await backend.finishWrite(failing: true)
         try await chooseWorkspaceDialog(.destructive, in: window)
-        try await wait { project.tabs.map(\.content.isBlank) == [true] }
+        try await wait { project.tabs.isEmpty }
         XCTAssertTrue(diff.isRetired)
         XCTAssertTrue(browser.isRetired)
     }
@@ -805,8 +805,15 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertEqual(project.tabs.count, 20)
         XCTAssertEqual(weakResources.count, 20)
+        let workGroups = Set(project.tabs.compactMap { project.dock.group(containing: .tab($0.id))?.id })
+        let activeGroup = project.dock.activeGroupID
+        XCTAssertFalse(workGroups.isEmpty)
         project.closePanels(project.tabs.map { .tab($0.id) })
-        XCTAssertEqual(project.tabs.map(\.content.isBlank), [true])
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(project.dock.activeGroupID, activeGroup)
+        for group in workGroups {
+            XCTAssertEqual(project.dock.root.group(id: group)?.items, [.workspaceBlank(group)])
+        }
         for scrollView in scrollViews {
             XCTAssertNil(scrollView.documentView,
                          "Old cached NSScrollViews must not retain their retired content")
@@ -7028,7 +7035,8 @@ final class NativeDiffTabTests: XCTestCase {
                     XCTAssertEqual(stored, Data("baseline😀\r\n".utf8))
                 } else {
                     try await wait { !project.tabs.contains { $0 === tab } }
-                    XCTAssertEqual(project.tabs.map(\.content.isBlank), batch ? [true] : [])
+                    XCTAssertTrue(project.tabs.isEmpty)
+                    XCTAssertTrue(project.dock.activeMember?.isWorkspaceBlank == true)
                     XCTAssertNil(diff.saveError)
                     let stored = await backend.stored()
                     XCTAssertEqual(stored, TextFileEncoding.utf8BOM.encoded("baseline😀\r\n"))

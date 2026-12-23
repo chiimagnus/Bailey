@@ -33,8 +33,7 @@ struct DockLayout {
             guard let plugins = pane.group.outerItem(containing: .plugins) else { return true }
             return pane.group.selected != plugins
         }
-        return (candidates.first { $0.group.selected?.isWorkspaceBlank == true }
-            ?? candidates.first { $0.group.items.isEmpty }
+        return (candidates.first { $0.group.isVacant }
             ?? candidates.first { !$0.group.contains(.files) }
             ?? candidates.first)?.id
     }
@@ -938,7 +937,7 @@ private struct EmptyDockGroup: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
-                            if item.isWorkspaceBlank || item == pluginEntry {
+                            if (item.isWorkspaceBlank && manager.dockLayout.root.groups.count > 1) || item == pluginEntry {
                                 ChromeIconButton(
                                     systemImage: "xmark",
                                     tooltip: String(localized: "Close Tab", table: "Interface"),
@@ -1128,10 +1127,10 @@ struct DockTabGroupView: View {
         return group.composition(id: id)
     }
 
-    private func dockBodyPress(at point: CGPoint, in window: NSWindow) -> (() -> Void)? {
+    private func dockBodyPress(at point: CGPoint, in window: NSWindow) -> (() -> Bool)? {
         guard showsWorkBody, manager.selectedProject === project, !manager.workspaceInputCovered,
               window.attachedSheet == nil, dragging.position == nil else { return nil }
-        let item: DockItem?
+        let item: DockItem
         if displayedComposition != nil {
             guard !isResizingComposition, let layout = compositionLayout,
                   !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) }),
@@ -1139,11 +1138,12 @@ struct DockTabGroupView: View {
             else { return nil }
             item = member.id
         } else {
+            guard let active else { return nil }
             item = active
         }
-        return { [weak manager, weak project, weak window, groupID = group.id] in
-            guard let manager, let project, let window, dragging.position == nil else { return }
-            manager.activateDockBody(item, in: groupID, project: project, window: window, fromPress: true)
+        return { [weak manager, weak project, weak window, weak dragging, groupID = group.id] in
+            guard let manager, let project, let window, let dragging, dragging.position == nil else { return false }
+            return manager.activateDockBody(item, in: groupID, project: project, window: window, fromPress: true)
         }
     }
 
@@ -1176,7 +1176,7 @@ struct DockTabGroupView: View {
             groupID: group.id, headerHeight: metrics.headerHeight,
             isActive: isFocused,
             focusesEmptySpace: displayedComposition == nil
-                && (active?.contentTabID == nil || displayedHeaderTab?.content.isBlank == true),
+                && active?.contentTabID == nil,
             canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
             onPrimaryPress: {
                 manager.cancelDockToolFocusRequest()
@@ -1203,7 +1203,7 @@ struct DockTabGroupView: View {
             let spacing = metrics.itemSpacing
             let buttonSlot = metrics.itemHeight + spacing
             let available = max(0, geometry.size.width - leadingInset - trailingInset)
-            let minimumTabWidth = group.items.isEmpty ? 0 : TabItemChrome.minimumWidth(for: metrics)
+            let minimumTabWidth = TabItemChrome.minimumWidth(for: metrics)
             let comparison = displayedComparison
             let capacity = max(0, Int((available - minimumTabWidth) / buttonSlot))
             // A narrow pane gives the scrollable tab first claim on the available width.
@@ -1211,8 +1211,7 @@ struct DockTabGroupView: View {
             let fitsDiff = comparison != nil && capacity >= 2
             let actionsWidth = CGFloat((fitsAdd ? 1 : 0) + (fitsDiff ? 1 : 0)) * buttonSlot
             let maxTabWidth = available - actionsWidth
-            let tabWidth = group.items.isEmpty ? 0
-                : tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
+            let tabWidth = tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
             HStack(spacing: 0) {
                 tabStrip(maxWidth: tabWidth)
                 WindowDragArea()
@@ -1509,7 +1508,7 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item, mountsTooltip: isMounted,
-                    close: project.isClosingPanels ? nil : { close(item) },
+                    close: canClose(item) ? { close(item) } : nil,
                     closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
                     select: {
                         let modifiers = NSEvent.modifierFlags
@@ -1528,9 +1527,9 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item, isDirty: groupHasDraft,
-                    close: project.isClosingPanels ? nil : { close(item) },
+                    close: canClose(item) ? { close(item) } : nil,
                     closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
-                    accessibilityID: "bailey.dock.\(item.accessibilityName)",
+                    accessibilityID: item.isWorkspaceBlank ? "bailey.tab.blank" : "bailey.dock.\(item.accessibilityName)",
                     select: { select(item, extending: selectionChange(NSEvent.modifierFlags)) }
                 )
             }
@@ -1764,7 +1763,14 @@ struct DockTabGroupView: View {
             close(item)
         }
         .keyboardShortcut("w", modifiers: .command)
-        .disabled(project.isClosingPanels)
+        .disabled(!canClose(item))
+    }
+
+    private func canClose(_ item: DockItem) -> Bool {
+        guard !project.isClosingPanels else { return false }
+        guard item.isWorkspaceBlank else { return true }
+        let hidden = project.dock.hiddenGroupIDs
+        return project.dock.root.groups.contains { $0.id != group.id && !hidden.contains($0.id) }
     }
 
     @ViewBuilder
@@ -1864,17 +1870,12 @@ struct DockTabGroupView: View {
                 .clipped()
             }
         case .tab(let id):
-            if showsWorkBody {
-                if displayedHeaderTab?.content.isBlank == true { blankPage }
-                else { panelContent(.tab(id), tabID: id) }
-            }
+            if showsWorkBody { panelContent(.tab(id), tabID: id) }
         case .workspaceBlank:
             if showsWorkBody { blankPage }
         case .filePreview(let id): panelContent(.filePreview(id), tabID: id)
         case nil:
-            Color.clear
-                .contentShape(Rectangle())
-                .onDrop(of: [UTType.fileURL.identifier], delegate: finderDrop)
+            EmptyView()
         }
     }
 
@@ -1921,9 +1922,10 @@ struct DockTabGroupView: View {
                                   project.dock.group(containing: origin)?.id == groupID else { return false }
                             return project.dock.isMemberVisible(origin)
                         },
-                        onFocused: {
-                            guard NSApp.isActive, let window = manager.attachedWindow else { return }
-                            manager.activateDockBody(origin, in: group.id, project: project, window: window)
+                        onFocused: { [weak manager, weak project, groupID = group.id] in
+                            guard NSApp.isActive, let manager, let project,
+                                  let window = manager.attachedWindow else { return }
+                            manager.activateDockBody(origin, in: groupID, project: project, window: window)
                         },
                         onNewBrowserTab: {
                             guard manager.selectedProject === project, showsContent(origin) else { return }
@@ -2220,7 +2222,7 @@ private struct DockGroupFocusReader: NSViewRepresentable {
     let focusesEmptySpace: Bool
     let canFocus: () -> Bool
     let onPrimaryPress: () -> Void
-    let bodyPress: (CGPoint, NSWindow) -> (() -> Void)?
+    let bodyPress: (CGPoint, NSWindow) -> (() -> Bool)?
 
     func makeNSView(context: Context) -> DockGroupFocusView {
         DockGroupFocusView(groupID: groupID)
@@ -2293,9 +2295,9 @@ final class DockGroupFocusView: NSView {
     var focusesEmptySpace = true
     var canFocus: (() -> Bool)?
     var onPrimaryPress: (() -> Void)?
-    var bodyPress: ((CGPoint, NSWindow) -> (() -> Void)?)?
+    var bodyPress: ((CGPoint, NSWindow) -> (() -> Bool)?)?
     private var monitor: Any?
-    private var pendingBodyPress: (() -> Void)?
+    private var pendingBodyPress: (() -> Bool)?
 
     init(groupID: UUID) {
         self.groupID = groupID
@@ -2329,8 +2331,7 @@ final class DockGroupFocusView: NSView {
                 guard let self, let action = self.pendingBodyPress else { return }
                 self.pendingBodyPress = nil
                 guard !self.isHiddenOrHasHiddenAncestor, self.window?.inLiveResize == false else { return }
-                action()
-                if self.focusesEmptySpace { self.requestFocusAfterClick() }
+                if action(), self.focusesEmptySpace { self.requestFocusAfterClick() }
             }
             return event
         }
