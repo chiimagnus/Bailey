@@ -108,6 +108,46 @@ final class DiffEngineTests: DiffEngineFixture {
         }
     }
 
+    func testSmallSyntaxReplacementUsesExactRawGitLineBoundaries() throws {
+        let body = String(repeating: "let value = 13 // 中文\r\n", count: 15_000)
+        let startRow = 15_000
+        for (before, after, suffix) in [
+            ("let token = \"😀\"\r\n", "let token = \"计数 🧬\"\r\n", "let last = 1\r"),
+            ("", "let token = \"\u{65}\u{301}\"\r\n", "let last = 1"),
+            ("let last = \"😀\"\r", "let last = \"🧬\"", "")
+        ] {
+            let old = body + before + suffix
+            let new = body + after + suffix
+            let core = DiffCore.compute(oldText: old, newText: new)
+            let edit = try XCTUnwrap(core.smallSourceReplacement(original: old, modified: new))
+            let change = NSRange(location: edit.start.offset, length: edit.oldEnd.offset - edit.start.offset)
+            let incoming = NSRange(location: edit.start.offset, length: edit.newEnd.offset - edit.start.offset)
+            let snapshot = old as NSString, replacement = new as NSString
+            let reconstructed = snapshot.replacingCharacters(in: change, with: replacement.substring(with: incoming))
+            XCTAssertTrue(DiffEngine.haveSameUTF8(reconstructed, new))
+            XCTAssertEqual(edit.start.row, startRow)
+            XCTAssertEqual(edit.start.column, 0)
+            XCTAssertEqual(edit.oldEnd.row, startRow + (before.last == "\r\n" ? 1 : 0))
+            XCTAssertEqual(edit.newEnd.row, startRow + (after.last == "\r\n" ? 1 : 0))
+            XCTAssertNil(core.smallSourceReplacement(original: "x" + old, modified: new))
+        }
+
+        let large = String(repeating: "-", count: 8_193)
+        let old = body + large + "\n"
+        let new = body + "new\n"
+        XCTAssertNil(DiffCore.compute(oldText: old, newText: new).smallSourceReplacement(original: old, modified: new))
+
+        // Shape-valid operations are not a content proof for a parser.
+        let oldRaw = body + "change = 1\n" + "let tail = 0\n"
+        let newRaw = body + "change = 2\n" + "let tail = 3\n"
+        let shapeOnly = try XCTUnwrap(DiffCore.fromVerifiedOperations(oldText: oldRaw, newText: newRaw, operations: [
+            .equal(oldStart: 0, newStart: 0, count: startRow),
+            .delete(oldStart: startRow, count: 1), .insert(newStart: startRow, count: 1),
+            .equal(oldStart: startRow + 1, newStart: startRow + 1, count: 1)
+        ]))
+        XCTAssertNil(shapeOnly.smallSourceReplacement(original: oldRaw, modified: newRaw))
+    }
+
     func testIntralineTokenLimitPreservesUnicodeRangesAndLongGroupedWords() throws {
         let prefix = String(repeating: ".", count: 399)
         let old = prefix + "🧑‍💻"

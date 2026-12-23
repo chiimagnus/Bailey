@@ -47,6 +47,25 @@ nonisolated struct DiffSourceLines: RandomAccessCollection {
         return source[start..<limit]
     }
 
+    fileprivate struct Boundary {
+        let index: String.Index
+        let offset: Int
+        let row: Int
+        let column: Int
+    }
+
+    /// Raw position after these Git-LF rows. EOF without a trailing LF
+    /// stays on the last row, at its UTF-16 column.
+    fileprivate func boundary(after count: Int) -> Boundary {
+        guard count > 0 else { return .init(index: source.startIndex, offset: 0, row: 0, column: 0) }
+        let end = ends[count - 1]
+        if end.index == source.endIndex {
+            return .init(index: end.index, offset: end.utf16Offset, row: count - 1,
+                         column: rawRange(at: count - 1).length)
+        }
+        return .init(index: source.utf8.index(after: end.index), offset: end.utf16Offset + 1, row: count, column: 0)
+    }
+
     fileprivate var endsWithLF: Bool {
         guard let last = ends.last else { return false }
         return last.index != source.endIndex
@@ -1414,6 +1433,64 @@ nonisolated struct DiffCore {
     let ops: [DiffLineOp]
     let oldMissingNewline: Bool
     let newMissingNewline: Bool
+
+    struct SourceReplacement: Sendable {
+        struct Position: Sendable {
+            let offset: Int
+            let row: Int
+            let column: Int
+
+            fileprivate init(_ boundary: DiffSourceLines.Boundary) {
+                offset = boundary.offset
+                row = boundary.row
+                column = boundary.column
+            }
+        }
+        let start: Position
+        let oldEnd: Position
+        let newEnd: Position
+    }
+
+    var canSeedReadonlySyntax: Bool {
+        ops.count > 1 && ops.count <= 4
+            && oldLines.boundary(after: oldLines.count).offset >= 256 << 10
+            && newLines.boundary(after: newLines.count).offset >= 256 << 10
+            && oldLines.source.isContiguousUTF8 && newLines.source.isContiguousUTF8
+    }
+
+    /// Derive an optional edit from the actual raw sources, not just a
+    /// projection's rows. The unaffected prefix and suffix must be exact.
+    func smallSourceReplacement(original: String, modified: String) -> SourceReplacement? {
+        guard canSeedReadonlySyntax, original.isContiguousUTF8, modified.isContiguousUTF8 else { return nil }
+
+        let prefix: Int
+        if case .equal(oldStart: 0, newStart: 0, count: let count) = ops.first {
+            prefix = count
+        } else {
+            prefix = 0
+        }
+        let firstOld = oldLines.boundary(after: prefix)
+        let firstNew = newLines.boundary(after: prefix)
+        let lastOld: DiffSourceLines.Boundary, lastNew: DiffSourceLines.Boundary
+        if case .equal(let old, let new, _) = ops.last {
+            lastOld = oldLines.boundary(after: old)
+            lastNew = newLines.boundary(after: new)
+        } else {
+            lastOld = oldLines.boundary(after: oldLines.count)
+            lastNew = newLines.boundary(after: newLines.count)
+        }
+        let units = max(lastOld.offset - firstOld.offset, lastNew.offset - firstNew.offset)
+        // Broad replacement can reparse almost everything, with a higher peak
+        // than starting independently.
+        guard units > 0, units <= 8 << 10,
+              firstOld.offset == firstNew.offset, firstOld.row == firstNew.row,
+              firstOld.column == firstNew.column,
+              DiffEngine.haveSameUTF8(oldLines.source, original),
+              DiffEngine.haveSameUTF8(newLines.source, modified),
+              DiffEngine.haveSameUTF8(oldLines.source[..<firstOld.index], newLines.source[..<firstNew.index]),
+              DiffEngine.haveSameUTF8(oldLines.source[lastOld.index...], newLines.source[lastNew.index...]) else { return nil }
+        return .init(start: .init(firstOld), oldEnd: .init(lastOld), newEnd: .init(lastNew))
+    }
 
     static func compute(oldText: String, newText: String) -> DiffCore {
         let (oldLines, oldTrailing) = DiffLineSplitter.lines(of: oldText)

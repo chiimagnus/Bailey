@@ -5,6 +5,11 @@ import TreeSitterClient
 /// One immutable document's root and visible child trees. The owner only
 /// creates it for actual source demand; no live TextKit or Diff dependency.
 actor SyntaxReadOnlySource {
+    struct RootSeed: Sendable {
+        let snapshot: Tree
+        let change: InputEdit
+    }
+
     private let text: String
     private let language: SyntaxLanguage
     private let maxRetainedUTF8Bytes: Int
@@ -23,7 +28,11 @@ actor SyntaxReadOnlySource {
         layerTrees = layerTrees.filter { $0.key.intersects(viewport) }
     }
 
-    func captures(in coverage: IndexSet, retainingLayersIn viewport: IndexSet? = nil) async -> [SyntaxColorSpan]? {
+    /// The stored C handle is actor-owned and never traversed off-actor.
+    func snapshotRoot() -> Tree? { root?.copy() }
+
+    func captures(in coverage: IndexSet, retainingLayersIn viewport: IndexSet? = nil,
+                  seed: consuming RootSeed? = nil) async -> [SyntaxColorSpan]? {
         guard !Task.isCancelled, !coverage.isEmpty,
               coverage.last.map({ $0 < utf16Length }) == true else { return nil }
         trimLayers(outside: viewport ?? coverage)
@@ -31,11 +40,8 @@ actor SyntaxReadOnlySource {
         await cache.prepare(language)
         guard let highlights = await cache.query(for: language), !Task.isCancelled else { return nil }
         let injections = language.injectionResource == nil ? nil : await cache.query(for: language, kind: .injections)
-        guard !Task.isCancelled,
-              let tree = root ?? SyntaxViewportQuery.parseTree(
-                language: language, read: Parser.utf16SnapshotReader(for: text)
-              ) else { return nil }
-        if retainTree { root = tree }
+        guard !Task.isCancelled else { return nil }
+        guard let tree = traversalTree(seed: consume seed) else { return nil }
         var nearby = layerTrees
         while !Task.isCancelled {
             let ready = injections == nil ? .init() : await cache.readyChildren()
@@ -63,5 +69,16 @@ actor SyntaxReadOnlySource {
             }
         }
         return nil
+    }
+
+    private func traversalTree(seed: consuming RootSeed?) -> Tree? {
+        if let root { return root.copy() }
+        let prior = retainTree ? seed?.snapshot.mutableCopy() : nil
+        if let prior, let seed { prior.edit(seed.change) }
+        let tree = SyntaxViewportQuery.parseTree(
+            language: language, read: Parser.utf16SnapshotReader(for: text), afterEditing: prior
+        )
+        if retainTree { root = tree?.copy() }
+        return tree
     }
 }

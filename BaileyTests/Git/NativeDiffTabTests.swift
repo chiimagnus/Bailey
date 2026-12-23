@@ -9306,6 +9306,54 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(visible.contains { NSLocationInRange(2, $0.range) && $0.name == "keyword" })
     }
 
+    func testWarmReadOnlyRustReviewMatchesFreshSyntaxAfterSplitAndReturn() async throws {
+        let repo = try repository()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let path = "large-sparse.rs"
+        let file = repo.appendingPathComponent(path)
+        let prefix = (0..<9_000).map { "fn work_\($0)() { consume!(42, \"甲😀\"); }\r\n" }.joined()
+        let suffix = (9_000..<18_000).map { "fn work_\($0)() { consume!(43, \"乙🧬\"); }\r\n" }.joined()
+        let old = prefix + suffix + "fn eof() {}"
+        let new = prefix + "fn inserted() { consume!(99, \"e\u{301}\"); }\r\n" + suffix + "fn eof() {}"
+        try Data(old.utf8).write(to: file)
+        try gitOK(["add", path], root: repo)
+        try gitOK(["commit", "-qm", "original"], root: repo)
+        try Data(new.utf8).write(to: file)
+        try gitOK(["add", path], root: repo)
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .unified
+        let diff = DiffTab(repoRoot: repo.path, path: path, source: .staged, untracked: false,
+                           origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           preferences: preferences)
+        let (window, surface) = try await mountedSyntaxDiff(diff)
+        defer { window.contentView = nil; window.close(); diff.retireContent() }
+        let left = try XCTUnwrap(diff.syntaxInput(.old)), right = try XCTUnwrap(diff.syntaxInput(.new))
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
+        try await wait({ surface.visibleSyntax.published(for: right)?.captures.isEmpty == false }, timeout: 8)
+        XCTAssertNil(surface.visibleSyntax.published(for: left), "Unified inserted-only rows don't need the old source")
+        XCTAssertNotNil(diff.display?.core.smallSourceReplacement(original: left.text, modified: right.text))
+
+        for _ in 0..<2 {
+            diff.setDiffStyle(.split)
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            try await wait({ surface.visibleSyntax.published(for: left)?.captures.isEmpty == false
+                && surface.visibleSyntax.published(for: right)?.captures.isEmpty == false }, timeout: 8)
+            for input in [left, right] {
+                let published = try XCTUnwrap(surface.visibleSyntax.published(for: input))
+                let reference = await SyntaxReadOnlySource(text: input.text, language: language)
+                    .captures(in: published.ranges)
+                XCTAssertEqual(DiffSyntaxOracle.sorted(published.captures),
+                               DiffSyntaxOracle.sorted(try XCTUnwrap(reference)))
+            }
+            diff.setDiffStyle(.unified)
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            try await wait({ surface.visibleSyntax.published(for: left) == nil }, timeout: 5)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+    }
+
     func testEditableDiffSkipsModifiedOfflineSyntaxWhileReadonlyParsesBothSides() async throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(at: root) }
