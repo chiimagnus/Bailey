@@ -1514,16 +1514,20 @@ class NativeCodeTextView: NSTextView {
         }
         let previousRange = NSRange(location: edited.location, length: edited.length - delta)
         let currentText = storage.mutableString
-        let replacement = currentText.substring(with: edited)
-        // Only an exact aggregate match proves a single proposed edit. An
-        // enclosing range can contain a second coalesced character mutation.
+        // An enclosing range can contain another coalesced mutation. Borrow
+        // a large proposed insertion only after proving the actual UTF-16.
+        let proposed = pending.flatMap { edit in
+            previousRange == edit.range && edit.originalLength == storage.length - delta ? edit : nil
+        }
+        let replacement: String
         let precise: CharacterReplacement?
-        if let pending, previousRange == pending.range,
-           pending.originalLength == storage.length - delta,
-           replacement.utf8.elementsEqual(pending.inserted.utf8) {
-            precise = pending
+        if let proposed, edited.length >= 8_192,
+           Self.matchesCodeUnits(in: currentText, range: edited, proposed.inserted as NSString) {
+            replacement = proposed.inserted
+            precise = proposed
         } else {
-            precise = nil
+            replacement = currentText.substring(with: edited)
+            precise = proposed.flatMap { replacement.utf8.elementsEqual($0.inserted.utf8) ? $0 : nil }
         }
         // The edited range covers an entire paragraph on preloaded TextKit 2
         // storage. Recover the actual IME replacement from its pre-edit range
@@ -1616,6 +1620,22 @@ class NativeCodeTextView: NSTextView {
         // changing the current width mode. Repair only the edited range.
         if attributesChanged, isTruncatingLongLines {
             applyLineBreakMode(.byTruncatingTail, to: storage, in: repaired)
+        }
+    }
+
+    private static func matchesCodeUnits(in source: NSString, range: NSRange, _ expected: NSString) -> Bool {
+        guard range.length == expected.length else { return false }
+        let capacity = 8_192
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: capacity * 2) { buffer in
+            let actual = buffer.baseAddress!
+            let proposed = actual + capacity
+            for offset in stride(from: 0, to: range.length, by: capacity) {
+                let count = min(capacity, range.length - offset)
+                source.getCharacters(actual, range: NSRange(location: range.location + offset, length: count))
+                expected.getCharacters(proposed, range: NSRange(location: offset, length: count))
+                if memcmp(actual, proposed, count * 2) != 0 { return false }
+            }
+            return true
         }
     }
 

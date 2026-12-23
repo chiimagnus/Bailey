@@ -108,6 +108,46 @@ final class NativeEditorCompositionTests: XCTestCase {
         }
     }
 
+    func testBulkNativeCharacterEditOnlyBorrowsAnExactAcceptedReplacement() throws {
+        let prefix = "outside\r\n"
+        let old = "to be edited"
+        let suffix = "\r\nuntouched"
+        let run = String(repeating: "界👩🏽‍💻", count: 1_100)
+        let proposal = run + "e\u{323}\u{301}"
+        let acceptedWithSameCanonicalText = run + "e\u{301}\u{323}"
+        XCTAssertEqual(proposal, acceptedWithSameCanonicalText)
+        XCTAssertFalse(proposal.utf8.elementsEqual(acceptedWithSameCanonicalText.utf8))
+        for accepted in [proposal, acceptedWithSameCanonicalText] {
+            let editor = NativeCodeTextView()
+            editor.string = prefix + old + suffix
+            defer { editor.retireNativeDocument() }
+            let affected = NSRange(location: prefix.utf16.count, length: old.utf16.count)
+            var events: [(NSRange, String, NativeCodeTextView.CharacterReplacement?)] = []
+            editor.onCharacterEdit = { events.append(($0, $1, $2)) }
+            if accepted.utf8.elementsEqual(proposal.utf8) {
+                editor.insertText(proposal, replacementRange: affected)
+            } else {
+                // The same aggregate range and length do not prove that the
+                // native storage accepted the proposed byte sequence.
+                XCTAssertTrue(editor.shouldChangeText(in: affected, replacementString: proposal))
+                let storage = try XCTUnwrap(editor.textStorage)
+                storage.replaceCharacters(in: affected, with: accepted)
+                editor.didChangeText()
+            }
+            XCTAssertEqual(events.count, 1)
+            let event = try XCTUnwrap(events.first)
+            XCTAssertEqual(event.0, affected)
+            XCTAssertTrue(event.1.utf8.elementsEqual(accepted.utf8))
+            XCTAssertTrue(editor.string.utf8.elementsEqual((prefix + accepted + suffix).utf8))
+            if accepted.utf8.elementsEqual(proposal.utf8) {
+                XCTAssertEqual(event.2?.removed, old)
+                XCTAssertTrue(try XCTUnwrap(event.2?.inserted).utf8.elementsEqual(proposal.utf8))
+            } else {
+                XCTAssertNil(event.2)
+            }
+        }
+    }
+
     func testNativeEditMetadataAndPrechangeCoverageAcrossInputUndoAndComposition() throws {
         @MainActor final class EditDelegate: NSObject, NSTextViewDelegate {
             var prechanges = 0
