@@ -566,17 +566,52 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let source = "A,B,C\nneedle,x,needle\nx,x,needle\nneedle,x,x"
         let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
         let display = try await DelimitedTablePresentation.evaluate(source: source, index: index, configuration: .init())
-        let matches = try await display.find("needle", source: source, index: index, columnCount: 3)
-        XCTAssertEqual(matches, [.init(row: 0, column: 0), .init(row: 0, column: 2),
+        let matches = try await display.find("needle", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: 0), .init(row: 0, column: 2),
                                  .init(row: 1, column: 2), .init(row: 2, column: 0)])
         for row in 0...3 {
             for column in 0...3 {
                 let caret = DelimitedTablePresentation.Cell(row: row, column: column)
                 let expected = matches.firstIndex { ($0.row, $0.column) >= (row, column) } ?? matches.count
-                XCTAssertEqual(DelimitedTablePresentation.matchIndex(atOrAfter: caret, in: matches), expected)
-                XCTAssertEqual(DelimitedTablePresentation.matchIndex(atOrAfter: caret, in: []), 0)
+                XCTAssertEqual(matches.index(atOrAfter: caret), expected)
+                XCTAssertEqual(DelimitedTablePresentation.Matches().index(atOrAfter: caret), 0)
             }
         }
+    }
+
+    func testFindIndexesTheLastDisplayedColumnWithoutAliasingTheNextRow() async throws {
+        let width = DelimitedTableIndex.maximumColumns + 1
+        let head = (0..<width).map { "C\($0)" }.joined(separator: ",")
+        func row(column: Int) -> String {
+            (0..<width).map { ($0 == column || $0 == width - 1) ? "needle" : "x" }
+                .joined(separator: ",")
+        }
+        let source = [head, row(column: width - 2), row(column: 0)].joined(separator: "\n")
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        XCTAssertEqual(index.columnCount, width)
+        let presentation = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+                                                                         configuration: .init())
+        let matches = try await presentation.find("needle", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: width - 2), .init(row: 1, column: 0)])
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 0, column: width - 1)), 1)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 1, column: -1)), 1)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 1, column: 1)), 2)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: 0, column: Int.max)), 1)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: Int.min, column: Int.max)), 0)
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: Int.max, column: Int.min)), 2)
+    }
+
+    func testFindIndexUsesUnsignedCoordinatesPastTheSignedBoundary() async throws {
+        let upperRow = (Int(Int32.max) + 1) / DelimitedTableIndex.maximumColumns
+        let source = "Value\n" + String(repeating: "x\n", count: upperRow) + "needle\n"
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        XCTAssertNil(index.issue)
+        let presentation = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+                                                                         configuration: .init())
+        let matches = try await presentation.find("needle", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: upperRow, column: 0)])
+        XCTAssertEqual(matches.index(atOrAfter: .init(row: upperRow, column: 1)), 1)
     }
 
     func testEmptyFindQueryDoesNotMatchEmptyFieldsAcrossDelimiters() async throws {
@@ -588,10 +623,10 @@ final class DelimitedTablePresentationTests: XCTestCase {
             XCTAssertNotNil(index.issue)
             let active = try await DelimitedTablePresentation.evaluate(
                 source: source, index: index, configuration: .init(filters: [0: "Shown"]))
-            let empty = try await active.find("", source: source, index: index, columnCount: 3)
+            let empty = try await active.find("", source: source, index: index)
             XCTAssertTrue(empty.isEmpty)
-            let matches = try await active.find("needle", source: source, index: index, columnCount: 3)
-            XCTAssertEqual(matches, [.init(row: 0, column: 2)])
+            let matches = try await active.find("needle", source: source, index: index)
+            XCTAssertEqual(Array(matches), [.init(row: 0, column: 2)])
         }
     }
 
@@ -634,8 +669,8 @@ final class DelimitedTablePresentationTests: XCTestCase {
                     }
                 }
             }
-            let found = try await presentation.find(query, source: source, index: index, columnCount: index.columnCount)
-            XCTAssertEqual(found, cells, query)
+            let found = try await presentation.find(query, source: source, index: index)
+            XCTAssertEqual(Array(found), cells, query)
             let count = try await DelimitedTablePresentation.countOccurrences(query, in: scope, source: source, index: index)
             XCTAssertEqual(count, occurrences.count, query)
             guard let firstCell = cells.first,
@@ -680,7 +715,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
             let count = try await DelimitedTablePresentation.countOccurrences("cafe", in: scope, source: original, index: snapshot.index)
             XCTAssertEqual(count, expected)
         }
-        let matches = try await presentation.find("cafe", source: original, index: snapshot.index, columnCount: 4)
+        let matches = try await presentation.find("cafe", source: original, index: snapshot.index)
         let first = try await presentation.nextVisibleOccurrence("cafe", from: matches, at: .init(row: 0, column: 1),
                                                                   after: nil, selection: selected, source: original, index: snapshot.index)
         let hit = try XCTUnwrap(first)
@@ -728,7 +763,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let snapshot = try XCTUnwrap(load)
         let active = try await DelimitedTablePresentation.evaluate(source: snapshot.source, index: snapshot.index,
                                                                     configuration: .init())
-        let matches = try await active.find("cafe", source: snapshot.source, index: snapshot.index, columnCount: 2)
+        let matches = try await active.find("cafe", source: snapshot.source, index: snapshot.index)
         let previous = DelimitedTablePresentation.Occurrence(cell: initial.cell, range: NSRange(location: 0, length: 5))
         let continued = try await active.nextVisibleOccurrence("cafe", from: matches, at: .init(row: 0, column: 1),
                                                                 after: previous, selection: nil, source: snapshot.source, index: snapshot.index)
@@ -1777,8 +1812,8 @@ final class DelimitedTablePresentationTests: XCTestCase {
             source: source, index: index, configuration: configuration
         )
         XCTAssertEqual(ordered.rows, [2, 1])
-        let matches = try await ordered.find("red", source: source, index: index, columnCount: 3)
-        XCTAssertEqual(matches, [.init(row: 0, column: 2)])
+        let matches = try await ordered.find("red", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: 2)])
         let original = source as NSString
         XCTAssertEqual(original.substring(with: index.records[2].source),
                        "Item 2,equipe,\"blue\r\nred\"\r\n")
@@ -1815,7 +1850,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         XCTAssertEqual(display.rows.count, 50_000)
         XCTAssertEqual(display.rows.first, 100_000)
         XCTAssertEqual(display.rows.last, 2)
-        let search = Task { try await display.find("Item", source: source, index: index, columnCount: 2) }
+        let search = Task { try await display.find("Item", source: source, index: index) }
         search.cancel()
         do {
             _ = try await search.value

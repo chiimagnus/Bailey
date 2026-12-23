@@ -245,7 +245,7 @@ struct CSVTableView: View {
     let canFocus: () -> Bool
     let onFocused: () -> Void
     @State private var displayed: (DisplayRequest, DelimitedTablePresentation)?
-    @State private var search: (SearchRequest, [DelimitedTablePresentation.Cell])?
+    @State private var search: (SearchRequest, DelimitedTablePresentation.Matches)?
     @State private var parseFailed: ParseRequest?
     @State private var displayFailed: DisplayRequest?
     @State private var filterTarget: (column: Int, request: DisplayRequest)?
@@ -313,8 +313,7 @@ struct CSVTableView: View {
                 guard let query, let active, let snapshot else { return }
                 do {
                     let found = try await active.find(
-                        query.query, source: snapshot.source, index: snapshot.index,
-                        columnCount: DelimitedTableIndex.maximumColumns
+                        query.query, source: snapshot.source, index: snapshot.index
                     )
                     guard !Task.isCancelled, controls.request(for: file) == parse,
                           controls.configuration == display.configuration, controls.query == query.query else { return }
@@ -335,7 +334,7 @@ struct CSVTableView: View {
     @ViewBuilder
     private func surface(
         snapshot: FileTab.DelimitedSnapshot?, active: DelimitedTablePresentation?,
-        matches: [DelimitedTablePresentation.Cell]?, theme: GhosttyThemeDefinition,
+        matches: DelimitedTablePresentation.Matches?, theme: GhosttyThemeDefinition,
         retainsRows: Bool, failed: Bool
     ) -> some View {
         // A proven in-document edit may keep the mounted picture until the
@@ -397,7 +396,7 @@ struct CSVTableView: View {
 
     @ViewBuilder
     private func overlay(display: DisplayRequest, snapshot: FileTab.DelimitedSnapshot?,
-                         active: DelimitedTablePresentation?, matches: [DelimitedTablePresentation.Cell]?,
+                         active: DelimitedTablePresentation?, matches: DelimitedTablePresentation.Matches?,
                          theme: GhosttyThemeDefinition) -> some View {
         if let target = filterTarget, target.request == display {
             HStack {
@@ -438,7 +437,7 @@ struct CSVTableView: View {
                            }
                        }, options: { EmptyView() }, replacement: { fieldWidth, showsActions in
                 if let snapshot, let active {
-                    replacementControls(snapshot: snapshot, active: active, matches: matches ?? [],
+                    replacementControls(snapshot: snapshot, active: active, matches: matches ?? .init(),
                                         fieldWidth: fieldWidth, showsActions: showsActions)
                 }
             })
@@ -471,7 +470,7 @@ struct CSVTableView: View {
     }
 
     private func replacementControls(snapshot: FileTab.DelimitedSnapshot, active: DelimitedTablePresentation,
-                                     matches: [DelimitedTablePresentation.Cell], fieldWidth: CGFloat,
+                                     matches: DelimitedTablePresentation.Matches, fieldWidth: CGFloat,
                                      showsActions: Bool) -> some View {
         let request = replaceRequest(active)
         let count = occurrenceCount.flatMap { $0.0 == request ? $0.1 : nil }
@@ -510,7 +509,7 @@ struct CSVTableView: View {
     }
 
     private func replace(snapshot: FileTab.DelimitedSnapshot, active: DelimitedTablePresentation,
-                         matches: [DelimitedTablePresentation.Cell], all: Bool) {
+                         matches: DelimitedTablePresentation.Matches, all: Bool) {
         guard let request = replaceRequest(active), let count = occurrenceCount,
               count.0 == request, count.1 > 0,
               let grid = controls.grid, grid.acceptsProjection(active.id) else { return }
@@ -575,7 +574,7 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
     let theme: GhosttyThemeDefinition
     let fontSize: CGFloat
     let findStep: Int
-    let matches: [DelimitedTablePresentation.Cell]?
+    let matches: DelimitedTablePresentation.Matches?
     let onFocused: () -> Void
     let onFilter: (Int, DelimitedTableControls.DisplayRequest) -> Void
 
@@ -593,7 +592,7 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
         grid.onFilter = onFilter
         if let snapshot, let presentation, !snapshot.index.records.isEmpty {
             grid.install(snapshot, presentation: presentation)
-            grid.showMatch(matches ?? [], step: findStep)
+            grid.showMatch(matches ?? .init(), step: findStep)
         } else if let snapshot, snapshot.index.records.isEmpty {
             grid.clearProjection()
         } else {
@@ -634,7 +633,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var requestedFontSize: CGFloat = CGFloat(FontSizeRole.table.defaultSize)
     private var columnPreparation: (snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation,
                                     task: Task<Void, Never>)?
-    private var deferredMatch: (matches: [DelimitedTablePresentation.Cell], step: Int)?
+    private var deferredMatch: (matches: DelimitedTablePresentation.Matches, step: Int)?
     private lazy var gutter = DelimitedRecordGutter(grid: self)
     weak var file: FileTab? {
         didSet {
@@ -671,7 +670,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
     private var editing: CellEdit?
     var activeEditor: NSTextView? { editing?.editor }
-    private var previousMatches: [DelimitedTablePresentation.Cell] = []
+    private var previousMatches = DelimitedTablePresentation.Matches()
     private var previousStep = 0
     fileprivate var projectionIsCurrent: Bool {
         guard let file, let controls, controls.grid === self, let snapshot, let presentation else { return false }
@@ -866,7 +865,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         snapshot = nil
         presentation = nil
         source = ""
-        previousMatches = []
+        previousMatches = .init()
         table.reloadData()
         table.updateColumns { table.documentColumns = [] }
         needsLayout = true
@@ -1015,7 +1014,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private func setSource(_ snapshot: FileTab.DelimitedSnapshot) {
         self.snapshot = snapshot
         source = snapshot.source as NSString
-        previousMatches = []
+        previousMatches = .init()
     }
 
     private struct ViewportAnchor {
@@ -1228,7 +1227,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     func acceptsProjection(_ id: UUID) -> Bool { projectionIsCurrent && presentation?.id == id }
 
-    func showMatch(_ matches: [DelimitedTablePresentation.Cell], step: Int) {
+    func showMatch(_ matches: DelimitedTablePresentation.Matches, step: Int) {
         if let pending = columnPreparation, pending.presentation.id != presentation?.id {
             deferredMatch = (matches, step)
             return
@@ -1246,7 +1245,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let count = matches.count
         let start: Int
         if let caret = table.selection.caret {
-            let index = DelimitedTablePresentation.matchIndex(atOrAfter: caret, in: matches)
+            let index = matches.index(atOrAfter: caret)
             if delta < 0 { start = (index + count - 1) % count }
             else if delta > 0, index < count, matches[index] == caret { start = (index + 1) % count }
             else { start = index % count }
@@ -1268,7 +1267,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             guard let self, let controls, controls.showsFind, controls.query == query,
                   self.presentation?.id == projection, self.table.selection.caret == caret else { return }
             let position = caret.flatMap { cell -> Int? in
-                let index = DelimitedTablePresentation.matchIndex(atOrAfter: cell, in: self.previousMatches)
+                let index = self.previousMatches.index(atOrAfter: cell)
                 return self.previousMatches.indices.contains(index) && self.previousMatches[index] == cell ? index : nil
             }
             if controls.matchPosition != position { controls.matchPosition = position }
