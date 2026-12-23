@@ -36,6 +36,10 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(latestCommit.isHittable)
         latestCommit.click()
         latestCommit.click()
+        let initialGraphSelection = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            latestCommit.exists && latestCommit.isSelected && latestCommit.value as? String == "Collapsed"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [initialGraphSelection], timeout: 8), .completed)
         app.typeKey("e", modifierFlags: [.command, .shift])
         gitFold.click()
         let folded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -54,11 +58,28 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(outer.isSelected)
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        let previousCommit = app.buttons["E2E fixture history"]
+        let previousExpanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            previousCommit.exists && previousCommit.isSelected && previousCommit.value as? String == "Expanded"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [previousExpanded], timeout: 10), .completed,
+                       "The real keys must select and expand the previous commit, without a pointer click")
+
         let historical = window.descendants(matching: .any)
             .matching(identifier: "bailey.git.history.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", " + original.lastPathComponent)).firstMatch
-        XCTAssertTrue(historical.waitForExistence(timeout: 12),
-                      "The shortcut must restore actual graph keyboard input without an extra click")
+        func visibleHistoryFile() -> Bool {
+            guard historical.exists else { return false }
+            return historical.frame.intersection(graph.frame).height > 4
+        }
+        // The compact composition can virtualize the file below the expanded
+        // commit. Enter its first child to let the graph scroll it into view.
+        for _ in 0..<3 where !visibleHistoryFile() {
+            app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
+            let childVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in visibleHistoryFile() }, object: nil)
+            if XCTWaiter.wait(for: [childVisible], timeout: 2) == .completed { break }
+        }
+        XCTAssertTrue(visibleHistoryFile(), "Graph keyboard navigation must reveal the original commit's file")
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(outer.waitForNonExistence(timeout: 12))

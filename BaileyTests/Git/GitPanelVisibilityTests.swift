@@ -1358,7 +1358,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let dock = project.dock
         XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
-        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 900, height: 640),
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 900, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }
@@ -1374,7 +1374,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             nativeViews(in: host).compactMap { $0 as? TreeKeyboardView }
                 .first { $0.accessibilityIdentifier() == "bailey.git.graph.keyboard" }
         }
-        func settle(_ condition: () -> Bool) async throws {
+        func settle(_ reason: String, until condition: () -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(9))
             repeat {
                 host.layoutSubtreeIfNeeded()
@@ -1382,9 +1382,10 @@ final class GitPanelVisibilityTests: XCTestCase {
                 if condition() { return }
                 try await Task.sleep(for: .milliseconds(20))
             } while .now < deadline
+            XCTFail(reason)
             throw WorkspaceError.timedOut
         }
-        try await settle {
+        try await settle("Initial Graph did not mount") {
             manager.git.canUseCurrentHistory && manager.git.recentCommits.count == 2
                 && keyboard()?.enclosingScrollView != nil && (keyboard()?.bounds.height ?? 0) > 80
         }
@@ -1394,7 +1395,9 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertEqual(older.subject, "one")
         manager.showPanel(.files)
         XCTAssertTrue(manager.setDockMemberCollapsed(.git, in: composition.id, collapsed: true, project: project))
-        try await settle { !graph.convert(graph.bounds, to: host).intersects(host.bounds) }
+        try await settle("Folded graph did not park outside its pane") {
+            !graph.convert(graph.bounds, to: host).intersects(host.bounds)
+        }
         XCTAssertFalse(dock.isMemberVisible(.git))
         let filesTree = try XCTUnwrap(nativeViews(in: host).compactMap { $0 as? TreeKeyboardView }.first {
             $0 !== original && !$0.visibleRect.isEmpty && !$0.isHiddenOrHasHiddenAncestor
@@ -1410,7 +1413,9 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertFalse(original.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(window.makeFirstResponder(original))
         XCTAssertTrue(window.firstResponder === original)
-        try await settle { !original.visibleRect.isEmpty && keyboard() === original }
+        try await settle("The original native owner did not return to the visible layout") {
+            !original.visibleRect.isEmpty && keyboard() === original
+        }
         XCTAssertTrue(window.firstResponder === original, "The pending workspace layout must not replace or steal input")
 
         func press(_ text: String, keyCode: UInt16) throws {
@@ -1426,9 +1431,45 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         try press("\u{F701}", keyCode: 125)
         try press(" ", keyCode: 49)
-        try await settle {
+        try await settle("Down and Space did not load the original commit") {
             guard case .loaded(let files) = manager.git.historicalFilesByOID[older.hash] else { return false }
             return files.map(\.path) == ["input.txt"]
+        }
+        XCTAssertTrue(window.firstResponder === original)
+
+        let axStatus = await Task.detached {
+            var values: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+                                                 kAXWindowsAttribute as CFString, &values).rawValue
+        }.value
+        XCTAssertEqual(axStatus, AXError.success.rawValue)
+        func attribute(_ node: NSObject, _ name: String) -> Any? {
+            guard node.responds(to: NSSelectorFromString(name)) else { return nil }
+            return node.value(forKey: name)
+        }
+        func find(from node: NSObject, matching matches: (NSObject) -> Bool) -> NSObject? {
+            if matches(node) { return node }
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            for child in children {
+                if let found = find(from: child, matching: matches) { return found }
+            }
+            return nil
+        }
+        try await settle("The original commit did not expose its expanded accessibility state") {
+            find(from: host) {
+                attribute($0, "accessibilityLabel") as? String == "one"
+                    && attribute($0, "accessibilityValue") as? String == String(localized: "Expanded", table: "Git")
+            } != nil
+        }
+        try press("\u{F703}", keyCode: 124)
+        try await settle("Right did not scroll the old commit's file into the real viewport") {
+            guard let row = find(from: host, matching: {
+                attribute($0, "accessibilityIdentifier") as? String == "bailey.git.history.file"
+                    && (attribute($0, "accessibilityLabel") as? String)?.hasSuffix(", input.txt") == true
+            }), let frame = (attribute(row, "accessibilityFrame") as? NSValue)?.rectValue else { return false }
+            let viewport = window.convertToScreen(graph.convert(graph.bounds, to: nil))
+            return frame.intersection(viewport).height > 4
         }
         XCTAssertTrue(window.firstResponder === original)
     }
