@@ -88,6 +88,36 @@ class GitStatusFixture: XCTestCase {
 final class GitStatusModelTests: GitStatusFixture {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testChangesNavigationKeepsTheVisibleSectionBoundaries() {
+        func row(_ path: String, in section: GitStatusModel.ChangeSection,
+                 directory: Bool = false) -> GitStatusModel.ChangeItem {
+            .init(kind: section, row: .init(name: path, path: path, isDirectory: directory),
+                  entry: directory ? nil : .init(path: path, staged: "M", unstaged: "M"))
+        }
+        let conflicts = [row("same", in: .merge)]
+        let staged = [row("root", in: .staged, directory: true), row("root/file", in: .staged),
+                      row("same", in: .staged)]
+        let unstaged = [row("same", in: .unstaged), row("last", in: .unstaged)]
+        for mask in 0..<8 {
+            let merge = mask & 1 == 0 ? [] : conflicts
+            let stage = mask & 2 == 0 ? [] : staged
+            let changes = mask & 4 == 0 ? [] : unstaged
+            let navigation = GitStatusModel.ChangeNavigation(merge: merge, staged: stage, changed: changes)
+            let expected = merge + stage + changes
+            XCTAssertEqual(navigation.count, expected.count)
+            XCTAssertEqual(Array(navigation.reversed()).map(\.kind), expected.reversed().map(\.kind))
+            for end in navigation.indices {
+                XCTAssertEqual(navigation[..<end].last(where: { $0.row.isDirectory })?.row.id,
+                               expected[..<end].last(where: { $0.row.isDirectory })?.row.id)
+            }
+            for index in navigation.indices {
+                XCTAssertEqual(navigation[index].kind, expected[index].kind)
+                XCTAssertEqual(navigation[index].row.id, expected[index].row.id)
+                XCTAssertEqual(navigation[index].entry, expected[index].entry)
+            }
+        }
+    }
+
     func testStatusMembershipKeepsSamePathAlternativesAndRequiresVerification() throws {
         let tracked = "\u{e9}.txt"
         let untracked = "e\u{301}.txt"

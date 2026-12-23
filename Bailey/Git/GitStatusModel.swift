@@ -898,15 +898,32 @@ final class GitStatusModel {
         let entry: Entry?
     }
 
+    /// Keyboard navigation walks the same three arrays rendered by Changes.
+    nonisolated struct ChangeNavigation: RandomAccessCollection {
+        let merge: [ChangeItem]
+        let staged: [ChangeItem]
+        let changed: [ChangeItem]
+
+        var startIndex: Int { 0 }
+        var endIndex: Int { merge.count + staged.count + changed.count }
+
+        subscript(index: Int) -> ChangeItem {
+            if index < merge.count { return merge[index] }
+            let afterMerge = index - merge.count
+            if afterMerge < staged.count { return staged[afterMerge] }
+            return changed[afterMerge - staged.count]
+        }
+    }
+
     struct ChangeDisplay {
         let revision: UInt64
         let mergeCount: Int
         let stagedCount: Int
         let changedCount: Int
-        let mergeRows: [ChangeItem]
-        let stagedRows: [ChangeItem]
-        let changedRows: [ChangeItem]
-        let navigation: [ChangeItem]
+        let navigation: ChangeNavigation
+        var mergeRows: [ChangeItem] { navigation.merge }
+        var stagedRows: [ChangeItem] { navigation.staged }
+        var changedRows: [ChangeItem] { navigation.changed }
         let selections: ChangeSelectionOrder
         let filePositions: [ChangeSection: [String: Int]]
         let pathFlags: [ChangeSection: [String: ChangePathFlags]]
@@ -1148,10 +1165,9 @@ final class GitStatusModel {
         let mergeCount = changeSourceCache!.sections[.merge]!.entries.count
         let stagedCount = changeSourceCache!.sections[.staged]!.entries.count
         let changedCount = changeSourceCache!.sections[.unstaged]!.entries.count
-        let mergeRows = rows(.merge)
-        let stagedRows = rows(.staged)
-        let changedRows = rows(.unstaged)
-        let navigation = mergeRows + stagedRows + changedRows
+        let navigation = ChangeNavigation(
+            merge: rows(.merge), staged: rows(.staged), changed: rows(.unstaged)
+        )
         var filePositions: [ChangeSection: [String: Int]] = [:]
         let selections = ChangeSelectionOrder(navigation.enumerated().map { index, item in
             if item.entry != nil, filePositions[item.kind]?[item.row.path] == nil {
@@ -1164,7 +1180,6 @@ final class GitStatusModel {
         let display = ChangeDisplay(
             revision: changeDisplayRevision,
             mergeCount: mergeCount, stagedCount: stagedCount, changedCount: changedCount,
-            mergeRows: mergeRows, stagedRows: stagedRows, changedRows: changedRows,
             navigation: navigation, selections: selections, filePositions: filePositions,
             pathFlags: changeSourceCache!.sections.mapValues(\.pathFlags)
         )
