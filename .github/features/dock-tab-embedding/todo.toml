@@ -1,21 +1,21 @@
 version = 1
-current_task_id = "P1-T1"
+current_task_id = ""
 
 [[tasks]]
 id = "P1-T1"
 title = "通过菜单组合 Files／Git，接通关闭、焦点与恢复"
-status = "in_progress"
+status = "completed"
 plan = "plan-p1.md#p1-t1"
-commit = ""
-note = ""
+commit = "6cb8b16a"
+note = "008bf95e + 371b053c：真实菜单、⌘⇧G→↓/Space→→卷入历史文件→⌘W，通过并保留窗口、Git HEAD与工作区；签名离屏原生复验通过。"
 
 [[tasks]]
 id = "P1-T2"
 title = "接通显式拖入、分隔线和窄窗回退"
-status = "pending"
+status = "completed"
 plan = "plan-p1.md#p1-t2"
-commit = ""
-note = ""
+commit = "2a38faee"
+note = "签名 App 的真实标区拖入、鼠标分隔线、轻点后 ↑ 原生调整通过；离屏 AX／重复箭头／窄宽恢复和 Finder API 已核。未尝试分开操作用户的 Finder 窗口。"
 
 [[tasks]]
 id = "P2-T1"
