@@ -33,7 +33,8 @@ struct DockLayout {
             guard let plugins = pane.group.outerItem(containing: .plugins) else { return true }
             return pane.group.selected != plugins
         }
-        return (candidates.first { $0.group.items.isEmpty }
+        return (candidates.first { $0.group.selected?.isWorkspaceBlank == true }
+            ?? candidates.first { $0.group.items.isEmpty }
             ?? candidates.first { !$0.group.contains(.files) }
             ?? candidates.first)?.id
     }
@@ -427,6 +428,7 @@ extension DockItem {
         case .files: "folder"
         case .git: "arrow.triangle.branch"
         case .plugins: "puzzlepiece.extension"
+        case .workspaceBlank: "rectangle"
         case .tab: "terminal"
         case .filePreview: "doc.richtext"
         case .composition: "rectangle.split.1x2"
@@ -438,6 +440,7 @@ extension DockItem {
         case .files: "files"
         case .git: "git"
         case .plugins: "plugins"
+        case .workspaceBlank: "blank"
         case .filePreview: "markdown-preview"
         case .tab: "tab"
         case .composition: "composition"
@@ -449,6 +452,7 @@ extension DockItem {
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
         case .plugins: String(localized: "Plugin Center", table: "Interface")
+        case .workspaceBlank: String(localized: "Blank Tab", table: "Interface")
         case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
         case .composition(let id):
@@ -921,21 +925,21 @@ private struct EmptyDockGroup: View {
         VStack(spacing: 0) {
             HStack(spacing: metrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
-                    if item == pluginEntry || (item == .files && pluginEntry != nil) {
+                    if item.isWorkspaceBlank || item == pluginEntry || (item == .files && pluginEntry != nil) {
                         HStack(spacing: 0) {
                             Button {
-                                manager.selectEmptyWorkspaceTool(item)
+                                manager.selectEmptyWorkspaceTab(item)
                             } label: {
                                 tabLabel(item, selected: group.selected == item)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
-                            if item == pluginEntry {
+                            if item.isWorkspaceBlank || item == pluginEntry {
                                 ChromeIconButton(
                                     systemImage: "xmark",
                                     tooltip: String(localized: "Close Tab", table: "Interface"),
                                     fontSize: 10, fontWeight: .semibold,
-                                    action: manager.closeEmptyWorkspacePluginCenter
+                                    action: { manager.closeEmptyWorkspaceTab(item.isWorkspaceBlank ? item : .plugins) }
                                 )
                                 .accessibilityLabel(String(localized: "Close Tab", table: "Interface"))
                             }
@@ -957,9 +961,14 @@ private struct EmptyDockGroup: View {
                 else if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
                 else { Color.clear }
                 if showsAddProject {
+                    let space = AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil
                     WorkspaceEmptyState(
-                        space: AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil
+                        title: space?.displayName ?? String(localized: "No open projects", table: "Interface"),
+                        hint: String(localized: "Drop a folder here to add it as a project.", table: "Interface")
                     ) {
+                        if let space { SpaceGlyph(icon: space.icon, size: 27) }
+                        else { emptyStateFolderIcon(.local) }
+                    } action: {
                         Button(String(localized: "Add Projects…", table: "Interface"), action: manager.chooseFolders)
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("bailey.emptyState.addFolder")
@@ -986,34 +995,32 @@ private struct EmptyDockGroup: View {
     }
 }
 
-private struct WorkspaceEmptyState<Action: View>: View {
-    let space: WorkspaceWindowModel.Space?
+private func emptyStateFolderIcon(_ kind: TreeRowStyle.FolderKind) -> some View {
+    Image(systemName: kind.symbol(expanded: true))
+        .font(.system(size: 27, weight: .light))
+}
+
+private struct WorkspaceEmptyState<Icon: View, Action: View>: View {
+    let title: String
+    var hint: String? = nil
+    @ViewBuilder let icon: () -> Icon
     @ViewBuilder let action: () -> Action
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             VStack(spacing: 14) {
                 VStack(spacing: 7) {
-                    Group {
-                        if let space {
-                            SpaceGlyph(icon: space.icon, size: 27)
-                        } else {
-                            Image(systemName: TreeRowStyle.FolderKind.local.symbol(expanded: true))
-                                .font(.system(size: 27, weight: .light))
-                        }
-                    }
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                    .padding(.bottom, 4)
+                    icon()
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                        .padding(.bottom, 4)
 
-                    Text(space?.displayName ?? String(localized: "No open projects", table: "Interface"))
+                    Text(verbatim: title)
                         .font(.title3.weight(.semibold))
                         .lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("bailey.emptyState.title")
-                    Text(String(localized: "Drop a folder here to add it as a project.", table: "Interface"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    if let hint { Text(hint).font(.callout).foregroundStyle(.secondary) }
                 }
                 .multilineTextAlignment(.center)
                 action()
@@ -1056,7 +1063,7 @@ struct DockTabGroupView: View {
     var compositionLayout: DockCompositionLayout?
     var showsWorkBody = true
     var isResizingComposition = false
-    @State private var showingNewTabPicker = false
+    @State private var newTabAnchor: NewTabAnchor?
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
     @FocusState private var focusedHeaderAction: HeaderAction?
@@ -1072,6 +1079,7 @@ struct DockTabGroupView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private enum HeaderAction: Hashable { case newTab, diffLayout }
+    private enum NewTabAnchor { case header, blankPage }
 
     private nonisolated struct TabFrame: Equatable, Sendable {
         let projectID: UUID
@@ -1081,7 +1089,7 @@ struct DockTabGroupView: View {
     private var active: DockItem? { group.selected }
 
     private var showsHeaderActions: Bool {
-        showingNewTabPicker
+        newTabAnchor != nil
             || (isProjectActive && (isFocused || isGroupHovered || isToolBodyHovered
                 || tabKeyboardFocused || focusedHeaderAction != nil))
     }
@@ -1189,11 +1197,14 @@ struct DockTabGroupView: View {
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
         .onChange(of: project.id) {
-            showingNewTabPicker = false
+            newTabAnchor = nil
             focusedHeaderAction = nil
             markdownOutlineTab = nil
             dragGestureItem = nil
             tabCursor = tabKeyboardFocused ? active : nil
+        }
+        .onChange(of: active) {
+            if newTabAnchor == .blankPage { newTabAnchor = nil }
         }
     }
 
@@ -1285,12 +1296,19 @@ struct DockTabGroupView: View {
             systemImage: "plus",
             tooltip: String(localized: "New Tab", table: "Interface"),
             fontSize: 10, fontWeight: .semibold
-        ) { showingNewTabPicker.toggle() }
+        ) { newTabAnchor = newTabAnchor == .header ? nil : .header }
         .accessibilityLabel(String(localized: "New Tab", table: "Interface"))
         .accessibilityIdentifier("bailey.dock.newTab")
-        .popover(isPresented: $showingNewTabPicker, arrowEdge: .bottom) {
-            newTabPicker { showingNewTabPicker = false }
+        .popover(isPresented: pickerPresentation(at: .header), arrowEdge: .bottom) {
+            newTabPicker
         }
+    }
+
+    private func pickerPresentation(at anchor: NewTabAnchor) -> Binding<Bool> {
+        Binding(get: { newTabAnchor == anchor }, set: { presented in
+            if presented { newTabAnchor = anchor }
+            else if newTabAnchor == anchor { newTabAnchor = nil }
+        })
     }
 
     private var canUseNewTabPicker: Bool {
@@ -1298,22 +1316,22 @@ struct DockTabGroupView: View {
             && !project.dock.hiddenGroupIDs.contains(group.id)
     }
 
-    private func newTabPicker(dismiss: @escaping () -> Void) -> some View {
+    private var newTabPicker: some View {
         VStack(spacing: 2) {
             newTabChoice(String(localized: "Open File…", table: "Interface"),
-                         symbol: "doc", command: .openFile, dismiss: dismiss) {
+                         symbol: "doc", command: .openFile) {
                 manager.chooseFiles(inGroup: (projectID: project.id, groupID: group.id))
             }
-            newItemButton(isDirectory: false, dismiss: dismiss)
-            newItemButton(isDirectory: true, dismiss: dismiss)
+            newItemButton(isDirectory: false)
+            newItemButton(isDirectory: true)
             newTabChoice(String(localized: "New Terminal", table: "Interface"),
-                         symbol: "terminal", command: .newTerminal, dismiss: dismiss) {
+                         symbol: "terminal", command: .newTerminal) {
                 project.newSession(inGroup: group.id)
             }
             let tools = manager.dockLayout.availableTools
             if !tools.isEmpty { Divider() }
             ForEach(tools, id: \.self) { item in
-                newTabChoice(item.label(project: project), symbol: item.symbol, dismiss: dismiss) {
+                newTabChoice(item.label(project: project), symbol: item.symbol) {
                     guard manager.dockLayout.availableTools.contains(item) else { return }
                     project.dock.place(item, in: group.id)
                 }
@@ -1330,13 +1348,13 @@ struct DockTabGroupView: View {
                 .focused($newTabPickerFocus)
         }
         .defaultFocus($newTabPickerFocus, true)
-        .onExitCommand(perform: dismiss)
+        .onExitCommand { newTabAnchor = nil }
     }
 
     private func newTabChoice(_ title: String, symbol: String, command: ShortcutCommand? = nil,
-                              dismiss: @escaping () -> Void, action: @escaping () -> Void) -> some View {
+                              action: @escaping () -> Void) -> some View {
         Button {
-            dismiss()
+            newTabAnchor = nil
             guard canUseNewTabPicker else { return }
             action()
         } label: {
@@ -1354,12 +1372,12 @@ struct DockTabGroupView: View {
         .pointerStyle(.link)
     }
 
-    private func newItemButton(isDirectory: Bool, dismiss: @escaping () -> Void) -> some View {
+    private func newItemButton(isDirectory: Bool) -> some View {
         newTabChoice(
             isDirectory ? String(localized: "New Folder…", table: "Sidebar")
                 : String(localized: "New File…", table: "Sidebar"),
             symbol: isDirectory ? "folder.badge.plus" : "doc.badge.plus",
-            command: isDirectory ? .newFolder : .newFile, dismiss: dismiss
+            command: isDirectory ? .newFolder : .newFile
         ) {
             Task {
                 guard canUseNewTabPicker else { return }
@@ -1842,16 +1860,37 @@ struct DockTabGroupView: View {
                 .clipped()
             }
         case .tab(let id):
-            if showsWorkBody { panelContent(.tab(id), tabID: id) }
+            if showsWorkBody {
+                if displayedHeaderTab?.content.isBlank == true { blankPage }
+                else { panelContent(.tab(id), tabID: id) }
+            }
+        case .workspaceBlank:
+            if showsWorkBody { blankPage }
         case .filePreview(let id): panelContent(.filePreview(id), tabID: id)
         case nil:
             Color.clear
                 .contentShape(Rectangle())
-                .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
-                    manager: manager,
-                    destination: (projectID: project.id, groupID: group.id)
-                ))
+                .onDrop(of: [UTType.fileURL.identifier], delegate: finderDrop)
         }
+    }
+
+    private var finderDrop: FinderWindowDrop {
+        FinderWindowDrop(manager: manager, destination: (projectID: project.id, groupID: group.id))
+    }
+
+    private var blankPage: some View {
+        WorkspaceEmptyState(title: project.name) {
+            emptyStateFolderIcon(project.sshHost == nil ? .local : .remote)
+        } action: {
+            Button(String(localized: "New Tab", table: "Interface")) { newTabAnchor = .blankPage }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("bailey.blankTab.newTab")
+                .popover(isPresented: pickerPresentation(at: .blankPage), arrowEdge: .bottom) {
+                    newTabPicker
+                }
+        }
+        .contentShape(Rectangle())
+        .onDrop(of: [UTType.fileURL.identifier], delegate: finderDrop)
     }
 
     private func showsContent(_ item: DockItem) -> Bool {

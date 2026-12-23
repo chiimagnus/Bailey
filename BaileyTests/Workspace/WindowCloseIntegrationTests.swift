@@ -673,10 +673,44 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertNotNil(project.dock.group(containing: .files))
         XCTAssertEqual(project.tabs.count, 2)
         await backend.releaseWrite()
-        try await wait { project.tabs.isEmpty && !project.isClosingPanels }
+        try await wait { project.tabs.map(\.content.isBlank) == [true] && !project.isClosingPanels }
         XCTAssertNil(project.dock.group(containing: .files))
         let saved = await backend.currentText()
         XCTAssertEqual(saved, "unsaved 中文 😀")
+    }
+
+    func testDelayedTabCloseDoesNotRemoveAWindowToolAfterProjectSwitch() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/close source", layout: manager.dockLayout)
+        let other = Project(customDirectory: "/fixture/close destination", layout: manager.dockLayout)
+        manager.projects = [project, other]
+        manager.selectProject(id: project.id)
+        let backend = WindowSaveFixture("original")
+        await backend.permitWrites()
+        let file = FileTab(path: "/fixture/close source/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        let draft = PaneTab(content: .file(file))
+        project.append(draft)
+        let group = try XCTUnwrap(project.dock.group(containing: .tab(draft.id)))
+        XCTAssertTrue(project.dock.move(.files, into: group.id))
+        project.selectTab(draft.id)
+        project.dock.select(.files, extending: .toggle)
+        file.replaceFixtureText("save in the original project")
+        file.refreshDirtyState()
+        await backend.pauseOneWrite()
+        manager.closePanel(.files, in: project)
+        try await wait { await backend.awaitingWrite }
+
+        manager.selectProject(id: other.id)
+        await backend.releaseWrite()
+        try await wait { !project.isClosingPanels }
+
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "save in the original project")
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(other.dock.group(containing: .files)?.id, group.id)
+        XCTAssertTrue(other.tabs.isEmpty)
     }
 
     // Mount only native window attachment/close coordination.

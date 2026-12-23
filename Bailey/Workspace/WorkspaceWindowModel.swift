@@ -18,6 +18,7 @@ enum ToolPanel {
 final class WorkspaceWindowModel {
     var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
+    @ObservationIgnored private var emptyWorkspaceActiveGroupID: UUID?
     let settingsIdentity = UUID()
     struct Space: Identifiable {
         let id: UUID
@@ -1377,7 +1378,7 @@ final class WorkspaceWindowModel {
               let project = selectedProject, let item = project.dock.activeMember else { return nil }
         switch item {
         case .files, .git, .plugins: return .panel
-        case .composition: return nil
+        case .composition, .workspaceBlank: return nil
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal
@@ -1444,12 +1445,26 @@ final class WorkspaceWindowModel {
     }
 
     func closeActivePanelOrWindow() {
-        guard let project = selectedProject,
-              let item = project.dock.activeGroup?.selected else {
-            attachedWindow?.performClose(nil)
+        if let project = selectedProject, let item = project.dock.activeGroup?.selected {
+            closePanel(item, in: project)
             return
         }
-        closePanel(item, in: project)
+        if selectedProject == nil {
+            let root = dockLayout.root
+            func closableTab(in group: DockGroup) -> DockItem? {
+                guard let selected = group.selected else { return nil }
+                if selected.isWorkspaceBlank { return selected }
+                return group.outerItem(containing: .plugins) == selected ? .plugins : nil
+            }
+            let active = emptyWorkspaceActiveGroupID.flatMap(root.group(id:))
+            let target = if let active { closableTab(in: active) }
+                else { root.groups.lazy.compactMap { closableTab(in: $0) }.first }
+            if let target {
+                closeEmptyWorkspaceTab(target)
+                return
+            }
+        }
+        attachedWindow?.performClose(nil)
     }
 
     var canCloseOtherPanels: Bool {
@@ -2457,6 +2472,7 @@ final class WorkspaceWindowModel {
             if let target { project.dock.place(item, in: target.id) }
         } else if item == .plugins {
             guard let target = existing ?? layout.tabDestination(near: nil) else { return }
+            emptyWorkspaceActiveGroupID = target.id
             updateEmptyWorkspaceToolGroup(target.id) { group in
                 if existing == nil { group.items.append(item) }
                 group.selected = group.outerItem(containing: item)
@@ -2469,19 +2485,24 @@ final class WorkspaceWindowModel {
         }
     }
 
-    func selectEmptyWorkspaceTool(_ item: DockItem) {
-        guard let group = dockLayout.root.group(containing: item) else { return }
+    func selectEmptyWorkspaceTab(_ item: DockItem) {
+        guard selectedProject == nil, let group = dockLayout.root.group(containing: item) else { return }
+        emptyWorkspaceActiveGroupID = group.id
         updateEmptyWorkspaceToolGroup(group.id) { $0.selected = $0.outerItem(containing: item) }
     }
 
-    func closeEmptyWorkspacePluginCenter() {
-        guard let group = dockLayout.root.group(containing: .plugins) else { return }
-        updateEmptyWorkspaceToolGroup(group.id) { $0.removeMembers([.plugins]) }
+    func closeEmptyWorkspaceTab(_ item: DockItem) {
+        guard !isClosed, selectedProject == nil, item == .plugins || item.isWorkspaceBlank,
+              let group = dockLayout.root.group(containing: item) else { return }
+        let previous = dockLayout.root
+        let remaining = previous.editingGroup(group.id) { $0.removeMembers([item]) }
+        dockLayout.root = remaining.fillingVacatedGroups(from: previous) { _ in .workspaceBlank(UUID()) }
+        requestSave()
     }
 
     private func updateEmptyWorkspaceToolGroup(_ groupID: UUID, _ update: (inout DockGroup) -> Void) {
         guard !isClosed, selectedProject == nil else { return }
-        let updated = dockLayout.root.editingGroup(groupID, update)
+        let updated = dockLayout.root.editingGroup(groupID, update).removingSupersededBlanks().node
         guard updated != dockLayout.root else { return }
         dockLayout.root = updated
         requestSave()
@@ -2660,10 +2681,8 @@ final class WorkspaceWindowModel {
               saved.sshHost != nil || saved.pinnedFile == nil else { return nil }
         let project = Project(customDirectory: directory, sshHost: saved.sshHost,
                               pinnedFile: saved.pinnedFile, customName: saved.customName, layout: dockLayout)
-        let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
-        let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
-        if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
-        project.restoreDock(saved.groups)
+        project.restoreTabs(from: saved.tabs, histories: histories,
+                            dockLayout: (saved.groups, saved.selectedTabIndex))
         return project
     }
 
@@ -2701,7 +2720,10 @@ final class WorkspaceWindowModel {
                 ? defaultSpaceID : snapshot.selectedSpaceID
             selectedSpaceID = spaces.first { $0.id == requested }?.id ?? defaultSpaceID
         }
-        guard !projects.isEmpty || snapshot.spaces?.isEmpty == false else { return false }
+        let hasBlankTab = snapshot.projects.isEmpty && snapshot.layout.groups.contains {
+            $0.items.contains(where: \.isWorkspaceBlank)
+        }
+        guard !projects.isEmpty || snapshot.spaces?.isEmpty == false || hasBlankTab else { return false }
         git.restoreWorktreeFolders(snapshot.gitWorktreeFolders)
         let visible = activeSpaceProjects
         let restoredSelection = snapshot.selectedProjectIndex.flatMap { restoredProjectIDs[$0] }

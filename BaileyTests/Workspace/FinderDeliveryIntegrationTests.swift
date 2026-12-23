@@ -267,6 +267,24 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         XCTAssertEqual(first.dock.group(containing: .tab(secondTab.id))?.id, empty.id)
         XCTAssertEqual(first.dock.group(containing: .tab(firstTab.id))?.id, empty.id)
         XCTAssertEqual(try String(contentsOf: otherFile, encoding: .utf8), "other")
+
+        manager.closePanel(.tab(firstTab.id), in: first)
+        manager.closePanel(.tab(secondTab.id), in: first)
+        let blank = try XCTUnwrap(first.tabs.first)
+        XCTAssertTrue(blank.content.isBlank)
+        XCTAssertEqual(first.dock.root.group(id: empty.id)?.items, [.tab(blank.id)])
+
+        XCTAssertTrue(FinderWindowDrop.receive(
+            [NSItemProvider(object: firstFile as NSURL)], preferred: manager, destination: destination
+        ))
+        try await wait {
+            guard case .file(let opened)? = first.selectedTab?.content else { return false }
+            return opened.path == firstFile.path
+        }
+        let reopened = try XCTUnwrap(first.selectedTab)
+        XCTAssertEqual(first.tabs.map(\.id), [reopened.id])
+        XCTAssertEqual(first.dock.root.group(id: empty.id)?.items, [.tab(reopened.id)])
+        XCTAssertTrue(other.tabs.isEmpty)
     }
 
     func testQueuedFinderBatchRejectsChangedReceivingProjectBeforeRestoredOwnerAttaches() throws {
@@ -356,7 +374,8 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
             replies.append($0)
         }
         XCTAssertTrue(replies.isEmpty)
-        project.dock.removeTool(.files)
+        let gitGroup = try XCTUnwrap(project.dock.group(containing: .git))
+        XCTAssertTrue(project.dock.move(.files, into: gitGroup.id))
         XCTAssertNil(receiver.dockLayout.root.group(id: target.id))
         owner.attach(to: ownerWindow)
         XCTAssertEqual(replies, [false])

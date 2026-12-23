@@ -2438,7 +2438,10 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
         XCTAssertTrue(blank.waitForExistence(timeout: 10), window.debugDescription)
         XCTAssertEqual(blank.label, "Blank Tab")
-        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        let projectTitle = window.staticTexts["bailey.emptyState.title"]
+        XCTAssertTrue(projectTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(projectTitle.label, "Alpha")
+        XCTAssertTrue(window.buttons["bailey.blankTab.newTab"].exists)
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
         let added = expectation(description: "Add a second project")
@@ -3237,29 +3240,21 @@ final class WorkspaceDockUITests: XCTestCase {
         git.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(git.waitForNonExistence(timeout: 10))
-        // Removing the last tool collapses its group. Use the terminal's
-        // current pane, not the obsolete three-column coordinates.
-        XCTAssertEqual(dividers.count, 1)
-        let edge = try XCTUnwrap(dividers.allElementsBoundByIndex.first).frame.midX
-        let terminalPane = edge..<window.frame.maxX
-        XCTAssertTrue(terminalPane.contains(terminal.frame.midX))
-        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-            dx: (terminalPane.lowerBound + terminalPane.upperBound) / 2 - window.frame.minX,
-            dy: window.frame.height * 0.65
-        )).hover()
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            WorkspaceUITestSupport.dockNewTabButton(in: window, within: terminalPane) != nil
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 6), .completed)
-        let plus = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabButton(in: window, within: terminalPane))
-        plus.click()
+        XCTAssertEqual(dividers.count, 2)
+        let blank = WorkspaceUITestSupport.element("bailey.tab.blank", in: app)
+        XCTAssertTrue(blank.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(blank.frame.midX, boundaries[1])
+        let newTab = window.buttons["bailey.blankTab.newTab"]
+        XCTAssertTrue(newTab.waitForExistence(timeout: 5))
+        newTab.click()
         XCTAssertTrue(popup.waitForExistence(timeout: 8))
         let addGit = popup.buttons["Git Manager"].firstMatch
         XCTAssertTrue(addGit.waitForExistence(timeout: 10))
         addGit.click()
         XCTAssertTrue(git.waitForExistence(timeout: 10))
-        XCTAssertTrue(terminalPane.contains(git.frame.midX))
-        XCTAssertEqual(dividers.count, 1)
+        XCTAssertTrue(blank.waitForNonExistence(timeout: 5))
+        XCTAssertGreaterThan(git.frame.midX, boundaries[1])
+        XCTAssertEqual(dividers.count, 2)
     }
 
     func testClosingExplicitlyActivatedFilesKeepsGitWithoutDragging() throws {
