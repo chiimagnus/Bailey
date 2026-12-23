@@ -13,7 +13,7 @@ final class DockFocusIntegrationTests: XCTestCase {
         manager.projects = [project]
         manager.selectProject(id: project.id)
         let dock = project.dock
-        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        XCTAssertTrue(dock.compose(.git, with: .files))
         let composition = try XCTUnwrap(dock.composition(containing: .files))
         let bounds = NSRect(x: 0, y: 0, width: 640, height: 420)
         let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
@@ -56,7 +56,7 @@ final class DockFocusIntegrationTests: XCTestCase {
         manager.projects = [project]
         manager.selectProject(id: project.id)
         let dock = project.dock
-        XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical))
+        XCTAssertTrue(dock.compose(.files, with: .git))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
         let window = NSWindow(contentRect: CGRect(x: -2200, y: -1800, width: 900, height: 640),
                               styleMask: [.titled], backing: .buffered, defer: false)

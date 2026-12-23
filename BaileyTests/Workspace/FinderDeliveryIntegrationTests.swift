@@ -142,7 +142,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         defer { manager.windowClosed() }
         manager.addLocalFolders([root])
         let project = try XCTUnwrap(manager.selectedProject)
-        XCTAssertTrue(project.dock.compose(.git, with: .files, axis: .vertical))
+        XCTAssertTrue(project.dock.compose(.git, with: .files))
         let composition = try XCTUnwrap(project.dock.composition(containing: .git))
         let group = try XCTUnwrap(project.dock.group(containing: composition.item))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 840, height: 520),

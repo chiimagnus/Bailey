@@ -572,6 +572,31 @@ enum WorkspaceUITestSupport {
         return try XCTUnwrap(point, "The Dock tab must have a usable hit region in its own strip")
     }
 
+    /// Drag to the center of the selected target pane's body, away from its split edges.
+    static func dragTabToStack(_ source: XCUIElement, on target: XCUIElement, in window: XCUIElement) throws {
+        let tab = target.frame
+        let bounds = window.frame
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider").allElementsBoundByIndex.map(\.frame)
+        let columns = dividers.filter { $0.height > $0.width && $0.minY <= tab.midY && tab.midY <= $0.maxY }
+        let left = columns.filter { $0.midX < tab.midX }.map(\.midX).max() ?? bounds.minX
+        let right = columns.filter { $0.midX > tab.midX }.map(\.midX).min() ?? bounds.maxX
+        let x = (left + right) / 2
+        let bottom = dividers.filter {
+            $0.width > $0.height && $0.midY > tab.maxY && $0.minX <= x && x <= $0.maxX
+        }.map(\.midY).min() ?? bounds.maxY
+        let y = (tab.maxY + bottom) / 2
+        // Only the source must take tab input. The target is the pane body,
+        // which may be visible even when the tab's AX button reports no hit.
+        let point = CGPoint(x: x, y: y)
+        let marker = (tab.intersects(bounds) && bounds.contains(point) && bottom - tab.maxY > 48)
+            ? window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY)) : nil
+        let destination = try XCTUnwrap(marker,
+            "Stack drop must be inside the target pane: tab \(tab), window \(bounds), point \(point), dividers \(dividers)")
+        try visibleDockTabPoint(source, id: source.identifier, in: window)
+            .click(forDuration: 0.25, thenDragTo: destination)
+    }
+
     static func dockNewTabButton(in window: XCUIElement, within pane: Range<CGFloat>) -> XCUIElement? {
         window.descendants(matching: .any).matching(identifier: "bailey.dock.newTab")
             .allElementsBoundByIndex.first { pane.contains($0.frame.midX) }

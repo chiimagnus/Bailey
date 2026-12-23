@@ -52,13 +52,11 @@ nonisolated enum DockSide: String, Sendable {
 nonisolated struct DockComposition: Codable, Equatable, Sendable {
     let id: UUID
     var members: [DockItem]
-    var axis: DockAxis
     var fraction: Double
 
-    init(id: UUID = UUID(), members: [DockItem], axis: DockAxis, fraction: Double = 0.5) {
+    init(id: UUID = UUID(), members: [DockItem], fraction: Double = 0.5) {
         self.id = id
         self.members = members
-        self.axis = axis
         self.fraction = fraction
     }
 
@@ -372,7 +370,6 @@ nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
     struct WorkComposition: Codable, Equatable, Sendable {
         let id: UUID
         let members: [DockSavedItem]
-        let axis: DockAxis
         let fraction: Double
     }
 
@@ -396,7 +393,7 @@ extension DockSavedGroup {
             guard composition.hasWorkMembers else { return nil }
             return WorkComposition(id: composition.id, members: composition.members.compactMap {
                 DockSavedItem($0, tabIDs: tabIDs)
-            }, axis: composition.axis, fraction: composition.fraction)
+            }, fraction: composition.fraction)
         }
         self.init(id: group.id, items: group.items.compactMap { DockSavedItem($0, tabIDs: tabIDs) },
                   selected: group.selected.flatMap { DockSavedItem($0, tabIDs: tabIDs) },
@@ -428,7 +425,7 @@ extension DockSavedGroup {
                 return item
             }
             guard members.contains(where: { $0.tabID != nil }) else { group.remove([outer]); continue }
-            let composition = DockComposition(id: saved.id, members: members, axis: saved.axis, fraction: saved.fraction)
+            let composition = DockComposition(id: saved.id, members: members, fraction: saved.fraction)
             group.insertCompositions([composition])
             group.replace(composition, with: members)
         }
@@ -877,25 +874,18 @@ final class DockWorkspaceModel {
         compositionGroups(source, with: target, in: root) != nil
     }
 
-    func embeddingPartners(for source: DockItem) -> [DockItem] {
-        let node = root
-        guard let group = node.group(containing: source), group.items.contains(source), canEmbed(source, in: group)
-        else { return [] }
-        return node.groups.flatMap(\.items).filter { compositionGroups(source, with: $0, in: node) != nil }
-    }
-
     @discardableResult
-    func compose(_ source: DockItem, with target: DockItem, axis: DockAxis) -> Bool {
+    func compose(_ source: DockItem, with target: DockItem) -> Bool {
         let current = root
         guard let groups = compositionGroups(source, with: target, in: current) else { return false }
         var composition: DockComposition
         if let existing = groups.existing {
             // Crossing into project ownership must not reuse the still-live window identity.
             composition = existing.hasWorkMembers ? existing : DockComposition(
-                members: existing.members, axis: existing.axis, fraction: existing.fraction
+                members: existing.members, fraction: existing.fraction
             )
         } else {
-            composition = DockComposition(members: [target], axis: axis)
+            composition = DockComposition(members: [target])
         }
         composition.members.append(source)
         var updated = current.editingGroup(groups.source.id) { $0.remove([source]) }
@@ -928,12 +918,7 @@ final class DockWorkspaceModel {
             return update(reduced, from: current, activating: groupID)
         }
         let detached = DockGroup(items: [item])
-        let edge: DockEdge = switch (composition.axis, first == item) {
-        case (.horizontal, true): .left
-        case (.horizontal, false): .right
-        case (.vertical, true): .top
-        case (.vertical, false): .bottom
-        }
+        let edge: DockEdge = first == item ? .top : .bottom
         let updated = reduced.inserting(.group(detached), edge: edge, at: group.id)
         return update(updated, from: current, activating: activeMember == item ? detached.id : nil, changesLayout: true)
     }
@@ -957,26 +942,16 @@ final class DockWorkspaceModel {
     }
 
     @discardableResult
-    func setCompositionAxis(_ axis: DockAxis, for id: UUID) -> Bool {
-        editComposition(id) { $0.axis = axis }
-    }
-
-    @discardableResult
     func setCompositionFraction(_ fraction: Double, for id: UUID) -> Bool {
         guard fraction.isFinite else { return false }
-        return editComposition(id) { $0.fraction = min(max(fraction, 0.1), 0.9) }
-    }
-
-    private func editComposition(_ id: UUID, _ edit: (inout DockComposition) -> Void) -> Bool {
         let current = root
+        let value = min(max(fraction, 0.1), 0.9)
         guard let group = current.group(containing: .composition(id)),
-              var composition = group.composition(id: id) else { return false }
-        let previous = composition
-        edit(&composition)
-        guard previous != composition else { return false }
+              let composition = group.composition(id: id), composition.fraction != value else { return false }
         let updated = current.editingGroup(group.id) { group in
-            guard let index = group.compositions?.firstIndex(where: { $0.id == id }) else { return }
-            group.compositions?[index] = composition
+            if let index = group.compositions?.firstIndex(where: { $0.id == id }) {
+                group.compositions?[index].fraction = value
+            }
         }
         return update(updated, from: current, changesLayout: !composition.hasWorkMembers)
     }

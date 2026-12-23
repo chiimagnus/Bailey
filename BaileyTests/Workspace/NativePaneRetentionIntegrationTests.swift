@@ -115,10 +115,10 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(originalText.undoManager?.canUndo == true)
         originalText.setSelectedRange(NSRange(location: 29, length: 3))
 
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: originalItem, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: originalItem))
         let composition = try XCTUnwrap(project.dock.composition(containing: originalItem))
-        XCTAssertTrue(project.dock.compose(.files, with: composition.item, axis: .horizontal))
-        XCTAssertTrue(project.dock.compose(.tab(secondShell.id), with: composition.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.files, with: composition.item))
+        XCTAssertTrue(project.dock.compose(.tab(secondShell.id), with: composition.item))
         try await settle {
             host.layoutSubtreeIfNeeded()
             return file.editorView?.window === window && terminal.surface.superview is TerminalContainerView
@@ -154,7 +154,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(terminal.surface === originalTerminal)
         XCTAssertEqual(terminal.shellPid, pid)
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: composition.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: composition.item))
         try await settle { host.layoutSubtreeIfNeeded(); return terminal.surface.superview is TerminalContainerView }
         XCTAssertEqual(project.dock.composition(containing: .tab(shell.id))?.id, composition.id)
         XCTAssertEqual(terminal.shellPid, pid)
@@ -185,9 +185,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let document = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = document.content else { return XCTFail("Expected source editor") }
         try await file.waitForText()
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(document.id), axis: .vertical))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(document.id)))
         let work = try XCTUnwrap(project.dock.composition(containing: .tab(document.id)))
-        XCTAssertTrue(project.dock.compose(.files, with: work.item, axis: .vertical))
+        XCTAssertTrue(project.dock.compose(.files, with: work.item))
         let outside = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         project.append(outside)
         XCTAssertEqual(PanelMenuEntry.entries(for: project).map(\.id), project.dock.workItemsInOrder)

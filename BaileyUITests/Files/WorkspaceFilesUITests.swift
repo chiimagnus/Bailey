@@ -475,14 +475,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8))
         XCTAssertTrue(secondRow.exists)
 
-        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
-        let filesMenu = window.menus["bailey.dock.context.files"]
-        let verticalTargets = filesMenu.menuItems["Embed Vertically"]
-        XCTAssertTrue(verticalTargets.waitForExistence(timeout: 8))
-        verticalTargets.hover()
-        let embed = WorkspaceUITestSupport.menuItem(first.lastPathComponent, in: verticalTargets)
-        XCTAssertTrue(embed.waitForExistence(timeout: 8))
-        embed.click()
+        try WorkspaceUITestSupport.dragTabToStack(files, on: firstTab, in: window)
         let memberPrefix = "bailey.dock.composition.member."
         let firstMember = window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
                                                                 memberPrefix, first.lastPathComponent)).firstMatch
@@ -492,10 +485,10 @@ final class WorkspaceFilesUITests: XCTestCase {
         app.typeKey("t", modifierFlags: .command)
         let terminalTab = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
         XCTAssertTrue(terminalTab.waitForExistence(timeout: 10))
-        try WorkspaceUITestSupport.visibleDockTabPoint(terminalTab, id: "bailey.tab.terminal", in: window).rightClick()
-        let add = WorkspaceUITestSupport.menuItem("Add to " + first.lastPathComponent + " · Files", in: window)
-        XCTAssertTrue(add.waitForExistence(timeout: 8))
-        add.click()
+        let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
+        XCTAssertTrue(outer.waitForExistence(timeout: 8))
+        try WorkspaceUITestSupport.visibleDockTabPoint(outer, id: "bailey.dock.composition", in: window).click()
+        try WorkspaceUITestSupport.dragTabToStack(terminalTab, on: outer, in: window)
         XCTAssertTrue(terminalTab.waitForNonExistence(timeout: 10))
         let terminalMember = window.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND identifier != %@ AND label != %@",

@@ -1356,7 +1356,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         manager.addLocalFolders([root])
         let project = try XCTUnwrap(manager.selectedProject)
         let dock = project.dock
-        XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical))
+        XCTAssertTrue(dock.compose(.files, with: .git))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
         let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 900, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -1502,7 +1502,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         manager.selectedProjectID = project.id
         project.dock.select(.git)
         let dock = project.dock
-        if embedded { XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical)) }
+        if embedded { XCTAssertTrue(dock.compose(.files, with: .git)) }
         let group = try XCTUnwrap(dock.group(containing: .git))
         let composition = dock.composition(containing: .git)
         if embedded {
@@ -1684,7 +1684,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
     }
 
-    func testRealEmbeddedGitReflowsAndReusesItsNativeGraph() async throws {
+    func testStackedGitRetainsItsNativeGraphThroughResizeAndFold() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-GitCompositionWidth-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1699,7 +1699,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         manager.selectedProjectID = project.id
         let dock = project.dock
         dock.select(.git)
-        XCTAssertTrue(dock.compose(.files, with: .git, axis: .horizontal))
+        XCTAssertTrue(dock.compose(.files, with: .git))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
         let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
         XCTAssertTrue(project.movePanels(composition.item, into: empty.id))
@@ -1731,13 +1731,12 @@ final class GitPanelVisibilityTests: XCTestCase {
             throw WorkspaceError.timedOut
         }
 
-        let graph = try await liveGraph(width: 580...645)
+        let graph = try await liveGraph(width: 960...1001)
         let fraction = try XCTUnwrap(dock.composition(containing: .git)).fraction
         let originalWidth = graph.bounds.width
         window.setContentSize(NSSize(width: 240, height: 640))
         let stacked = try await liveGraph(width: 210...241)
         XCTAssertTrue(stacked === graph)
-        XCTAssertEqual(dock.composition(containing: .git)?.axis, .horizontal)
         XCTAssertEqual(dock.composition(containing: .git)?.fraction, fraction)
 
         window.setContentSize(NSSize(width: 1000, height: 640))
@@ -1745,7 +1744,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertTrue(restored === graph, "Reflow must not rebuild the native Graph")
         XCTAssertTrue(manager.setDockMemberCollapsed(.files, in: composition.id, collapsed: true, project: project))
         let expanded = try await liveGraph(width: 960...1001)
-        XCTAssertTrue(expanded === graph, "Folding a neighboring panel gives the same Graph the full body")
+        XCTAssertTrue(expanded === graph, "Folding a neighboring panel keeps the same Graph")
         XCTAssertTrue(manager.setDockMemberCollapsed(.files, in: composition.id, collapsed: false, project: project))
         let reopened = try await liveGraph(width: (originalWidth - 2)...(originalWidth + 2))
         XCTAssertTrue(reopened === graph)

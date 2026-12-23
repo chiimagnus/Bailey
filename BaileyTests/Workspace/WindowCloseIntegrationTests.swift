@@ -94,9 +94,9 @@ final class WindowCloseIntegrationTests: XCTestCase {
         defer { session.terminate() }
         let terminalTab = PaneTab(content: .session(session))
         for tab in [firstTab, secondTab, terminalTab] { project.append(tab) }
-        guard project.dock.compose(.tab(secondTab.id), with: .tab(firstTab.id), axis: .vertical),
+        guard project.dock.compose(.tab(secondTab.id), with: .tab(firstTab.id)),
               let composition = project.dock.composition(containing: .tab(firstTab.id)),
-              project.dock.compose(.tab(terminalTab.id), with: composition.item, axis: .vertical)
+              project.dock.compose(.tab(terminalTab.id), with: composition.item)
         else { return XCTFail("Two plain editors and a terminal must form one outer tab") }
 
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 920, height: 760),
@@ -167,12 +167,12 @@ final class WindowCloseIntegrationTests: XCTestCase {
         let oldTab = PaneTab(content: .file(old)), newTab = PaneTab(content: .file(new))
         project.append(oldTab)
         project.append(newTab)
-        XCTAssertTrue(project.dock.compose(.files, with: .tab(oldTab.id), axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.files, with: .tab(oldTab.id)))
         let outer = try XCTUnwrap(project.dock.composition(containing: .tab(oldTab.id)))
         let originalTabs = project.tabs.map(\.id)
         manager.closePanel(outer.item, in: project)
         // Same turn, before the Close task can capture a different membership.
-        XCTAssertTrue(project.dock.compose(.tab(newTab.id), with: outer.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(newTab.id), with: outer.item))
         let drained = expectation(description: "The queued close had a chance to run")
         DispatchQueue.main.async { drained.fulfill() }
         await fulfillment(of: [drained], timeout: 1)
@@ -196,7 +196,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         let shell = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
         let keep = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         for tab in [first, shell, keep] { project.append(tab) }
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(first.id), axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(first.id)))
         let group = try XCTUnwrap(project.dock.composition(containing: .tab(first.id)))
         file.replaceFixtureText("saved while still authorized")
         file.refreshDirtyState()

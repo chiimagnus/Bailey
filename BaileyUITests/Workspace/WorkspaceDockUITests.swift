@@ -24,11 +24,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 12))
         row.doubleClick()
-        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 12))
-        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
-        let embed = app.menuItems["Embed Vertically with " + file.lastPathComponent]
-        XCTAssertTrue(embed.waitForExistence(timeout: 8))
-        embed.click()
+        let editorTab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(editorTab.waitForExistence(timeout: 12))
+        try WorkspaceUITestSupport.dragTabToStack(files, on: editorTab, in: window)
         let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
         XCTAssertTrue(outer.waitForExistence(timeout: 12))
         let filesMember = WorkspaceUITestSupport.element("bailey.dock.composition.member.files", in: app)
@@ -50,10 +48,8 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.55)).click()
         let before = try shell(fixture.root.appendingPathComponent("dock-before.pid"))
-        try WorkspaceUITestSupport.visibleDockTabPoint(terminalTab, id: "bailey.tab.terminal", in: window).rightClick()
-        let add = app.menuItems["Add to " + file.lastPathComponent + " · Files"]
-        XCTAssertTrue(add.waitForExistence(timeout: 8))
-        add.click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(outer, id: "bailey.dock.composition", in: window).click()
+        try WorkspaceUITestSupport.dragTabToStack(terminalTab, on: outer, in: window)
         XCTAssertTrue(terminalTab.waitForNonExistence(timeout: 10))
 
         func terminalBody(in owner: XCUIElement) throws -> XCUICoordinate {
@@ -112,10 +108,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         XCTAssertTrue(git.waitForExistence(timeout: 15))
 
-        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
-        let embed = app.menuItems["Embed Vertically with Git Manager"]
-        XCTAssertTrue(embed.waitForExistence(timeout: 8))
-        embed.click()
+        try WorkspaceUITestSupport.dragTabToStack(files, on: git, in: window)
         let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
         let filesFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.files", in: app)
         let gitFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.git", in: app)
@@ -196,22 +189,19 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         XCTAssertTrue(git.waitForExistence(timeout: 15))
         let frame = window.frame
-        let boundary = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
-            .allElementsBoundByIndex.map(\.frame.midX).max())
-        XCTAssertGreaterThan(frame.maxX - boundary, 140)
-        // Aim slightly left of the Git body's center: its temporary vertical
-        // marker is here while the exact center remains ordinary tab merging.
-        let marker = window.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: (boundary + frame.maxX) / 2 - frame.minX - 24,
-                     dy: (git.frame.maxY + frame.maxY) / 2 - frame.minY))
-        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window)
-            .click(forDuration: 0.25, thenDragTo: marker)
+        try WorkspaceUITestSupport.dragTabToStack(files, on: git, in: window)
 
         let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
         let divider = WorkspaceUITestSupport.element("bailey.dock.composition.divider", in: app)
         let gitFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.git", in: app)
         let filesFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.files", in: app)
         XCTAssertTrue(outer.waitForExistence(timeout: 12))
+        try WorkspaceUITestSupport.visibleDockTabPoint(outer, id: "bailey.dock.composition", in: window).rightClick()
+        XCTAssertTrue(app.menuItems["Disband Panel Group"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.menuItems["Arrange Side by Side"].exists)
+        XCTAssertTrue(app.menuItems["Detach Git Manager"].exists)
+        XCTAssertTrue(app.menuItems["Close Tab"].exists)
+        app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(divider.waitForExistence(timeout: 12))
         XCTAssertFalse(files.exists || git.exists)
         XCTAssertTrue(gitFold.isHittable && filesFold.isHittable)
@@ -2044,6 +2034,11 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(app.menuItems["Close Tab"].waitForExistence(timeout: 8))
         XCTAssertNotEqual(try contextOutlinePixels(of: files), before,
                           "The inactive Files panel must become the visible native context target")
+        let embeddingActions = app.menuItems.matching(NSPredicate(
+            format: "title BEGINSWITH %@ OR title == %@ OR title == %@",
+            "Embed ", "Add to Panel Group", "Disband Panel Group"
+        ))
+        XCTAssertEqual(embeddingActions.count, 0, "Standalone tabs retain Close Tab but no stack actions")
         app.typeKey("w", modifierFlags: .command)
 
         XCTAssertTrue(files.waitForNonExistence(timeout: 12),

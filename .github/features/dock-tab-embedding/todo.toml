@@ -3,7 +3,7 @@ current_task_id = ""
 
 [[tasks]]
 id = "P1-T1"
-title = "通过菜单组合 Files／Git，接通关闭、焦点与恢复"
+title = "组合 Files／Git，接通关闭、焦点与恢复"
 status = "completed"
 plan = "plan-p1.md#p1-t1"
 commit = "733b291a"
@@ -11,7 +11,7 @@ note = "真实菜单、⌘⇧G→↓/Space→→卷入历史文件→⌘W，通�
 
 [[tasks]]
 id = "P1-T2"
-title = "接通显式拖入、分隔线和窄窗回退"
+title = "接通显式拖入与上下分隔线"
 status = "completed"
 plan = "plan-p1.md#p1-t2"
 commit = "d43100c5"
