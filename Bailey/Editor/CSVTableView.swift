@@ -500,10 +500,23 @@ struct CSVTableView: View {
         }
         .task(id: request) {
             guard let request else { return }
-            let target = scope(for: request, active: active, snapshot: snapshot)
-            guard let count = try? await DelimitedTablePresentation.countOccurrences(
-                request.query, in: target, source: snapshot.source, index: snapshot.index
-            ), !Task.isCancelled, replaceRequest(active) == request else { return }
+            let findRequest = SearchRequest(display: request.display, query: request.query)
+            let count: Int
+            do {
+                if request.range == .visible, let search, search.0 == findRequest {
+                    count = try await active.countVisibleOccurrences(
+                        request.query, in: search.1, source: snapshot.source, index: snapshot.index
+                    )
+                } else {
+                    let target = scope(for: request, active: active, snapshot: snapshot)
+                    count = try await DelimitedTablePresentation.countOccurrences(
+                        request.query, in: target, source: snapshot.source, index: snapshot.index
+                    )
+                }
+            } catch { return }
+            guard !Task.isCancelled, replaceRequest(active) == request,
+                  displayed?.1.id == request.display, controls.configuration == active.configuration,
+                  controls.request(for: file) == snapshot.parseRequest else { return }
             occurrenceCount = (request, count)
         }
     }

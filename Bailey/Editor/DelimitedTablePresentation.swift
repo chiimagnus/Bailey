@@ -233,6 +233,15 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             }
         }
 
+        func countMatches(_ query: String, into total: inout Int) throws {
+            var offset = 0
+            while let match = firstMatch(query, from: offset) {
+                if total.isMultiple(of: 1024) { try Task.checkCancellation() }
+                total += 1
+                offset = NSMaxRange(match)
+            }
+        }
+
         func firstMatch(_ query: String, from offset: Int = 0) -> NSRange? {
             guard !query.isEmpty, (0..<bounds.length).contains(offset) else { return nil }
             let found = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
@@ -265,6 +274,20 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         FieldSearch(text: value).firstMatch(query, from: offset)
     }
 
+    /// An accepted Find result already rules out every other visible field.
+    @concurrent func countVisibleOccurrences(
+        _ query: String, in matches: Matches, source: String, index: DelimitedTableIndex
+    ) async throws -> Int {
+        let source = source as NSString
+        var count = 0
+        for (step, match) in matches.enumerated() {
+            if step.isMultiple(of: 1024) { try Task.checkCancellation() }
+            guard let field = index.field(record: rows[match.row], column: match.column) else { continue }
+            try FieldSearch(field, in: source).countMatches(query, into: &count)
+        }
+        return count
+    }
+
     @concurrent static func countOccurrences(
         _ query: String, in scope: FieldScope, source: String, index: DelimitedTableIndex
     ) async throws -> Int {
@@ -274,13 +297,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         try scope.visit(in: index) { row, columns in
             for column in columns {
                 guard let field = index.field(record: row, column: column) else { continue }
-                let fieldSearch = FieldSearch(field, in: source)
-                var offset = 0
-                while let match = fieldSearch.firstMatch(query, from: offset) {
-                    if count.isMultiple(of: 1024) { try Task.checkCancellation() }
-                    count += 1
-                    offset = NSMaxRange(match)
-                }
+                try FieldSearch(field, in: source).countMatches(query, into: &count)
             }
         }
         return count

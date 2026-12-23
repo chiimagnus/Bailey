@@ -686,6 +686,103 @@ final class DelimitedTablePresentationTests: XCTestCase {
         }
     }
 
+    func testVisibleReplacementCountReusesHitsWithoutOmittingRepeatedOccurrences() async throws {
+        let source = "Name,Flag,Value\r\nC,Shown,\"Éé\"\"É\"\r\n"
+            + "B,Hidden,EEEEEE\r\nA,Shown,é e\u{301}\r\nD,Shown,no match"
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        let display = try await DelimitedTablePresentation.evaluate(source: source, index: index,
+            configuration: .init(filters: [1: "Shown"], sort: [.init(column: 0, ascending: true)]))
+        XCTAssertEqual(display.rows, [3, 1, 4])
+        let columns = IndexSet(integersIn: 0..<index.columnCount)
+        let visible = DelimitedTablePresentation.FieldScope(rows: display.rows, columns: columns, selection: nil)
+        let total = DelimitedTablePresentation.FieldScope(rows: nil, columns: columns, selection: nil)
+        let matches = try await display.find("é", source: source, index: index)
+        XCTAssertEqual(Array(matches), [.init(row: 0, column: 2), .init(row: 1, column: 2)])
+        let counted = try await display.countVisibleOccurrences("é", in: matches, source: source, index: index)
+        let scanned = try await DelimitedTablePresentation.countOccurrences("é", in: visible, source: source, index: index)
+        let all = try await DelimitedTablePresentation.countOccurrences("é", in: total, source: source, index: index)
+        XCTAssertEqual(counted, 5)
+        XCTAssertEqual(counted, scanned)
+        XCTAssertGreaterThan(all, counted)
+        let empty = try await display.find("not-in-document", source: source, index: index)
+        let emptyCount = try await display.countVisibleOccurrences("not-in-document", in: empty,
+                                                                   source: source, index: index)
+        XCTAssertEqual(emptyCount, 0)
+    }
+
+    func testMountedCSVReplacementCountStaysWithCurrentVisibleSearch() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try Data("Name,Value\nAlpha,café café\nBeta,CAFÉ\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        defer { file.retireContent() }
+        let controls = file.delimitedTable
+        let parsed = try await file.delimitedSnapshot()
+        XCTAssertTrue(file.canEditDelimited(try XCTUnwrap(parsed)))
+        let window = NSWindow(contentRect: .init(x: -800, y: -800, width: 680, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: CSVTableView(file: file, canFocus: { false }, onFocused: {}))
+        host.frame = window.contentView?.bounds ?? .zero
+        window.contentView = host
+        window.orderFront(nil)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let nativeAX = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                                                 kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(nativeAX, AXError.success.rawValue)
+        defer { window.contentView = nil; window.close() }
+
+        func matchCountLabel(in node: NSObject, visited: inout Set<ObjectIdentifier>) -> String? {
+            guard visited.insert(ObjectIdentifier(node)).inserted else { return nil }
+            func attribute(_ name: String) -> Any? {
+                node.responds(to: NSSelectorFromString(name)) ? node.value(forKey: name) : nil
+            }
+            let name = attribute("accessibilityIdentifier") as? String ?? ""
+            let label = attribute("accessibilityLabel") as? String ?? ""
+            let value = attribute("accessibilityValue") as? String ?? ""
+            if name == "bailey.csv.replace-match-count" {
+                return value.isEmpty ? label : value
+            }
+            let children = (attribute("accessibilityChildrenInNavigationOrder") as? [NSObject] ?? [])
+                + (attribute("accessibilityChildren") as? [NSObject] ?? []) + ((node as? NSView)?.subviews ?? [])
+            for child in children {
+                if let found = matchCountLabel(in: child, visited: &visited) { return found }
+            }
+            return nil
+        }
+        func waitFor(_ stage: String, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            } while .now < deadline
+            XCTFail("Timed out: \(stage); selection \(String(describing: controls.matchPosition)), rows \(controls.grid?.table.numberOfRows ?? -1)")
+            throw CocoaError(.userCancelled)
+        }
+        func shows(_ count: Int) -> Bool {
+            var visited = Set<ObjectIdentifier>()
+            let value = matchCountLabel(in: host, visited: &visited)
+                ?? matchCountLabel(in: window, visited: &visited)
+            return value == String(localized: "Matches: \(count)", table: "Editor", bundle: Bundle(for: FileTab.self))
+        }
+        try await waitFor("initial grid") { controls.grid?.table.numberOfRows == 2 }
+        controls.presentFind()
+        controls.query = "cafe"
+        try await waitFor("accepted Find selection") { controls.matchPosition != nil } // Ensure the completed Find is available.
+        controls.showsReplace = true
+        try await waitFor("unfiltered count 3") { shows(3) }
+        controls.configuration.filters[0] = "Alpha" // Same query, invalidates the accepted projection.
+        try await waitFor("filtered count 2") { controls.grid?.table.numberOfRows == 1 && shows(2) }
+        controls.query = "not in this file"
+        try await waitFor("changed query count 0") { controls.matchPosition == nil && shows(0) }
+    }
+
     func testLiteralReplaceUsesNonOverlappingOccurrencesAndPinnedFields() async throws {
         let original = "Name,Left,Keep,Right\r\nShown,Café CAFÉ,\" K \",\"left\r\nright\"\n"
             + "Hidden,CAFÉ,do not touch,CAFÉ\rShown,Cafe,wider,\"Cafe\u{301}\""
