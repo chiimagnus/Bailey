@@ -670,6 +670,102 @@ final class GitStatusModelTests: GitStatusFixture {
         XCTAssertEqual(model.recentCommits, originalCommits)
     }
 
+    func testSourceIndexRefreshFollowsEachVerifiedCoreAndNotDetailsOrCache() async throws {
+        @MainActor final class Receipts {
+            var count = 0
+        }
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexRefresh-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try initializeGitFixture(in: base, name: "Index Source Test", email: "index@invalid")
+        let root = LocalPathScope.physicalPath(base.path)
+        let file = base.appendingPathComponent("tracked.swift")
+        func git(_ args: [String]) throws {
+            let result = GitCommandExecution.run(args, in: root)
+            guard result.status == 0 else { XCTFail(result.stderr); throw WorkspaceError.notFound }
+        }
+        try Data("let value = 0\n".utf8).write(to: file)
+        try git(["add", "tracked.swift"])
+        try git(["commit", "-qm", "base"])
+        let receipts = Receipts()
+        let event = NotificationCenter.default.addObserver(
+            forName: GitStatusModel.repositoryStatusRefreshed, object: LocalWorkspaceBackend.shared, queue: .main
+        ) { notification in
+            guard notification.userInfo?["root"] as? String == root else { return }
+            MainActor.assumeIsolated { receipts.count += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(event) }
+        let model = GitStatusModel()
+        // Isolate the exact receipt of each explicit, real Git refresh.
+        model.setLocalFileEventsForeground(false)
+        model.sync(root: root)
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        XCTAssertEqual(receipts.count, 1, "One core+details refresh is one index read request")
+
+        try Data("let value = 1\n".utf8).write(to: file)
+        try git(["add", "tracked.swift"])
+        model.refresh()
+        try await wait { model.stagedEntries.map(\.path) == ["tracked.swift"] && !model.isRefreshing }
+        XCTAssertEqual(receipts.count, 2, "A genuinely newer index still sends another request")
+
+        model.sync(root: "")
+        model.sync(root: root)
+        XCTAssertEqual(receipts.count, 2, "Display-only cached rows cannot announce an index read")
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        XCTAssertEqual(receipts.count, 3)
+    }
+
+    func testWatcherRebindRefreshesIndexWrittenAfterItsFirstCore() async throws {
+        @MainActor final class Stage {
+            var outcome: Int32?
+        }
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-IndexRebind-\(UUID())", isDirectory: true)
+        let primary = base.appendingPathComponent("primary", isDirectory: true)
+        let linked = base.appendingPathComponent("linked", isDirectory: true)
+        try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = LocalPathScope.physicalPath(primary.path)
+        let file = primary.appendingPathComponent("tracked.swift")
+        try initializeGitFixture(in: primary, name: "Index Rebind Test", email: "rebind@invalid")
+        try Data("let value = 0\n".utf8).write(to: file)
+        for command in [["add", "tracked.swift"], ["commit", "-qm", "base"],
+                        ["worktree", "add", "-qb", "linked", linked.path]] {
+            let result = GitCommandExecution.run(command, in: root)
+            guard result.status == 0 else { XCTFail(result.stderr); throw WorkspaceError.notFound }
+        }
+        let blob = GitCommandExecution.runData(
+            ["hash-object", "-w", "--stdin"], in: root, stdin: Data("let value = 1\n".utf8))
+        let oid = String(decoding: blob.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        XCTAssertEqual(blob.status, 0, blob.stderr)
+        let staged = Stage()
+        let observer = NotificationCenter.default.addObserver(
+            forName: GitStatusModel.repositoryStatusRefreshed, object: LocalWorkspaceBackend.shared, queue: .main
+        ) { notification in
+            guard notification.userInfo?["root"] as? String == root else { return }
+            MainActor.assumeIsolated {
+                guard staged.outcome == nil else { return }
+                // The first core already read a clean index. Its details
+                // have not yet discovered the linked checkout's watch path.
+                staged.outcome = GitCommandExecution.run(
+                    ["update-index", "--cacheinfo", "100644,\(oid),tracked.swift"], in: root).status
+            }
+        }
+        let model = GitStatusModel()
+        defer {
+            model.setLocalFileEventsForeground(false)
+            NotificationCenter.default.removeObserver(observer)
+        }
+        model.sync(root: root)
+        try await wait {
+            model.worktreeLocations.count == 2
+                && model.stagedEntries.map(\.path) == ["tracked.swift"] && !model.isRefreshing
+        }
+        XCTAssertEqual(staged.outcome, 0)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let value = 0\n")
+    }
+
     func testLocalFileChangesRefreshWithoutPollingOrManualRefresh() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

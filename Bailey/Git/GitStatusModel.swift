@@ -2222,27 +2222,33 @@ final class GitStatusModel {
                 worktrees: worktreeLocations.map(\.path)
             ) : []
         guard paths != localWatcherPaths || localWatcher == nil else { return }
-        pendingFileEvent?.cancel()
-        pendingFileEvent = nil
-        localWatcher = nil
-        localWatcherPaths = paths
+        let replacingWatcher = localWatcher != nil
         let generation = contextGeneration
-        localWatcher = GitFileEventWatcher(paths: paths) { [weak self] in
+        guard let watcher = GitFileEventWatcher(paths: paths, onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.localWatcherForeground,
-                      self.contextGeneration == generation else { return }
-                // Coalesce from the first event, not from the last. A stream
-                // of edits spaced less than 400 ms apart must still refresh.
-                guard self.pendingFileEvent == nil else { return }
-                self.pendingFileEvent = Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(400)) }
-                    catch { return }
-                    guard let self, self.localWatcherForeground,
-                          self.contextGeneration == generation else { return }
-                    self.pendingFileEvent = nil
-                    self.refresh()
-                }
+                self?.scheduleLocalRefresh(generation: generation)
             }
+        }) else { return }
+        localWatcher = watcher
+        localWatcherPaths = paths
+        if replacingWatcher {
+            // New coverage may miss older buffered deliveries. Reconcile
+            // with the same debounce as a real event, not another request.
+            scheduleLocalRefresh(generation: generation)
+        }
+    }
+
+    private func scheduleLocalRefresh(generation: UInt) {
+        guard localWatcherForeground, contextGeneration == generation,
+              pendingFileEvent == nil else { return }
+        // Coalesce from the first event so continuous edits cannot starve it.
+        pendingFileEvent = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) }
+            catch { return }
+            guard let self, self.localWatcherForeground,
+                  self.contextGeneration == generation else { return }
+            self.pendingFileEvent = nil
+            self.refresh()
         }
     }
 
@@ -2340,6 +2346,10 @@ final class GitStatusModel {
                         core.retainingDisplayMetadata(from: previous), presentation
                     )
                     if !self.hasResolvedStatus { self.hasResolvedStatus = true }
+                    // The verified core is the one prompt to check the index.
+                    // Display cache and optional details do not reread it.
+                    NotificationCenter.default.post(name: Self.repositoryStatusRefreshed, object: backend,
+                                                    userInfo: ["root": core.topLevel])
                     return true
                 }
             guard let self, self.contextGeneration == generation,
@@ -4899,8 +4909,6 @@ final class GitStatusModel {
         if backend is LocalWorkspaceBackend {
             configureLocalWatcher(root: result.topLevel, gitDirectory: result.gitDirectory)
         }
-        NotificationCenter.default.post(name: Self.repositoryStatusRefreshed, object: backend,
-                                        userInfo: ["root": result.topLevel])
     }
 
     nonisolated enum StatusLoadResult: Sendable {
