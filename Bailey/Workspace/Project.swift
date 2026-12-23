@@ -115,7 +115,10 @@ final class Project: nonisolated Identifiable {
     }
 
     func canRetainEmbeddedWorkTab(_ id: UUID) -> Bool {
-        guard let tab = tabs.first(where: { $0.id == id }) else { return false }
+        tabs.first(where: { $0.id == id }).map(canRetainEmbeddedWork) ?? false
+    }
+
+    private func canRetainEmbeddedWork(_ tab: PaneTab) -> Bool {
         switch tab.content {
         case .session: return true
         case .file(let file): return file.canRetainEmbeddedSourceEditor
@@ -786,7 +789,9 @@ final class Project: nonisolated Identifiable {
 
     func restoreDock(_ groups: [DockSavedGroup]) {
         let ids = tabs.map(\.id)
-        dock.restore(groups, tabIDs: ids, eligibleWork: Set(ids.filter(canRetainEmbeddedWorkTab)))
+        let eligible: Set<UUID> = groups.contains(where: { $0.workCompositions?.isEmpty == false })
+            ? Set(tabs.lazy.filter(canRetainEmbeddedWork).map(\.id)) : []
+        dock.restore(groups, tabIDs: ids, eligibleWork: eligible)
         if let id = selectedTabID, let group = dock.group(containing: .tab(id)),
            group.composition(containing: .tab(id))?.item == group.selected {
             dock.selectMember(.tab(id))

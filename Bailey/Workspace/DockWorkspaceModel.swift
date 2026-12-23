@@ -386,9 +386,11 @@ nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
 extension DockSavedGroup {
     init(_ source: DockGroup, tabIDs: [UUID]) {
         var group = source
-        let allowed = Set(tabIDs)
-        for composition in source.compositions ?? [] where composition.hasWorkMembers {
-            group.replace(composition, with: composition.members.filter { $0.tabID.map(allowed.contains) ?? true })
+        if let local = source.compositions?.filter(\.hasWorkMembers), !local.isEmpty {
+            let allowed = Set(tabIDs)
+            for composition in local {
+                group.replace(composition, with: composition.members.filter { $0.tabID.map(allowed.contains) ?? true })
+            }
         }
         let work = (group.compositions ?? []).compactMap { composition -> WorkComposition? in
             guard composition.hasWorkMembers else { return nil }
