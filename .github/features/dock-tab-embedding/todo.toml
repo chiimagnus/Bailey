@@ -1,5 +1,5 @@
 version = 1
-current_task_id = ""
+current_task_id = "P2-T1"
 
 [[tasks]]
 id = "P1-T1"
@@ -20,7 +20,7 @@ note = "签名 App 的真实标区拖入、鼠标分隔线、轻点后 ↑ 原�
 [[tasks]]
 id = "P2-T1"
 title = "接入编辑器和终端的组合、导航、关闭和恢复"
-status = "pending"
+status = "in_progress"
 plan = "plan-p2.md#p2-t1"
 commit = ""
-note = ""
+note = "a6b54b07：同窗两项目、三成员、整组取消、冷恢复与坏引用已过签名宿主；后续复验实际终端、导航、菜单与正常重启，正式应用未替换。"

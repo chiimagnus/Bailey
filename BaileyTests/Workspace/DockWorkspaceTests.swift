@@ -63,6 +63,40 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(project.tabs.contains { $0 === second })
     }
 
+    func testBrowsingFromEmbeddedFilesDoesNotReplaceTheGroupAndExplicitOpenReusesThePreview() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let urls = ["original.txt", "hover.txt", "replace.txt"].map { directory.appendingPathComponent($0) }
+        for url in urls { try url.lastPathComponent.write(to: url, atomically: true, encoding: .utf8) }
+        let project = Project(customDirectory: directory.path, layout: DockWindowLayout())
+        project.openFile(urls[0].path)
+        let original = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = original.content else { return XCTFail("Expected editable file") }
+        try await file.waitForText()
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(.files, with: .tab(original.id), axis: .horizontal))
+        let composition = try XCTUnwrap(dock.composition(containing: .files))
+        dock.selectMember(.files)
+        project.browseFile(urls[1].path)
+        let group = try XCTUnwrap(dock.group(containing: composition.item))
+        let transient = try XCTUnwrap(group.browsingTabID)
+        XCTAssertEqual(group.selected, composition.item)
+        XCTAssertEqual(dock.activeMember, .files)
+        project.browseFile(urls[2].path)
+        let replacement = try XCTUnwrap(dock.group(containing: composition.item)?.browsingTabID)
+        XCTAssertNotEqual(replacement, transient)
+        XCTAssertFalse(project.tabs.contains { $0.id == transient })
+        XCTAssertEqual(dock.activeMember, .files)
+        project.openFile(urls[2].path)
+        XCTAssertEqual(project.focusedTab?.id, replacement)
+        XCTAssertNil(dock.group(containing: .tab(replacement))?.browsingTabID)
+        XCTAssertEqual(project.tabs.count, 2)
+        project.openFile(urls[0].path)
+        XCTAssertTrue(project.focusedTab === original)
+        XCTAssertEqual(dock.activeGroup?.selected, composition.item)
+    }
+
     func testProjectPromotionDoesNotReuseTheWindowToolsCompositionIdentity() throws {
         let layout = DockWindowLayout()
         let viewing = DockWorkspaceModel(layout: layout)
@@ -107,7 +141,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.group(containing: .tab(retained.id))?.id, gitGroup.id)
         XCTAssertTrue(project.tabs.contains { $0 === retained })
         XCTAssertNotNil(dock.root.group(id: workGroup.id))
-        XCTAssertEqual(dock.tabOrder, [retained.id], "Pure tools are not work-tab candidates")
+        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [retained.id], "Pure tools are not work-tab candidates")
         XCTAssertFalse(window.dockLayout.availableTools.contains(.files))
         XCTAssertFalse(window.dockLayout.availableTools.contains(.git))
         XCTAssertFalse(dock.canCompose(.git, with: .files))
@@ -722,7 +756,7 @@ final class DockWorkspaceTests: XCTestCase {
         let active = project.dock.activeGroupID
         let displayed = project.dock.root.group(id: destination.id)?.selected
         project.dock.selectForContextMenu(.tab(tabs[1].id))
-        project.closeOthers(.tab(tabs[1].id))
+        project.closePanels(project.otherTabCloseTargets(keeping: .tab(tabs[1].id)))
         XCTAssertEqual(project.dock.activeGroupID, active)
         XCTAssertEqual(project.selectedTabID, tabs[0].id)
         XCTAssertEqual(project.dock.root.group(id: destination.id)?.selected, displayed)
@@ -740,7 +774,7 @@ final class DockWorkspaceTests: XCTestCase {
         project.selectTab(tabs[0].id)
         project.selectTab(tabs[2].id, extending: .toggle)
         project.dock.selectForContextMenu(.tab(tabs[1].id))
-        project.closeOthers(.tab(tabs[1].id))
+        project.closePanels(project.otherTabCloseTargets(keeping: .tab(tabs[1].id)))
         XCTAssertEqual(project.tabs.map(\.id), [tabs[1].id])
         XCTAssertEqual(project.dock.group(containing: .git)?.id, group.id)
         XCTAssertNotNil(project.dock.group(containing: .files))
@@ -1507,7 +1541,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(onlyTab))
 
         project.newBrowserTab(initialFocus: .none)
-        let order = project.dock.tabOrder
+        let order = project.dock.workItemsInOrder.compactMap(\.tabID)
         XCTAssertEqual(order.count, 2)
 
         for (index, id) in order.enumerated() {
@@ -1529,7 +1563,7 @@ final class DockWorkspaceTests: XCTestCase {
         }
 
         project.dock.removeTool(.files)
-        XCTAssertEqual(project.dock.tabOrder, order)
+        XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), order)
         project.selectNextPanel()
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
     }
@@ -1539,7 +1573,7 @@ final class DockWorkspaceTests: XCTestCase {
         for _ in 0..<12 {
             project.newBrowserTab(initialFocus: .none)
         }
-        let ids = project.dock.tabOrder
+        let ids = project.dock.workItemsInOrder.compactMap(\.tabID)
         XCTAssertEqual(ids.count, 12)
         project.selectPanel(.tab(ids[11]))
         XCTAssertEqual(project.selectedTabID, ids[11])
@@ -1746,7 +1780,7 @@ final class DockWorkspaceTests: XCTestCase {
         first.selectedProjectID = b.id
         XCTAssertEqual(layout(b), shared)
         XCTAssertEqual(layout(c), independent)
-        XCTAssertEqual(Set(b.dock.tabOrder), Set(b.tabs.map(\.id)))
+        XCTAssertEqual(Set(b.dock.workItemsInOrder.compactMap(\.tabID)), Set(b.tabs.map(\.id)))
         guard b.dock.root.group(id: lower.id) != nil else { return XCTFail("Split must exist in every project in this window") }
         let retained = b.tabs[1]
         XCTAssertTrue(b.movePanels(.tab(retained.id), into: lower.id))
@@ -1759,14 +1793,14 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(layout(a), merged, "Closing content must not collapse the window layout")
         first.selectedProjectID = b.id
         XCTAssertEqual(layout(b), merged)
-        XCTAssertEqual(Set(b.dock.tabOrder), Set(b.tabs.map(\.id)))
+        XCTAssertEqual(Set(b.dock.workItemsInOrder.compactMap(\.tabID)), Set(b.tabs.map(\.id)))
         XCTAssertTrue(b.tabs.contains { $0 === retained })
         XCTAssertNotNil(b.dock.group(containing: .tab(retained.id)))
         XCTAssertEqual(layout(c), independent)
         first.projects.append(Project(customDirectory: "/fixture/New", layout: first.dockLayout))
         let new = try XCTUnwrap(first.projects.last)
         XCTAssertEqual(layout(new), merged)
-        XCTAssertTrue(new.dock.tabOrder.isEmpty)
+        XCTAssertTrue(new.dock.workItemsInOrder.compactMap(\.tabID).isEmpty)
     }
 
     func testOpeningAndClosingContentDirectlyInAGroupPreservesTheWindow() throws {
@@ -2014,7 +2048,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.move(.tab(pane.id), into: destination.id, edge: .bottom))
         await fulfillment(of: [rootChanged], timeout: 1)
         XCTAssertGreaterThan(snapshotChanges, 0)
-        XCTAssertEqual(dock.tabOrder, [pane.id])
+        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [pane.id])
         XCTAssertTrue(browser.webView === webView)
 
         let dragging = DockTabDragCoordinator()
@@ -2332,7 +2366,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.move(.tab(a), into: center, index: 2))
         XCTAssertEqual(dock.root.group(id: center)?.items, [.tab(b), .tab(a), .tab(c)])
         XCTAssertTrue(dock.move(.tab(c), into: center, index: 0))
-        XCTAssertEqual(dock.tabOrder, [c, b, a])
+        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [c, b, a])
 
         let data = try JSONEncoder().encode(dock.snapshot(tabIDs: [a, b, c]))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("region"))
@@ -2340,7 +2374,7 @@ final class DockWorkspaceTests: XCTestCase {
         let restored = DockWorkspaceModel(layout: .init())
         restored.layout.root = dock.layout.root
         restored.restore(saved, tabIDs: [a, b, c])
-        XCTAssertEqual(restored.tabOrder, [c, b, a])
+        XCTAssertEqual(restored.workItemsInOrder.compactMap(\.tabID), [c, b, a])
         XCTAssertFalse(restored.move(.files, into: UUID()))
     }
 

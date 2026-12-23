@@ -15,20 +15,25 @@ final class TabSwitcherController {
         let originalTabID: UUID
         let originalGroupID: UUID?
         let originalItem: DockItem?
-        let originalTabIDs: [UUID]
-        let order: [UUID]
-        var highlighted: UUID
+        let originalMember: DockItem?
+        let originalEntries: [DockWorkEntry]
+        let order: [DockItem]
+        let previews: [DockItem: UUID]
+        var highlighted: DockItem
         /// Only a keyboard step requests scrolling. Hover never moves its own card.
         var keyboardStep = 0
 
-        init(manager: WorkspaceWindowModel, project: Project, originalTabID: UUID, order: [UUID], highlighted: UUID) {
+        init(manager: WorkspaceWindowModel, project: Project, originalTabID: UUID, entries: [DockWorkEntry],
+             order: [DockItem], previews: [DockItem: UUID], highlighted: DockItem) {
             self.manager = manager
             self.project = project
             self.originalTabID = originalTabID
             originalGroupID = project.dock.activeGroupID
             originalItem = project.dock.activeGroup?.selected
-            originalTabIDs = project.tabs.map(\.id)
+            originalMember = project.dock.activeMember
+            originalEntries = entries
             self.order = order
+            self.previews = previews
             self.highlighted = highlighted
         }
     }
@@ -36,9 +41,11 @@ final class TabSwitcherController {
     private var gesture: Gesture?
     var isPresented: Bool { gesture != nil }
     var presentationID: UUID? { gesture?.id }
-    var highlightedTabID: UUID? { gesture?.highlighted }
+    var highlightedItem: DockItem? { gesture?.highlighted }
+    var highlightedTabID: UUID? { gesture.flatMap { $0.previews[$0.highlighted] } }
     var keyboardStep: Int { gesture?.keyboardStep ?? 0 }
-    var orderedTabIDs: [UUID] { gesture?.order ?? [] }
+    var orderedItems: [DockItem] { gesture?.order ?? [] }
+    var orderedTabIDs: [UUID] { gesture.map { state in state.order.compactMap { state.previews[$0] } } ?? [] }
     private(set) var terminalPreviews: [UUID: String] = [:]
 
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -53,7 +60,8 @@ final class TabSwitcherController {
         return project.selectedTabID == gesture.originalTabID
             && project.dock.activeGroupID == gesture.originalGroupID
             && project.dock.activeGroup?.selected == gesture.originalItem
-            && project.tabs.map(\.id) == gesture.originalTabIDs
+            && project.dock.activeMember == gesture.originalMember
+            && project.dock.workEntries == gesture.originalEntries
     }
 
     func isPreviewing(_ project: Project?) -> Bool {
@@ -132,7 +140,7 @@ final class TabSwitcherController {
             return
         }
         cancel()
-        project.selectTab(gesture.highlighted)
+        project.selectPanel(gesture.highlighted)
     }
 
     func cancel() {
@@ -147,23 +155,38 @@ final class TabSwitcherController {
         isConsumingEscapeKey = false
     }
 
-    func select(_ tabID: UUID, in project: Project, presentationID: UUID?) {
+    func select(_ item: DockItem, in project: Project, presentationID: UUID?) {
         guard let gesture, gesture.id == presentationID, gesture.project === project else { return }
-        guard isCurrent(gesture), gesture.order.contains(tabID) else { reconcile(); return }
+        guard isCurrent(gesture), gesture.order.contains(item) else { reconcile(); return }
         cancel()
-        project.selectTab(tabID)
+        project.selectPanel(item)
     }
 
-    func highlight(_ tabID: UUID, in project: Project, presentationID: UUID?) {
+    func highlight(_ item: DockItem, in project: Project, presentationID: UUID?) {
         guard let gesture, gesture.id == presentationID, gesture.project === project,
-              isCurrent(gesture), gesture.highlighted != tabID, gesture.order.contains(tabID) else { return }
-        gesture.highlighted = tabID
+              isCurrent(gesture), gesture.highlighted != item, gesture.order.contains(item) else { return }
+        gesture.highlighted = item
     }
 
-    func orderedTabs(in project: Project) -> [PaneTab] {
-        guard isPreviewing(project) else { return [] }
+    struct Panel: Identifiable {
+        let id: DockItem
+        let preview: PaneTab?
+        let index: Int
+        let title: String
+        let isDirty: Bool
+    }
+
+    func orderedPanels(in project: Project) -> [Panel] {
+        guard let gesture, isPreviewing(project) else { return [] }
         let tabs = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
-        return orderedTabIDs.compactMap { tabs[$0] }
+        let entries = Dictionary(uniqueKeysWithValues: gesture.originalEntries.enumerated().map { ($0.element.id, $0) })
+        return gesture.order.compactMap { item in
+            guard let entry = entries[item] else { return nil }
+            let preview = gesture.previews[item].flatMap { tabs[$0] }
+            return Panel(id: item, preview: preview, index: entry.offset,
+                         title: item.tabID == nil ? item.label(project: project) : preview?.displayTitle ?? "",
+                         isDirty: entry.element.tabIDs.contains { tabs[$0]?.content.isDirty == true })
+        }
     }
 
     /// A keyboard command can reach the menu after Control has already been
@@ -185,16 +208,24 @@ final class TabSwitcherController {
                 gesture.keyboardStep &+= 1
             } else {
                 cancel()
-                project.selectTab(target)
+                project.selectPanel(target)
             }
         } else {
-            let order = project.tabsByRecency.map(\.id)
-            let target = order[reverse ? order.count - 1 : 1]
+            let entries = project.dock.workEntries
+            let ranked = project.recentWorkPreviews(entries: entries)
+            let order = ranked.map(\.item)
+            guard order.count > 1 else { return false }
+            let origin = project.dock.activeWorkItem ?? entries.first(where: { $0.tabIDs.contains(selectedID) })?.id
+            let index = origin.flatMap { order.firstIndex(of: $0) } ?? 0
+            let target = order[(index + (reverse ? -1 : 1) + order.count) % order.count]
             if holdingControl {
-                gesture = Gesture(manager: manager, project: project, originalTabID: selectedID,
-                                  order: order, highlighted: target)
+                let previews = Dictionary(uniqueKeysWithValues: ranked.compactMap { choice in
+                    choice.previewID.map { (choice.item, $0) }
+                })
+                gesture = Gesture(manager: manager, project: project, originalTabID: selectedID, entries: entries,
+                                  order: order, previews: previews, highlighted: target)
             } else {
-                project.selectTab(target)
+                project.selectPanel(target)
             }
         }
         return true
@@ -210,10 +241,10 @@ final class TabSwitcherController {
 
     /// Only the current viewport requests a capture. Completion belongs to
     /// the exact gesture, not merely to the same project after reopening.
-    func updateTerminalPreviewDemand(_ visibleTabs: [UUID], in project: Project, presentationID: UUID?) {
-        guard let id = presentationID, gesture?.id == id, isPreviewing(project) else { return }
-        previewDemand = visibleTabs
-        guard previewTask == nil, !visibleTabs.isEmpty else { return }
+    func updateTerminalPreviewDemand(_ visibleItems: [DockItem], in project: Project, presentationID: UUID?) {
+        guard let id = presentationID, let gesture, gesture.id == id, isPreviewing(project) else { return }
+        previewDemand = visibleItems.compactMap { gesture.previews[$0] }
+        guard previewTask == nil, !previewDemand.isEmpty else { return }
         previewTask = Task { @MainActor [weak self, weak project] in
             await Task.yield()
             while !Task.isCancelled,
@@ -391,9 +422,9 @@ struct TabSwitcherOverlay: View {
         let _ = themeChanges.revision
         GeometryReader { geometry in
             let presentationID = controller.presentationID
-            let tabs = controller.orderedTabs(in: project)
+            let panels = controller.orderedPanels(in: project)
             let layout = TabSwitcherLayout(scale: AppSettings.shared.interfaceChromeScale, available: geometry.size)
-            let columnCount = layout.columns(count: tabs.count)
+            let columnCount = layout.columns(count: panels.count)
 
             ZStack {
                 Color.clear
@@ -411,47 +442,46 @@ struct TabSwitcherOverlay: View {
                             alignment: .leading,
                             spacing: 0
                         ) {
-                            ForEach(tabs, id: \.id) { tab in
+                            ForEach(panels) { panel in
                                 TabSwitcherCard(
-                                    tab: tab, layout: layout,
-                                    index: project.tabs.firstIndex { $0.id == tab.id } ?? 0,
-                                    isHighlighted: tab.id == controller.highlightedTabID,
-                                    terminalPreview: controller.terminalPreviews[tab.content.id],
+                                    panel: panel, layout: layout,
+                                    isHighlighted: panel.id == controller.highlightedItem,
+                                    terminalPreview: panel.preview.flatMap { controller.terminalPreviews[$0.content.id] },
                                     highlight: {
-                                        controller.highlight(tab.id, in: project, presentationID: presentationID)
+                                        controller.highlight(panel.id, in: project, presentationID: presentationID)
                                     },
                                     select: {
-                                        controller.select(tab.id, in: project, presentationID: presentationID)
+                                        controller.select(panel.id, in: project, presentationID: presentationID)
                                     }
                                 )
-                                .id(tab.id)
+                                .id(panel.id)
                             }
                         }
                         .scrollTargetLayout()
                         .padding(layout.gridInset)
                     }
-                    .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.2) { visibleTabs in
-                        controller.updateTerminalPreviewDemand(visibleTabs, in: project, presentationID: presentationID)
+                    .onScrollTargetVisibilityChange(idType: DockItem.self, threshold: 0.2) { visibleItems in
+                        controller.updateTerminalPreviewDemand(visibleItems, in: project, presentationID: presentationID)
                     }
                     .frame(
                         width: layout.width(columns: columnCount),
-                        height: layout.height(count: tabs.count, columns: columnCount)
+                        height: layout.height(count: panels.count, columns: columnCount)
                     )
                     .onAppear {
                         DispatchQueue.main.async {
                             guard controller.presentationID == presentationID,
-                                  let id = controller.highlightedTabID else { return }
+                                  let id = controller.highlightedItem else { return }
                             proxy.scrollTo(id)
                         }
                     }
                     .onChange(of: layout) {
                         guard controller.presentationID == presentationID,
-                              let id = controller.highlightedTabID else { return }
+                              let id = controller.highlightedItem else { return }
                         proxy.scrollTo(id)
                     }
                     .onChange(of: controller.keyboardStep) {
                         guard controller.presentationID == presentationID,
-                              let id = controller.highlightedTabID else { return }
+                              let id = controller.highlightedItem else { return }
                         proxy.scrollTo(id)
                     }
                 }
@@ -504,9 +534,8 @@ struct TabSwitcherOverlay: View {
 }
 
 private struct TabSwitcherCard: View {
-    let tab: PaneTab
+    let panel: TabSwitcherController.Panel
     let layout: TabSwitcherLayout
-    let index: Int
     let isHighlighted: Bool
     let terminalPreview: String?
     let highlight: () -> Void
@@ -515,10 +544,14 @@ private struct TabSwitcherCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: layout.previewTitleSpacing) {
-            TabContentThumbnail(
-                content: tab.content,
-                terminalPreview: terminalPreview
-            )
+            Group {
+                if let preview = panel.preview {
+                    TabContentThumbnail(content: preview.content, terminalPreview: terminalPreview)
+                } else {
+                    Rectangle().fill(Color.primary.opacity(0.04))
+                        .overlay { Image(systemName: panel.id.symbol).foregroundStyle(.secondary) }
+                }
+            }
                 .frame(
                     width: layout.previewWidth,
                     height: layout.previewHeight
@@ -539,7 +572,7 @@ private struct TabSwitcherCard: View {
                 titleIcon
                     .font(.system(size: 16 * layout.scale, weight: .semibold))
                     .foregroundStyle(.primary.opacity(isHighlighted ? 1 : 0.82))
-                Text(verbatim: tab.displayTitle)
+                Text(verbatim: panel.title)
                     .font(.system(
                         size: 14 * layout.scale,
                         weight: .medium
@@ -547,7 +580,7 @@ private struct TabSwitcherCard: View {
                     .foregroundStyle(.primary.opacity(isHighlighted ? 1 : 0.82))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if tab.content.isDirty {
+                if panel.isDirty {
                     Circle()
                         .fill(.secondary)
                         .frame(width: 6 * layout.scale, height: 6 * layout.scale)
@@ -576,7 +609,7 @@ private struct TabSwitcherCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             String(
-                localized: "Tab \(index + 1), \(tab.displayTitle)", table: "Workspace",
+                localized: "Tab \(panel.index + 1), \(panel.title)", table: "Workspace",
                 comment: "Accessibility label for a tab. The placeholders are its position and title."
             )
         )
@@ -588,12 +621,14 @@ private struct TabSwitcherCard: View {
 
     @ViewBuilder
     private var titleIcon: some View {
-        if case .browser(let browser) = tab.content {
+        if panel.id.compositionID != nil {
+            Image(systemName: panel.id.symbol)
+        } else if case .browser(let browser)? = panel.preview?.content {
             BrowserFaviconView(browser: browser, size: 16 * layout.scale)
-        } else if let path = tab.content.fileIconPath {
+        } else if let path = panel.preview?.content.fileIconPath {
             MaterialFileIconView(path: path, size: 16 * layout.scale)
         } else {
-            Image(systemName: tab.content.systemImage)
+            Image(systemName: panel.preview?.content.systemImage ?? panel.id.symbol)
         }
     }
 

@@ -822,7 +822,7 @@ final class SessionStoreTests: XCTestCase {
                 let tab = try XCTUnwrap(project.tabs.first)
                 XCTAssertEqual(project.selectedTabID, tab.id)
                 let savedOrder = [project.tabs[2].id, tab.id, project.tabs[1].id]
-                XCTAssertEqual(project.dock.tabOrder, savedOrder)
+                XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), savedOrder)
                 XCTAssertEqual(project.tabsByRecency.map(\.id), project.tabs.map(\.id),
                                "Restore must not count transient construction as visits")
                 XCTAssertEqual(project.dock.root.groups.map(\.id), [left.id, right.id])

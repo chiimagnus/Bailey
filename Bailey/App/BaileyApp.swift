@@ -242,7 +242,7 @@ private struct MainMenuActions {
             guard let project = owner.selectedProject else { return nil }
             return { owner.close(project) }
         case .nextTab, .previousTab:
-            guard (owner.selectedProject?.dock.tabOrder.count ?? 0) >= 2 else { return nil }
+            guard (owner.selectedProject?.dock.workEntries.count ?? 0) >= 2 else { return nil }
             return {
                 if command == .nextTab { owner.selectNextPanel() }
                 else { owner.selectPreviousPanel() }
@@ -320,9 +320,11 @@ private struct MainMenuActions {
                     return { owner.performProjectPositionCommand(id: id) }
                 }
                 if command == ShortcutCommand.PositionFamily.tab.command(at: index) {
-                    guard let project = owner.selectedProject, project.dock.tabOrder.indices.contains(index) else { return nil }
-                    let id = project.dock.tabOrder[index]
-                    return { owner.selectPanel(.tab(id)) }
+                    guard let project = owner.selectedProject else { return nil }
+                    let entries = project.dock.workEntries
+                    guard entries.indices.contains(index) else { return nil }
+                    let item = entries[index].id
+                    return { if owner.selectedProject === project { owner.selectPanel(item) } }
                 }
             }
             return nil
@@ -337,7 +339,7 @@ final class MainMenuPresentation {
     // Only menu rows refresh during tracking; rebuilding Commands would drop native Window items.
     @ObservationIgnored private(set) var tracked: (
         panels: [PanelMenuEntry], projects: [ProjectMenuEntry],
-        activePanel: DockItem?, activeProjectID: UUID?, windowID: UUID?
+        activePanel: DockItem?, activeWorkPanel: DockItem?, activeProjectID: UUID?, windowID: UUID?
     )?
     private var completedTrackings = 0
     private(set) var trackingEpoch = 0
@@ -383,13 +385,18 @@ final class MainMenuPresentation {
     func beginTracking(project: Project?, projects: [Project], windowID: UUID? = nil) {
         tracked = (PanelMenuEntry.entries(for: project, captureDisplay: true),
                    ProjectMenuEntry.entries(for: projects, captureDisplay: true),
-                   project?.dock.activeMember, project?.id, windowID)
+                   project?.dock.activeMember, project?.dock.activeWorkItem, project?.id, windowID)
         trackingEpoch &+= 1
     }
 
     func activePanel(for project: Project?) -> DockItem? {
         if let tracked { return tracked.activePanel }
         return project?.dock.activeMember
+    }
+
+    func activeWorkPanel(for project: Project?) -> DockItem? {
+        if let tracked { return tracked.activeWorkPanel }
+        return project?.dock.activeWorkItem
     }
 
     func activeProjectID(for manager: WorkspaceWindowModel?) -> UUID? {
@@ -949,9 +956,8 @@ private struct PanelMenuLabel: View {
     var body: some View {
         let _ = presentation.trackingEpoch
         let display = presentation.panelDisplay(for: item)
-        let active = presentation.activePanel(for: project)
         ContentMenuLabel(title: display.title, icon: display.icon,
-                         isSelected: active?.contentTabID == item.id.tabID)
+                         isSelected: presentation.activeWorkPanel(for: project) == item.id)
     }
 }
 
@@ -973,20 +979,24 @@ struct PanelMenuEntry: Identifiable {
     let projectID: UUID
     let index: Int
     private weak var liveTab: PaneTab?
+    private weak var liveProject: Project?
     private let capturedDisplay: (title: String, icon: NSImage)?
 
-    var title: String { capturedDisplay?.title ?? liveTab?.displayTitle ?? "" }
-    var icon: NSImage { capturedDisplay?.icon ?? liveTab.map(Self.icon(for:)) ?? NSImage() }
+    var title: String { capturedDisplay?.title ?? liveTab?.displayTitle ?? id.label(project: liveProject) }
+    var icon: NSImage { capturedDisplay?.icon ?? Self.icon(for: liveTab, item: id) }
 
-    init(tab: PaneTab, projectID: UUID, index: Int, captureDisplay: Bool = false) {
-        id = .tab(tab.id)
-        self.projectID = projectID
+    init(item: DockItem, tab: PaneTab?, project: Project, index: Int, captureDisplay: Bool) {
+        id = item
+        projectID = project.id
         self.index = index
         liveTab = captureDisplay ? nil : tab
-        capturedDisplay = captureDisplay ? (tab.displayTitle, Self.icon(for: tab)) : nil
+        liveProject = captureDisplay ? nil : project
+        capturedDisplay = captureDisplay
+            ? (tab?.displayTitle ?? item.label(project: project), Self.icon(for: tab, item: item)) : nil
     }
 
-    private static func icon(for tab: PaneTab) -> NSImage {
+    private static func icon(for tab: PaneTab?, item: DockItem) -> NSImage {
+        guard let tab else { return NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil) ?? NSImage() }
         if let path = tab.content.fileIconPath {
             let fileIconPath = path.lowercased().hasSuffix(".md") ? "file.md" : path
             return MaterialFileIcon.image(forPath: fileIconPath)
@@ -1000,8 +1010,9 @@ struct PanelMenuEntry: Identifiable {
     static func entries(for project: Project?, captureDisplay: Bool = false) -> [Self] {
         guard let project else { return [] }
         let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
-        return project.dock.tabOrder.compactMap { tabsByID[$0] }.enumerated().map {
-            Self(tab: $0.element, projectID: project.id, index: $0.offset, captureDisplay: captureDisplay)
+        return project.dock.workEntries.enumerated().map { index, entry in
+            Self(item: entry.id, tab: entry.id.tabID.flatMap { tabsByID[$0] },
+                 project: project, index: index, captureDisplay: captureDisplay)
         }
     }
 }

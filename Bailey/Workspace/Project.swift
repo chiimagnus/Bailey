@@ -722,10 +722,19 @@ final class Project: nonisolated Identifiable {
         _ tab: PaneTab, existing: Bool = false, inGroup groupID: UUID? = nil,
         intent: DocumentOpenIntent, activating: Bool, selectingCompanion: DockItem? = nil
     ) {
+        let tool: DockItem = if case .diff = tab.content { .git } else { .files }
         if existing {
             if intent == .keep { keepBrowsingTab(tab.id) }
-        } else if intent == .browse, let destination = dock.tabDestination(near: selectedTabID) {
-            installBrowsingTab(tab, in: destination)
+            else if !activating, let source = dock.group(containing: tool), let group = dock.group(containing: .tab(tab.id)),
+                    source.id == group.id, source.composition(containing: tool) != nil,
+                    dock.isMemberVisible(tool) {
+                // Single-click browsing never hides the surface which initiated it.
+                return
+            }
+        } else if intent == .browse,
+                  let (destination, showsDocument) = dock.browsingDestination(near: selectedTabID, keeping: tool) {
+            installBrowsingTab(tab, in: destination, showsDocument: showsDocument)
+            if !showsDocument { return }
         } else {
             insertNextToSelected(tab, inGroup: groupID)
         }
@@ -739,7 +748,7 @@ final class Project: nonisolated Identifiable {
         }
     }
 
-    private func installBrowsingTab(_ tab: PaneTab, in group: DockGroup) {
+    private func installBrowsingTab(_ tab: PaneTab, in group: DockGroup, showsDocument: Bool) {
         var updated = tabs
         let previous = group.browsingTabID.flatMap { id in updated.firstIndex { $0.id == id } }
         var replacing: UUID?
@@ -761,7 +770,7 @@ final class Project: nonisolated Identifiable {
             updated.insert(tab, at: index.map { $0 + 1 } ?? updated.endIndex)
         }
         trackBrowsingEdits(for: tab)
-        setTabs(updated, browsing: .init(id: tab.id, groupID: group.id, replacing: replacing))
+        setTabs(updated, browsing: .init(id: tab.id, groupID: group.id, replacing: replacing, showsDocument: showsDocument))
     }
 
     func keepBrowsingTab(_ id: UUID) {
@@ -1032,12 +1041,6 @@ final class Project: nonisolated Identifiable {
         return dock.commandTargets(for: item, scope: .otherTabs)
     }
 
-    func closeOthers(_ keep: DockItem) {
-        let targets = otherTabCloseTargets(keeping: keep)
-        guard !targets.isEmpty else { return }
-        closePanels(targets)
-    }
-
     private enum CloseConsent {
         case clean
         case discard(String?)
@@ -1104,17 +1107,25 @@ final class Project: nonisolated Identifiable {
         for id in exited { removeTabWithContent(id, rememberingClose: false) }
     }
 
-    private func closeWorkComposition(_ item: DockItem, isCurrent: @escaping () -> Bool) async -> Bool {
-        guard !isClosingPanels, let id = item.compositionID, let owner = dock.group(containing: item),
-              let composition = owner.composition(id: id), composition.hasWorkMembers else { return false }
-        let ids = composition.members.compactMap(\.tabID)
-        let targets = ids.compactMap { id in tabs.first { $0.id == id } }
-        guard targets.count == ids.count, !targets.contains(where: { $0.content.isClosing }) else { return false }
-        let window = closeSheetWindow
+    private struct CompositionCloseTarget {
+        let groupID: UUID
+        let composition: DockComposition
+        let tabs: [PaneTab]
+    }
+
+    private enum PanelCloseTarget {
+        case ordinary(DockItem)
+        case composition(CompositionCloseTarget)
+    }
+
+    private func closeWorkComposition(_ target: CompositionCloseTarget, in window: NSWindow?,
+                                      isCurrent: @escaping () -> Bool) async -> Bool {
+        let composition = target.composition
+        let targets = target.tabs
+        guard !isClosingPanels, !targets.contains(where: { $0.content.isClosing }) else { return false }
         func ownsTransaction() -> Bool {
-            guard isCurrent(), closeSheetWindow === window,
-                  let group = dock.group(containing: item), group.id == owner.id,
-                  group.composition(id: id) == composition else { return false }
+            guard isCurrent(), let group = dock.group(containing: composition.item), group.id == target.groupID,
+                  group.composition(id: composition.id) == composition else { return false }
             return targets.allSatisfy { target in tabs.contains { $0 === target } }
         }
         guard ownsTransaction() else { return false }
@@ -1145,9 +1156,9 @@ final class Project: nonisolated Identifiable {
         }
         guard ownsTransaction() else { return false }
         let closed = targets.compactMap { tab in
-            tabSnapshot(tab).map { ClosedTab(projectID: self.id, snapshot: $0, groupID: owner.id, indexInGroup: nil) }
+            tabSnapshot(tab).map { ClosedTab(projectID: self.id, snapshot: $0, groupID: target.groupID, indexInGroup: nil) }
         }
-        let removed = Set(ids)
+        let removed = Set(targets.map(\.id))
         let selectedIndex = tabs.firstIndex { $0.id == selectedTabID }
         storedTabs.removeAll { removed.contains($0.id) }
         recentTabIDs.removeAll(where: removed.contains)
@@ -1155,7 +1166,7 @@ final class Project: nonisolated Identifiable {
             self.selectedTabID = storedTabs.isEmpty ? nil : storedTabs[min(selectedIndex ?? 0, storedTabs.count - 1)].id
         }
         // Both authoritative collections are final before we notify or tear down native objects.
-        dock.removeWorkComposition(composition, in: owner.id)
+        dock.removeWorkComposition(composition, in: target.groupID)
         for tab in targets {
             retire(tab)
             if case .session(let session) = tab.content { session.terminate() }
@@ -1210,23 +1221,48 @@ final class Project: nonisolated Identifiable {
         }
     }
 
-    func closePanels(_ items: [DockItem], isCurrent: @escaping () -> Bool = { true }) {
+    func closePanels(_ items: [DockItem], isCurrent: @escaping () -> Bool) {
         guard !items.isEmpty, isCurrent(), !isClosingPanels else { return }
-        guard let boundary = items.firstIndex(where: { item in
-            item.compositionID != nil && dock.group(containing: item)?.isWorkItem(item) == true
-        }) else {
-            closeOrdinaryPanels(items)
-            return
-        }
-        let closeGroup: (Bool) -> Void = { [weak self] accepted in
-            guard accepted, let self else { return }
-            Task { @MainActor in
-                guard await self.closeWorkComposition(items[boundary], isCurrent: isCurrent) else { return }
-                self.closePanels(Array(items.dropFirst(boundary + 1)), isCurrent: isCurrent)
+        let node = dock.root
+        let window = closeSheetWindow
+        var requested: [PanelCloseTarget] = []
+        for item in items {
+            if let id = item.compositionID, let group = node.group(containing: item),
+               let composition = group.composition(id: id), composition.hasWorkMembers {
+                let members = composition.members.compactMap(\.tabID)
+                let owners = members.compactMap { id in tabs.first { $0.id == id } }
+                guard owners.count == members.count else { return }
+                requested.append(.composition(.init(groupID: group.id, composition: composition, tabs: owners)))
+            } else {
+                requested.append(.ordinary(item))
             }
         }
-        if boundary == 0 { closeGroup(true) }
-        else { closeOrdinaryPanels(Array(items[..<boundary]), completion: closeGroup) }
+        // The user chose these owners now, not whichever members a queued task may find later.
+        closePanelTargets(requested, in: window) { [weak self] in
+            guard let self else { return false }
+            return self.closeSheetWindow === window && isCurrent()
+        }
+    }
+
+    private func closePanelTargets(_ targets: [PanelCloseTarget], in window: NSWindow?,
+                                   isCurrent: @escaping () -> Bool) {
+        guard !targets.isEmpty, !isClosingPanels, isCurrent() else { return }
+        var ordinary: [DockItem] = []
+        for (index, target) in targets.enumerated() {
+            if case .ordinary(let item) = target { ordinary.append(item); continue }
+            guard case .composition(let group) = target else { return }
+            let closeGroup: (Bool) -> Void = { [weak self] accepted in
+                guard accepted, let self else { return }
+                Task { @MainActor in
+                    guard await self.closeWorkComposition(group, in: window, isCurrent: isCurrent) else { return }
+                    self.closePanelTargets(Array(targets.dropFirst(index + 1)), in: window, isCurrent: isCurrent)
+                }
+            }
+            if ordinary.isEmpty { closeGroup(true) }
+            else { closeOrdinaryPanels(ordinary, completion: closeGroup) }
+            return
+        }
+        closeOrdinaryPanels(ordinary)
     }
 
     private func closeOrdinaryPanels(_ items: [DockItem], completion: ((Bool) -> Void)? = nil) {
@@ -1254,7 +1290,10 @@ final class Project: nonisolated Identifiable {
         switch item {
         case .tab(let id): selectTab(id)
         case .files, .git: dock.selectMember(item)
-        case .plugins, .filePreview, .composition: dock.select(item)
+        case .composition:
+            if let entry = dock.workEntries.first(where: { $0.id == item }) { selectWorkPanel(entry) }
+            else { dock.select(item) }
+        case .plugins, .filePreview: dock.select(item)
         }
     }
 
@@ -1270,21 +1309,28 @@ final class Project: nonisolated Identifiable {
     func selectPreviousPanel() { shiftPanel(by: -1) }
 
     private func shiftPanel(by offset: Int) {
-        let items = dock.workItemsInOrder
-        guard let first = items.first, let last = items.last else { return }
-        let current = dock.activeGroup?.selected.flatMap { items.firstIndex(of: $0) }
-        let target = current.map { items[($0 + offset + items.count) % items.count] } ?? (offset > 0 ? first : last)
-        if let id = target.tabID { selectTab(id) }
-        else if target != dock.activeGroup?.selected { selectWorkComposition(target) }
+        let entries = dock.workEntries
+        guard let first = entries.first, let last = entries.last else { return }
+        let current = dock.activeWorkItem.flatMap { active in entries.firstIndex { $0.id == active } }
+        let target = current.map { entries[($0 + offset + entries.count) % entries.count] } ?? (offset > 0 ? first : last)
+        if target.id != dock.activeWorkItem || target.id.tabID != nil { selectWorkPanel(target) }
     }
 
-    private func selectWorkComposition(_ item: DockItem) {
-        guard let id = item.compositionID, let composition = dock.group(containing: item)?.composition(id: id)
-        else { return }
-        let available = composition.members.filter { $0.tabID != nil && !dock.isMemberCollapsed($0, in: id) }
-        let entry = tabsByRecency.first { available.contains(.tab($0.id)) }?.id ?? available.first?.tabID
-        if let entry { selectTab(entry) }
-        else { dock.select(item) }
+    private func selectWorkPanel(_ entry: DockWorkEntry) {
+        if let id = entry.id.tabID { selectTab(id); return }
+        let available = entry.displayedWhenSelected.isEmpty ? entry.tabIDs : entry.displayedWhenSelected
+        if let member = tabsByRecency.first(where: { available.contains($0.id) }) { selectTab(member.id) }
+    }
+
+    /// Freeze outer identities and use content recency only to choose their ordering and previews.
+    func recentWorkPreviews(entries: [DockWorkEntry]) -> [(item: DockItem, previewID: UUID?)] {
+        let ranks = Dictionary(uniqueKeysWithValues: tabsByRecency.enumerated().map { ($0.element.id, $0.offset) })
+        return entries.enumerated().map { pair in
+            let entry = pair.element
+            let rank = entry.tabIDs.compactMap { ranks[$0] }.min() ?? Int.max
+            let preview = entry.displayedWhenSelected.min { (ranks[$0] ?? Int.max) < (ranks[$1] ?? Int.max) }
+            return (index: pair.offset, rank: rank, item: entry.id, previewID: preview)
+        }.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map { ($0.item, $0.previewID) }
     }
 
     // MARK: - Layout mutation plumbing

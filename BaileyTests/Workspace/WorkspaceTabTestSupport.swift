@@ -7,6 +7,12 @@ extension Project {
         tabs.append(tab)
         selectTab(tab.id)
     }
+
+    /// Fixture-only entry for ordinary tabs with no WorkspaceWindowModel owner.
+    func closePanels(_ items: [DockItem]) {
+        precondition(items.allSatisfy { $0.compositionID == nil })
+        closePanels(items, isCurrent: { true })
+    }
 }
 
 @MainActor

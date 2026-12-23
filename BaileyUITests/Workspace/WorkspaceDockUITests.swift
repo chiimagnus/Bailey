@@ -3,6 +3,99 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testWorkCompositionKeepsNativeInputAndRestoresItsThreeMembersAfterQuit() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("composition-source.txt", text: "source before native edits\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        if git.waitForExistence(timeout: 8) {
+            try visibleDockTabPoint(git, id: "bailey.dock.git", in: window).rightClick()
+            let close = app.menuItems["Close Tab"]
+            XCTAssertTrue(close.waitForExistence(timeout: 8))
+            close.click()
+            XCTAssertTrue(git.waitForNonExistence(timeout: 8))
+        }
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 12))
+        files.click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 12))
+        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        let embed = app.menuItems["Embed Vertically with " + file.lastPathComponent]
+        XCTAssertTrue(embed.waitForExistence(timeout: 8))
+        embed.click()
+        let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
+        XCTAssertTrue(outer.waitForExistence(timeout: 12))
+        let filesMember = WorkspaceUITestSupport.element("bailey.dock.composition.member.files", in: app)
+        XCTAssertTrue(filesMember.exists)
+        app.typeKey("t", modifierFlags: .command)
+        let terminalTab = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
+        XCTAssertTrue(terminalTab.waitForExistence(timeout: 10))
+
+        func shell(_ marker: URL) throws -> String {
+            try WorkspaceUITestSupport.selectASCIIInputSource()
+            app.typeText("printf '%s' $$ > '\(marker.path)'")
+            app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+            let result = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? String(contentsOf: marker, encoding: .utf8).isEmpty) == false
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 12), .completed,
+                           "Input must reach the actual terminal, not the editor or a parked surface")
+            return try String(contentsOf: marker, encoding: .utf8)
+        }
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.55)).click()
+        let before = try shell(fixture.root.appendingPathComponent("dock-before.pid"))
+        try visibleDockTabPoint(terminalTab, id: "bailey.tab.terminal", in: window).rightClick()
+        let add = app.menuItems["Add to " + file.lastPathComponent + " · Files"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.click()
+        XCTAssertTrue(terminalTab.waitForNonExistence(timeout: 10))
+
+        func terminalBody(in owner: XCUIElement) throws -> XCUICoordinate {
+            let header = owner.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND identifier != %@ AND label != %@",
+                "bailey.dock.composition.member.", "bailey.dock.composition.member.files", file.lastPathComponent
+            )).firstMatch
+            XCTAssertTrue(header.waitForExistence(timeout: 10))
+            XCTAssertEqual(header.value as? String, "Expanded")
+            let y = header.frame.maxY + 32
+            XCTAssertLessThan(y, owner.frame.maxY)
+            return owner.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: header.frame.midX - owner.frame.minX, dy: y - owner.frame.minY))
+        }
+        let editor = window.textViews.matching(NSPredicate(format: "value CONTAINS %@", "source before native edits")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        editor.typeText("Dock composite native edit")
+        app.typeKey("s", modifierFlags: .command)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: file, encoding: .utf8)) == "Dock composite native edit"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 12), .completed)
+        try terminalBody(in: window).click()
+        XCTAssertEqual(try shell(fixture.root.appendingPathComponent("dock-rejoined.pid")), before)
+
+        app.typeKey("q", modifierFlags: .command)
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 15), .completed)
+        app.launch()
+        app.activate()
+        let reopened = app.windows.firstMatch
+        XCTAssertTrue(reopened.waitForExistence(timeout: 15))
+        XCTAssertTrue(outer.waitForExistence(timeout: 15))
+        XCTAssertTrue(filesMember.exists)
+        XCTAssertTrue(reopened.textViews.matching(NSPredicate(
+            format: "value CONTAINS %@", "Dock composite native edit")).firstMatch.waitForExistence(timeout: 12))
+        try terminalBody(in: reopened).click()
+        XCTAssertNotEqual(try shell(fixture.root.appendingPathComponent("dock-restored.pid")), before)
+    }
+
     func testToolCompositionShortcutRestoresHiddenGitAndClosesOuterTab() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

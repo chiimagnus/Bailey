@@ -129,6 +129,66 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertEqual(unchanged, "other on disk")
     }
 
+    func testQueuedCloseNeverAdoptsAnEditorAddedToTheSameCompositionBeforeExecution() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/queued-close", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let old = FileTab(path: "/fixture/queued-close/old.txt", backend: WindowSaveFixture("old"), workspaceIdentity: nil)
+        let new = FileTab(path: "/fixture/queued-close/new.txt", backend: WindowSaveFixture("new"), workspaceIdentity: nil)
+        try await old.waitForText()
+        try await new.waitForText()
+        let oldTab = PaneTab(content: .file(old)), newTab = PaneTab(content: .file(new))
+        project.append(oldTab)
+        project.append(newTab)
+        XCTAssertTrue(project.dock.compose(.files, with: .tab(oldTab.id), axis: .horizontal))
+        let outer = try XCTUnwrap(project.dock.composition(containing: .tab(oldTab.id)))
+        let originalTabs = project.tabs.map(\.id)
+        manager.closePanel(outer.item, in: project)
+        // Same turn, before the Close task can capture a different membership.
+        XCTAssertTrue(project.dock.compose(.tab(newTab.id), with: outer.item, axis: .horizontal))
+        let drained = expectation(description: "The queued close had a chance to run")
+        DispatchQueue.main.async { drained.fulfill() }
+        await fulfillment(of: [drained], timeout: 1)
+        XCTAssertEqual(project.tabs.map(\.id), originalTabs)
+        XCTAssertEqual(project.dock.composition(containing: .tab(newTab.id))?.id, outer.id)
+        XCTAssertFalse(project.isClosingPanels)
+    }
+
+    func testCloseOthersStopsAWorkGroupWhenTheWindowMovesToAnotherProjectDuringSave() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/active", layout: manager.dockLayout)
+        let other = Project(customDirectory: "/fixture/other", layout: manager.dockLayout)
+        manager.projects = [project, other]
+        manager.selectProject(id: project.id)
+        let saved = WindowSaveFixture("before")
+        await saved.permitWrites()
+        let file = FileTab(path: "/fixture/active/test.txt", backend: saved, workspaceIdentity: nil)
+        try await file.waitForText()
+        let first = PaneTab(content: .file(file))
+        let shell = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
+        let keep = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
+        for tab in [first, shell, keep] { project.append(tab) }
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(first.id), axis: .horizontal))
+        let group = try XCTUnwrap(project.dock.composition(containing: .tab(first.id)))
+        file.replaceFixtureText("saved while still authorized")
+        file.refreshDirtyState()
+        await saved.pauseOneWrite()
+        manager.closeOtherPanels(keeping: .tab(keep.id), in: project)
+        try await wait { await saved.awaitingWrite }
+        manager.selectProject(id: other.id)
+        await saved.releaseWrite()
+        try await wait { !project.isClosingPanels }
+        XCTAssertTrue(manager.selectedProject === other)
+        XCTAssertEqual(project.dock.composition(containing: .tab(first.id))?.id, group.id)
+        XCTAssertTrue(project.tabs.contains { $0 === first })
+        XCTAssertTrue(project.tabs.contains { $0 === shell })
+        XCTAssertTrue(project.tabs.contains { $0 === keep })
+        XCTAssertFalse(file.autoSaveSuspendedForClose)
+    }
+
     func testSpaceDeletionKeepsEveryProjectWhenOneSaveFails() async throws {
         let window = workspaceApplication.makeWindow()
         defer { window.windowClosed() }

@@ -345,7 +345,7 @@ final class WorkspaceWindowModel {
     var canSwitchRecentTabs: Bool {
         !isClosed && !isCommandPaletteVisible && !isSSHFolderPickerVisible
             && dialogs.sheet == nil && dialogs.notice == nil && attachedWindow?.attachedSheet == nil
-            && (selectedProject?.tabs.count ?? 0) > 1 && selectedProject?.selectedTabID != nil
+            && (selectedProject?.dock.workEntries.count ?? 0) > 1 && selectedProject?.selectedTabID != nil
     }
 
     private var savesSpaces: Bool {
@@ -1458,6 +1458,11 @@ final class WorkspaceWindowModel {
     func closeOtherPanels() {
         guard let project = selectedProject,
               let item = project.dock.activeGroup?.selected else { return }
+        closeOtherPanels(keeping: item, in: project)
+    }
+
+    func closeOtherPanels(keeping item: DockItem, in project: Project) {
+        guard selectedProject === project else { return }
         closePanels(project.otherTabCloseTargets(keeping: item), in: project)
     }
 
