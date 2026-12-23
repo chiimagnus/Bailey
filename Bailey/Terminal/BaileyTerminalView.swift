@@ -49,8 +49,10 @@ final class BaileyTerminalView: AppTerminalView {
     }
 
     override func setSurfaceVisible(_ visible: Bool) {
-        isSurfaceVisible = visible
         if !visible { linkHoverStatus?.clear(from: self) }
+        // Ghostty queues rendering even for a repeated occlusion value.
+        guard isSurfaceVisible != visible else { return }
+        isSurfaceVisible = visible
         super.setSurfaceVisible(visible)
     }
 

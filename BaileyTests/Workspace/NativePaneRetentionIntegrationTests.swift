@@ -3009,7 +3009,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertNil(surface.layer?.contents, "A surface first mounted behind an occluded window has nothing to replace")
 
         window.exposesTerminal = true
-        func hasCurrentPixels() -> Bool {
+        func hasCurrentPixels(redDominant: Bool = false) -> Bool {
             guard let layer = surface.layer, let contents = layer.contents,
                   CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
             else { return false }
@@ -3017,7 +3017,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             let width = IOSurfaceGetWidth(pixels)
             let height = IOSurfaceGetHeight(pixels)
             let scale = layer.contentsScale
-            guard scale >= 1, width >= Int(surface.bounds.width), height >= Int(surface.bounds.height),
+            guard scale >= 1,
+                  abs(width - Int(layer.bounds.width * scale)) <= 1,
+                  abs(height - Int(layer.bounds.height * scale)) <= 1,
                   width > Int(155 * scale), height > Int(125 * scale),
                   IOSurfaceGetBytesPerElement(pixels) == 4,
                   IOSurfaceLock(pixels, .readOnly, nil) == 0
@@ -3031,7 +3033,10 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 for x in stride(from: Int(20 * scale), to: Int(155 * scale), by: strideLength) {
                     let offset = y * row + x * 4
                     let (blue, green, red) = (Int(bytes[offset]), Int(bytes[offset + 1]), Int(bytes[offset + 2]))
-                    if green > 110 && green > red + 42 && green > blue + 36 { colored += 1 }
+                    if redDominant ? (red > 110 && red > green + 42 && red > blue + 36)
+                        : (green > 110 && green > red + 42 && green > blue + 36) {
+                        colored += 1
+                    }
                 }
             }
             return colored > 20
@@ -3039,6 +3044,20 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         try await settle {
             host.layoutSubtreeIfNeeded()
             return hasCurrentPixels()
+        }
+        let container = try XCTUnwrap(surface.superview as? TerminalContainerView)
+        for _ in 0..<12 {
+            container.activateSurfaceAfterLayout()
+            container.layoutSubtreeIfNeeded()
+        }
+        let originalWidth = surface.bounds.width
+        window.setContentSize(NSSize(width: 570, height: 370))
+        let resizedTitle = "terminal-after-repeated-visible-layout"
+        surface.sendText("printf '%b' '\\033[2J\\033[H\\033[48;2;190;31;40m\(fill)\\033[0m\\033]2;\(resizedTitle)\\007'\r")
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return terminal.title == resizedTitle && surface.bounds.width > originalWidth
+                && hasCurrentPixels(redDominant: true)
         }
         XCTAssertEqual(terminal.shellPid, pid)
         XCTAssertTrue(terminal.surface === surface)
