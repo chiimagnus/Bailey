@@ -31,7 +31,7 @@
 | 文档 | 负责什么 | 什么时候更新 |
 | --- | --- | --- |
 | [projects.md](features/projects.md) | 项目身份、添加、工作范围和切换 | 项目或面板范围改变 |
-| [dock.md](features/dock.md) | 停靠布局、标签、焦点交接与面板切换 | 布局、移动、关闭或焦点规则改变 |
+| [dock.md](features/dock.md) | 分屏、叠放、标签切换与关闭，及用户如何交接输入 | 停靠布局、标签操作或输入行为改变 |
 | [windows.md](features/windows.md) | macOS 窗口、空间、系统菜单、Finder 投递 | 空间操作、系统入口、窗口路由或生命周期改变 |
 | [terminal.md](features/terminal.md) | Shell、终端表面、输入与查找 | 终端生命周期或输入输出改变 |
 | [notifications.md](features/notifications.md) | 会话通知、定位与 Bark 推送 | 通知路由、分发或凭据改变 |
