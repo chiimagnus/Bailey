@@ -806,6 +806,62 @@ final class GitStatusModelTests: GitStatusFixture {
         XCTAssertNotNil(model.refsByName["refs/tags/external-tag"])
     }
 
+    func testLocalGitDirectoriesKeepCommonStorageAndCheckoutOperationsDistinct() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-DirectoryPair-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        for (name, storage) in [("ordinary", ".git"), ("separate", "storage\nmetadata")] {
+            let group = base.appendingPathComponent(name, isDirectory: true)
+            let primary = group.appendingPathComponent("primary", isDirectory: true)
+            let linked = group.appendingPathComponent("linked", isDirectory: true)
+            let metadata = storage == ".git"
+                ? primary.appendingPathComponent(storage, isDirectory: true)
+                : group.appendingPathComponent(storage, isDirectory: true)
+            try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
+            @discardableResult
+            func git(_ args: [String], in directory: URL? = nil) throws -> String {
+                let result = GitCommandExecution.run(args, in: (directory ?? primary).path)
+                _ = try XCTUnwrap(result.status == 0 ? true : nil, result.stderr)
+                return result.stdout
+            }
+            let storageArguments = storage == ".git" ? [] : ["--separate-git-dir", metadata.path]
+            try git(["init", "-qb", "main"] + storageArguments)
+            _ = try git(["config", "user.name", "Git Directory Test"])
+            _ = try git(["config", "user.email", "directory@invalid"])
+            _ = try git(["config", "commit.gpgsign", "false"])
+            _ = try git(["commit", "-qm", "base", "--allow-empty"])
+            _ = try git(["worktree", "add", "-qb", "linked", linked.path])
+            let linkedMetadata = try git(["rev-parse", "--absolute-git-dir"], in: linked)
+            XCTAssertTrue(linkedMetadata.hasSuffix("\n"))
+            let linkedDirectory = URL(fileURLWithPath: String(linkedMetadata.dropLast()), isDirectory: true)
+            XCTAssertNotEqual(linkedDirectory.standardizedFileURL, metadata.standardizedFileURL)
+            // This in-progress Revert belongs only to the linked checkout,
+            // despite both checkouts using one shared Git storage directory.
+            let head = try git(["rev-parse", "HEAD"], in: linked)
+            try Data(head.utf8).write(to: linkedDirectory.appendingPathComponent("REVERT_HEAD"))
+            let linkedModel = GitStatusModel()
+            let primaryModel = GitStatusModel()
+            defer { linkedModel.sync(root: ""); primaryModel.sync(root: "") }
+            linkedModel.setLocalFileEventsForeground(false)
+            primaryModel.setLocalFileEventsForeground(false)
+            linkedModel.sync(root: linked.path)
+            primaryModel.sync(root: primary.path)
+            try await wait {
+                linkedModel.hasResolvedStatus && !linkedModel.isRefreshing
+                    && primaryModel.hasResolvedStatus && !primaryModel.isRefreshing
+            }
+            XCTAssertTrue(linkedModel.canUseCurrentStatus)
+            XCTAssertTrue(primaryModel.canUseCurrentStatus)
+            XCTAssertTrue(linkedModel.canUseCurrentHistory)
+            XCTAssertTrue(primaryModel.canUseCurrentHistory)
+            XCTAssertEqual(linkedModel.worktreeLocations.count, 2)
+            XCTAssertEqual(primaryModel.worktreeLocations.count, 2)
+            XCTAssertEqual(linkedModel.repositoryOperation, String(localized: "Revert in progress", table: "Git"))
+            XCTAssertNil(primaryModel.repositoryOperation)
+        }
+    }
+
     func testLinkedWorktreeWatchesCommonGitMetadata() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let primary = base.appendingPathComponent("primary", isDirectory: true)

@@ -5098,31 +5098,47 @@ final class GitStatusModel {
         let pendingIgnoredPaths = result.ignoredPaths
         result.ignoredPaths = []
 
-        let gitDir = await statusGit(gitDirectoryArguments, in: resolvedRoot)
-        guard gitDir.status == 0 else {
-            return .failed(gitFailureMessage(
-                gitDir, fallback: String(localized: "Unable to read Git status.", table: "Git")
-            ))
+        let path: String
+        let commonPathOrIdentity: String
+        let localPaths: (directory: String, commonDirectory: String)?
+        if remote {
+            localPaths = nil
+        } else {
+            let pair = await statusGit(
+                ["rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"],
+                in: resolvedRoot)
+            localPaths = pair.status == 0 ? localGitDirectoryPair(pair.stdout) : nil
         }
-        let path = strippingTrailingLineEnding(gitDir.stdout)
+        if let localPaths {
+            path = localPaths.directory
+            commonPathOrIdentity = localPaths.commonDirectory
+        } else {
+            let gitDir = await statusGit(gitDirectoryArguments, in: resolvedRoot)
+            guard gitDir.status == 0 else {
+                return .failed(gitFailureMessage(
+                    gitDir, fallback: String(localized: "Unable to read Git status.", table: "Git")
+                ))
+            }
+            path = strippingTrailingLineEnding(gitDir.stdout)
+            let common = await statusGit(commonDirectoryArguments, in: resolvedRoot)
+            guard common.status == 0 else {
+                return .failed(gitFailureMessage(
+                    common, fallback: String(localized: "Unable to read Git status.", table: "Git")
+                ))
+            }
+            commonPathOrIdentity = strippingTrailingLineEnding(common.stdout)
+        }
         result.gitDirectory = path
-        let common = await statusGit(commonDirectoryArguments, in: resolvedRoot)
-        guard common.status == 0 else {
-            return .failed(gitFailureMessage(
-                common, fallback: String(localized: "Unable to read Git status.", table: "Git")
-            ))
-        }
         let commonIdentity: String?
         if remote {
-            let identity = strippingTrailingLineEnding(common.stdout)
-            let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+            let parts = commonPathOrIdentity.split(separator: ":", omittingEmptySubsequences: false)
             if parts.count == 2, let device = UInt64(parts[0]), let inode = UInt64(parts[1]), inode > 0 {
                 commonIdentity = "\(device):\(inode)"
             } else {
                 commonIdentity = nil
             }
         } else {
-            let commonPath = strippingTrailingLineEnding(common.stdout)
+            let commonPath = commonPathOrIdentity
             var info = Darwin.stat()
             commonIdentity = !commonPath.utf8.contains(0) && commonPath.hasPrefix("/")
                 && stat(commonPath, &info) == 0 && (info.st_mode & UInt16(S_IFMT)) == UInt16(S_IFDIR)
@@ -5516,6 +5532,17 @@ final class GitStatusModel {
         case "BISECT_LOG": return String(localized: "Bisect in progress", table: "Git")
         default: return nil
         }
+    }
+
+    /// Git prints two unescaped lines. Unusual paths keep independent commands.
+    private nonisolated static func localGitDirectoryPair(
+        _ output: String
+    ) -> (directory: String, commonDirectory: String)? {
+        guard !output.utf8.contains(13), !output.utf8.contains(0) else { return nil }
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count == 3, lines[2].isEmpty,
+              lines[0].hasPrefix("/"), lines[1].hasPrefix("/") else { return nil }
+        return (String(lines[0]), String(lines[1]))
     }
 
     private nonisolated static func strippingTrailingLineEnding(_ value: String) -> String {
