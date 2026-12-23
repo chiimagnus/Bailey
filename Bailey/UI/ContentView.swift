@@ -13,12 +13,6 @@ struct ContentView: View {
         let _ = themeChanges.revision
         WorkspaceDockView(manager: manager, git: git)
         .ignoresSafeArea()
-        .overlay(alignment: .topLeading) {
-            TerminalParkingView(sessions: parkedTerminalSessions)
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
         .overlay {
             if manager.isCommandPaletteVisible {
                 CommandPaletteView(manager: manager)
@@ -70,25 +64,6 @@ struct ContentView: View {
         .onChange(of: colorScheme) {
             manager.refreshAppearance()
         }
-    }
-
-    /// Sessions in the visible tab are owned by `TerminalHostView`; every
-    /// other session stays window-attached in the invisible parking host.
-    private var parkedTerminalSessions: [TerminalSession] {
-        let visibleIDs = Set(
-            manager.selectedProject?.dock.root.groups
-                .compactMap { group -> PaneTab? in
-                    guard case .tab(let id)? = group.selected else { return nil }
-                    return manager.selectedProject?.tabs.first { $0.id == id }
-                }
-                .compactMap { tab -> UUID? in
-                    if case .session(let session) = tab.content { return session.id }
-                    return nil
-                } ?? []
-        )
-        return manager.projects
-            .flatMap(\.sessions)
-            .filter { !visibleIDs.contains($0.id) }
     }
 }
 

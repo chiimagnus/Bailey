@@ -1,6 +1,9 @@
 # Local build outputs
 /.build/
 
+# Local feature audits
+/.github/features/*/audit-p*.md
+
 # macOS
 .DS_Store
 

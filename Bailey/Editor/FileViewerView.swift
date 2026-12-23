@@ -189,6 +189,20 @@ final class FileTab: nonisolated Identifiable {
     }
     var sourceGitBackend: WorkspaceBackend { backend }
     var canShowSourceGitChanges: Bool { !isRetired && readOnlyReason == nil }
+
+    var canEmbedSourceEditor: Bool {
+        guard case .text = content, readOnlyReason == nil else { return false }
+        return canRetainEmbeddedSourceEditor
+    }
+
+    var canRetainEmbeddedSourceEditor: Bool {
+        guard !isRetired, versionResource == nil, !isMediaFile, !showsFilePreview else { return false }
+        switch content {
+        case .loading, .text: return true
+        case .unavailable: return readOnlyReason != nil
+        case .image, .media, .document: return false
+        }
+    }
     @ObservationIgnored var preparedLineWidths: (font: NSFont, widths: NativeMeasuredLineWidths.Prepared)?
 
     /// Clear the retired native generation before dropping or replacing its owner.
@@ -447,7 +461,8 @@ final class FileTab: nonisolated Identifiable {
     private(set) var delimitedDraft: DelimitedDraft?
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
 
-    private var hasMarkedSourceText: Bool {
+    /// Uncommitted input is owned by the native editor, not the saved text buffer.
+    var hasMarkedSourceText: Bool {
         let editor = editorCoordinator?.scrollView?.documentView as? NativeCodeTextView
         return editor?.hasMarkedText() == true
     }

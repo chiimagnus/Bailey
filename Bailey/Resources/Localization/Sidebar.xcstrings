@@ -1,6 +1,22 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Add to %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加到%@" } } } },
+    "Add to Panel Group" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加到面板组合" } } } },
+    "Arrange Side by Side" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "左右排列" } } } },
+    "Arrange Vertically" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上下排列" } } } },
+    "Detach %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拆出%@" } } } },
+    "Disband Panel Group" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拆散面板组合" } } } },
+    "Embed Side by Side" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "左右嵌入" } } } },
+    "Embed Side by Side with %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "与%@左右嵌入" } } } },
+    "Embed Vertically" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上下嵌入" } } } },
+    "Embed Vertically with %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "与%@上下嵌入" } } } },
+    "Files" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件" } } } },
+    "Panel Divider" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "组合分隔线" } } } },
+    "Panel Group" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "面板组合" } } } },
+    "Show %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "展开%@" } } } },
+    "Side by Side" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "左右嵌入" } } } },
+    "Stack Panels" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上下嵌入" } } } },
     "Poodle" : {
       "localizations" : {
         "zh-Hans" : {

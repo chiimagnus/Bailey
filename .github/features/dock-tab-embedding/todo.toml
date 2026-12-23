@@ -1,0 +1,29 @@
+version = 1
+current_task_id = ""
+
+[[tasks]]
+id = "P1-T1"
+title = "通过菜单组合 Files／Git，接通关闭、焦点与恢复"
+status = "completed"
+plan = "plan-p1.md#p1-t1"
+commit = "733b291a"
+note = "真实菜单、⌘⇧G→↓/Space→→卷入历史文件→⌘W，通过并保留窗口、Git HEAD与工作区；签名离屏原生复验通过。"
+
+[[tasks]]
+id = "P1-T2"
+title = "接通显式拖入、分隔线和窄窗回退"
+status = "completed"
+plan = "plan-p1.md#p1-t2"
+commit = "d43100c5"
+note = "签名 App 的真实标区拖入、鼠标分隔线、轻点后 ↑ 原生调整通过；离屏 AX／重复箭头／窄宽恢复和 Finder API 已核。未尝试分开操作用户的 Finder 窗口。"
+
+[[tasks]]
+id = "P2-T1"
+title = "接入编辑器和终端的组合、导航、关闭和恢复"
+status = "completed"
+plan = "plan-p2.md#p2-t1"
+commit = "ab2b6232"
+note = """
+首次合入时签名宿主 269 通过、2 条环境跳过；完整隔离 GUI 1/1 通过：三成员、真实编辑和原 PID，正常重启后三成员与文件恢复，Shell 使用新 PID。取消时原 \
+PID 和内存变量仍活，成功后整组只发布一次。本次 PR 另在锁定的最新主线树验收双分栏、编辑器与 Files／终端组合、排除文件与快速打开。正式 App 未替换。\
+"""

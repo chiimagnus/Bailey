@@ -354,7 +354,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         let first = try fixture.file("workspace/generated/first.swift", text: "let first = 1\n")
         let second = try fixture.file("workspace/generated/second.swift", text: "let second = 2\n")
         let sibling = try fixture.file("workspace/generated/unopened.swift", text: "let unopened = 3\n")
-        let kept = try fixture.file("workspace/ordinary-kept.swift", text: "let ordinary = 4\n")
+        let kept = try fixture.file("workspace/first-ordinary.swift", text: "let ordinary = 4\n")
         let next = try fixture.file("workspace/ordinary-browse.swift", text: "let browse = 5\n")
         let workspace = fixture.root.appendingPathComponent("workspace", isDirectory: true)
         let app = try WorkspaceUITestSupport.launch(
@@ -431,11 +431,18 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertEqual(splitResult, .completed,
                        "Real split geometry: window \(window.frame), dividers \(dividers.count), first \(firstTab.frame), second \(secondTab.frame)")
         firstTab.click()
-        let visibleDocuments = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let content = Set(window.textViews.allElementsBoundByIndex.compactMap { $0.value as? String })
-            return content.contains("let first = 1\n") && content.contains("let second = 2\n")
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [visibleDocuments], timeout: 12), .completed)
+        func expectBothDisplayedDocuments() {
+            let visibleDocuments = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let text = window.textViews.allElementsBoundByIndex.filter(\.isHittable)
+                guard let first = text.first(where: { ($0.value as? String) == "let first = 1\n" }),
+                      let second = text.first(where: { ($0.value as? String) == "let second = 2\n" }) else {
+                    return false
+                }
+                return !first.frame.intersects(second.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visibleDocuments], timeout: 12), .completed)
+        }
+        expectBothDisplayedDocuments()
         let siblingRow = WorkspaceUITestSupport.fileRow(sibling, in: window)
         XCTAssertTrue(siblingRow.exists)
 
@@ -467,6 +474,74 @@ final class WorkspaceFilesUITests: XCTestCase {
         firstTab.click()
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8))
         XCTAssertTrue(secondRow.exists)
+
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        let filesMenu = window.menus["bailey.dock.context.files"]
+        let verticalTargets = filesMenu.menuItems["Embed Vertically"]
+        XCTAssertTrue(verticalTargets.waitForExistence(timeout: 8))
+        verticalTargets.hover()
+        let embed = WorkspaceUITestSupport.menuItem(first.lastPathComponent, in: verticalTargets)
+        XCTAssertTrue(embed.waitForExistence(timeout: 8))
+        embed.click()
+        let memberPrefix = "bailey.dock.composition.member."
+        let firstMember = window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+                                                                memberPrefix, first.lastPathComponent)).firstMatch
+        XCTAssertTrue(firstMember.waitForExistence(timeout: 10))
+        XCTAssertEqual(firstMember.value as? String, "Expanded")
+
+        app.typeKey("t", modifierFlags: .command)
+        let terminalTab = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
+        XCTAssertTrue(terminalTab.waitForExistence(timeout: 10))
+        try WorkspaceUITestSupport.visibleDockTabPoint(terminalTab, id: "bailey.tab.terminal", in: window).rightClick()
+        let add = WorkspaceUITestSupport.menuItem("Add to " + first.lastPathComponent + " · Files", in: window)
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.click()
+        XCTAssertTrue(terminalTab.waitForNonExistence(timeout: 10))
+        let terminalMember = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier != %@ AND label != %@",
+            memberPrefix, memberPrefix + "files", first.lastPathComponent
+        )).firstMatch
+        XCTAssertTrue(terminalMember.waitForExistence(timeout: 10))
+        XCTAssertEqual(terminalMember.value as? String, "Expanded")
+        XCTAssertTrue(terminalMember.isHittable)
+        expectBothDisplayedDocuments()
+        let body = CGPoint(x: terminalMember.frame.midX, y: terminalMember.frame.maxY + 25)
+        XCTAssertTrue(safeScreen.contains(body) && window.frame.contains(body))
+        window.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: body.x - window.frame.minX, dy: body.y - window.frame.minY)).click()
+        let marker = fixture.root.appendingPathComponent("dock-exclusion-terminal.txt")
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        app.typeText("echo reached > '\(marker.path)'")
+        app.typeKey(.return, modifierFlags: [])
+        let received = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: marker, encoding: .utf8)) == "reached\n"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [received], timeout: 10), .completed,
+                       "Keystrokes reached the real terminal while both source panes were visible")
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 8) && secondRow.exists)
+        XCTAssertFalse(siblingRow.exists)
+
+        app.typeKey("p", modifierFlags: .command)
+        let search = app.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.typeText("first")
+        func result(_ file: URL) -> XCUIElement {
+            app.buttons.matching(identifier: "bailey.commandPalette.result")
+                .matching(NSPredicate(format: "value == %@", "file-" + file.path)).firstMatch
+        }
+        XCTAssertTrue(result(kept).waitForExistence(timeout: 15), "Quick Open completed the same query")
+        XCTAssertFalse(result(first).exists, "Files visibility exceptions must not change Quick Open")
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+
+        firstMember.click()
+        XCTAssertTrue(firstRow.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(firstMember.value as? String, "Collapsed")
+        XCTAssertTrue(secondRow.exists && !siblingRow.exists)
+        firstMember.click()
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 8) && secondRow.exists)
+        XCTAssertEqual(firstMember.value as? String, "Expanded")
         XCTAssertEqual(try Data(contentsOf: kept), Data("let ordinary = 4\n".utf8))
         XCTAssertEqual(try Data(contentsOf: first), Data("let first = 1\n".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("let second = 2\n".utf8))

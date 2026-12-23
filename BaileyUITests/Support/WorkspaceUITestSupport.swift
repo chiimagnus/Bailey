@@ -560,6 +560,18 @@ enum WorkspaceUITestSupport {
                        "Releasing Option restores the original row's glyphs")
     }
 
+    static func visibleDockTabPoint(_ tab: XCUIElement, id: String, in window: XCUIElement) throws -> XCUICoordinate {
+        let strip = window.scrollViews.containing(.button, identifier: id).firstMatch
+        let frame = tab.frame
+        let visible = strip.exists ? frame.intersection(strip.frame) : .null
+        let point: XCUICoordinate? = if visible.width > 12, !visible.isNull, frame.width > 0 {
+            tab.coordinate(withNormalizedOffset: CGVector(dx: (visible.midX - frame.minX) / frame.width, dy: 0.5))
+        } else {
+            nil
+        }
+        return try XCTUnwrap(point, "The Dock tab must have a usable hit region in its own strip")
+    }
+
     static func dockNewTabButton(in window: XCUIElement, within pane: Range<CGFloat>) -> XCUIElement? {
         window.descendants(matching: .any).matching(identifier: "bailey.dock.newTab")
             .allElementsBoundByIndex.first { pane.contains($0.frame.midX) }

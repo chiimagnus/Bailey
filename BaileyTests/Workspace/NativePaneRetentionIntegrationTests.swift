@@ -70,6 +70,151 @@ private struct NativeSwitcherFixture: View {
 final class NativePaneRetentionIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testDockWorkCompositionKeepsActualEditorAndPTYAcrossFoldDetachAndRejoin() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("retained-editor.txt")
+        try (0..<600).map { "Line \($0) 中文" }.joined(separator: "\n")
+            .write(to: path, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let terminal = TerminalSession(initialDirectory: directory.path, launchCommand: "exec /bin/sh -i")
+        defer { terminal.terminate() }
+        let shell = PaneTab(content: .session(terminal))
+        let secondTerminal = TerminalSession(initialDirectory: directory.path, launchCommand: "exec /bin/sh -i")
+        defer { secondTerminal.terminate() }
+        let secondShell = PaneTab(content: .session(secondTerminal))
+        project.append(shell)
+        project.append(secondShell)
+        project.openFile(path.path)
+        let document = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = document.content else { return XCTFail("Expected editable source file") }
+        try await file.waitForText()
+        let originalItem = DockItem.tab(document.id)
+
+        let window = NSWindow(contentRect: .init(x: -2200, y: -2200, width: 1240, height: 860),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        try await settle { host.layoutSubtreeIfNeeded(); return file.editorView != nil }
+        let originalScroll = try XCTUnwrap(file.editorView as? NSScrollView)
+        let originalText = try XCTUnwrap(originalScroll.documentView as? FocusReportingTextView)
+        let originalStorage = try XCTUnwrap(originalText.textStorage)
+        file.autoSaveSuspendedForClose = true
+        originalText.insertText("edited ", replacementRange: NSRange(location: 22, length: 0))
+        let draft = file.text
+        XCTAssertTrue(draft.contains("edited "))
+        XCTAssertTrue(originalText.undoManager?.canUndo == true)
+        originalText.setSelectedRange(NSRange(location: 29, length: 3))
+
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: originalItem, axis: .horizontal))
+        let composition = try XCTUnwrap(project.dock.composition(containing: originalItem))
+        XCTAssertTrue(project.dock.compose(.files, with: composition.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(secondShell.id), with: composition.item, axis: .horizontal))
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return file.editorView?.window === window && terminal.surface.superview is TerminalContainerView
+                && secondTerminal.surface.superview is TerminalContainerView && terminal.shellPid != nil && secondTerminal.shellPid != nil
+        }
+        let secondPID = try XCTUnwrap(secondTerminal.shellPid)
+        XCTAssertTrue(manager.setDockMemberCollapsed(.tab(secondShell.id), in: composition.id, collapsed: true, project: project))
+        try await settle { host.layoutSubtreeIfNeeded(); return secondTerminal.surface.superview is TerminalParkingContainerView }
+        XCTAssertTrue(terminal.surface.superview is TerminalContainerView)
+        XCTAssertEqual(secondTerminal.shellPid, secondPID)
+        XCTAssertTrue(manager.setDockMemberCollapsed(.tab(secondShell.id), in: composition.id, collapsed: false, project: project))
+        try await settle { host.layoutSubtreeIfNeeded(); return secondTerminal.surface.superview is TerminalContainerView }
+        XCTAssertEqual(secondTerminal.shellPid, secondPID)
+        let pid = try XCTUnwrap(terminal.shellPid)
+        let originalTerminal = terminal.surface
+
+        XCTAssertTrue(manager.setDockMemberCollapsed(originalItem, in: composition.id, collapsed: true, project: project))
+        XCTAssertFalse(project.dock.isMemberVisible(originalItem))
+        XCTAssertTrue(manager.setDockMemberCollapsed(originalItem, in: composition.id, collapsed: false, project: project))
+        try await settle { host.layoutSubtreeIfNeeded(); return file.editorView?.window === window }
+        XCTAssertTrue(file.editorView === originalScroll)
+        XCTAssertTrue(originalScroll.documentView === originalText)
+        XCTAssertTrue(originalText.textStorage === originalStorage)
+        XCTAssertEqual(file.text, draft)
+        XCTAssertEqual(originalText.selectedRange(), NSRange(location: 29, length: 3))
+        XCTAssertTrue(originalText.undoManager?.canUndo == true)
+
+        XCTAssertTrue(project.dock.detach(.tab(shell.id), from: composition.id))
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return project.dock.composition(containing: .tab(shell.id)) == nil
+                && terminal.surface.superview is TerminalContainerView
+        }
+        XCTAssertTrue(terminal.surface === originalTerminal)
+        XCTAssertEqual(terminal.shellPid, pid)
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: composition.item, axis: .horizontal))
+        try await settle { host.layoutSubtreeIfNeeded(); return terminal.surface.superview is TerminalContainerView }
+        XCTAssertEqual(project.dock.composition(containing: .tab(shell.id))?.id, composition.id)
+        XCTAssertEqual(terminal.shellPid, pid)
+        XCTAssertTrue(file.editorView === originalScroll)
+        let marker = directory.appendingPathComponent("same-shell")
+        terminal.surface.paste(text: "printf '%s' $$ > '\(marker.path)'\r")
+        try await settle { FileManager.default.fileExists(atPath: marker.path) }
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), String(pid))
+        XCTAssertNotEqual(try String(contentsOf: path, encoding: .utf8), draft)
+        // A fixture ends without committing its unsaved text.
+        file.autoSaveSuspendedForClose = false
+    }
+
+    func testWorkGroupIsOneMenuAndMRUCandidateAndAStaleGestureCannotFocusDetachedContent() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("work.txt")
+        try "test".write(to: path, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let shell = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
+        project.append(shell)
+        project.openFile(path.path)
+        let document = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = document.content else { return XCTFail("Expected source editor") }
+        try await file.waitForText()
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(document.id), axis: .vertical))
+        let work = try XCTUnwrap(project.dock.composition(containing: .tab(document.id)))
+        XCTAssertTrue(project.dock.compose(.files, with: work.item, axis: .vertical))
+        let outside = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
+        project.append(outside)
+        XCTAssertEqual(PanelMenuEntry.entries(for: project).map(\.id), project.dock.workItemsInOrder)
+        XCTAssertEqual(project.dock.workItemsInOrder.count, 2)
+        project.selectTab(document.id)
+        project.selectTab(outside.id)
+        let switcher = manager.tabSwitcher
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        XCTAssertEqual(switcher.orderedItems, [.tab(outside.id), work.item])
+        XCTAssertEqual(switcher.highlightedItem, work.item)
+        XCTAssertEqual(switcher.highlightedTabID, document.id)
+        XCTAssertTrue(project.focusedTab === outside)
+        let oldGesture = try XCTUnwrap(switcher.presentationID)
+        switcher.finish()
+        XCTAssertTrue(project.focusedTab === document)
+        XCTAssertEqual(project.dock.activeGroup?.selected, work.item)
+
+        project.selectTab(outside.id)
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        XCTAssertTrue(project.dock.detach(.tab(shell.id), from: work.id))
+        switcher.select(work.item, in: project, presentationID: oldGesture)
+        switcher.finish()
+        XCTAssertTrue(project.focusedTab === outside)
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertEqual(project.dock.workItemsInOrder.count, 3)
+    }
+
     func testParkingDropsObsoleteHostActionsBeforeDelayedDismantle() async throws {
         let terminal = TerminalSession(launchCommand: "exec /bin/sh -i")
         defer { terminal.terminate() }
@@ -174,7 +319,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(project.tabs.first === tab)
         project.close(tab)
         XCTAssertTrue(project.tabs.isEmpty)
-        XCTAssertTrue(project.dock.tabOrder.isEmpty)
+        XCTAssertTrue(project.dock.workItemsInOrder.compactMap(\.tabID).isEmpty)
         XCTAssertNil(project.selectedTabID)
     }
 
@@ -545,9 +690,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         let currentID = try XCTUnwrap(switcher.presentationID)
         XCTAssertNotEqual(currentID, staleID)
-        switcher.highlight(order[3], in: project, presentationID: staleID)
-        switcher.select(order[3], in: project, presentationID: staleID)
-        switcher.updateTerminalPreviewDemand([order[3]], in: project, presentationID: staleID)
+        switcher.highlight(.tab(order[3]), in: project, presentationID: staleID)
+        switcher.select(.tab(order[3]), in: project, presentationID: staleID)
+        switcher.updateTerminalPreviewDemand([.tab(order[3])], in: project, presentationID: staleID)
         XCTAssertEqual(switcher.highlightedTabID, order[1])
         XCTAssertEqual(project.selectedTabID, original)
         XCTAssertEqual(switcher.presentationID, currentID)
@@ -561,7 +706,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             XCTAssertEqual(project.selectedTabID, original)
         }
         let step = switcher.keyboardStep
-        switcher.highlight(order[0], in: project, presentationID: currentID)
+        switcher.highlight(.tab(order[0]), in: project, presentationID: currentID)
         XCTAssertEqual(switcher.keyboardStep, step, "Hover must not issue a scroll command")
         XCTAssertEqual(switcher.highlightedTabID, order[0])
         switcher.finish()
@@ -691,7 +836,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
 
         XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true) == false,
                       "One-tab projects cannot open a Control-Tab overlay")
-        switcher.select(staleCandidate, in: first, presentationID: stalePresentation)
+        switcher.select(.tab(staleCandidate), in: first, presentationID: stalePresentation)
         XCTAssertEqual(first.selectedTabID, original,
                        "A stale overlay card cannot select another project's tab")
         XCTAssertEqual(manager.selectedProjectID, second.id)
@@ -2579,7 +2724,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             return file.editorView === scroll && scroll.window === window
                 && scroll.bounds.height > 0 && scroll.bounds.height < heightBefore
         }
-        XCTAssertEqual(project.dock.tabOrder, [pane.id, browserPane.id])
+        XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), [pane.id, browserPane.id])
         XCTAssertEqual(project.dock.selection(in: try XCTUnwrap(project.dock.activeGroupID)), [.tab(pane.id), .tab(browserPane.id), .files])
         XCTAssertTrue(project.tabs.contains { $0 === browserPane })
         XCTAssertTrue(browser.webView === webView)
@@ -2734,7 +2879,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let presentation = MainMenuPresentation()
         let original = presentation.panelEntries(for: project)
         let last = try XCTUnwrap(original.last)
-        XCTAssertEqual(original.map(\.id), project.dock.tabOrder.map(DockItem.tab))
+        XCTAssertEqual(original.map(\.id), project.dock.workItemsInOrder.compactMap(\.tabID).map(DockItem.tab))
         XCTAssertEqual(last.index, 9)
         XCTAssertNil(ShortcutCommand.PositionFamily.tab.command(at: last.index))
         let target = try XCTUnwrap(project.dock.group(containing: last.id))
@@ -2747,7 +2892,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let first = try XCTUnwrap(after.first)
         XCTAssertEqual(first.id, last.id)
         XCTAssertEqual(ShortcutCommand.PositionFamily.tab.command(at: first.index)?.rawValue, "tab-position-1")
-        XCTAssertEqual(after.map(\.id), project.dock.tabOrder.map(DockItem.tab))
+        XCTAssertEqual(after.map(\.id), project.dock.workItemsInOrder.compactMap(\.tabID).map(DockItem.tab))
         XCTAssertEqual(after.count, 10)
         XCTAssertEqual(presentation.panelEntries(for: other).map(\.id), [.tab(otherTab.id)])
         XCTAssertEqual(presentation.panelEntries(for: other).map(\.index), [0])
@@ -2812,6 +2957,14 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await settle { terminal.shellPid != nil }
         let surface = terminal.surface
+        // A spawned login PID does not mean Ghostty has received the first prompt.
+        // Search only once the real native buffer contains the fixture text.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await TerminalHistorySerializer.previewText(from: surface, maxLines: 8, maxColumns: 80)?
+            .contains("alpha") != true {
+            guard ContinuousClock.now < deadline else { return XCTFail("PTY did not render alpha") }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         let find = terminal.find
         find.present()
         find.query = "alpha"

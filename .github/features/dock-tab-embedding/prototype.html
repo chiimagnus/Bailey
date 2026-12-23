@@ -1,0 +1,984 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bailey · 标签页嵌入</title>
+<style>
+:root{color-scheme:dark;--desk:#161618;--surface:#1d1d20;--chrome:#1d1d20;--line:#353538;--text:#e0e0e3;--sub:#a5a5aa;--faint:#85858d;--hover:#ffffff0b;--neutral:#ffffff16;--accent:#448ff0;--selected:#223d64;--selected-text:#e0edff;--field:#ffffff0c;--menu:#2b2b2f;--green:#60bf87;--purple:#b176d4;--shadow:#0006;--row:32px}
+:root[data-theme="light"]{color-scheme:light;--desk:#e8e9ec;--surface:#f5f6f7;--chrome:#f5f6f7;--line:#dbdde1;--text:#242427;--sub:#555960;--faint:#666b74;--hover:#00000007;--neutral:#00000012;--accent:#0969da;--selected:#daebff;--selected-text:#10365c;--field:#00000007;--menu:#fafbfc;--green:#267344;--purple:#7740a0;--shadow:#24273925}
+*{box-sizing:border-box}
+body{margin:0;background:var(--desk);color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;padding:0;border:0;background:none}
+button:focus-visible,textarea:focus-visible,input:focus-visible,[role="separator"]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.55;cursor:default}
+svg.ico{width:14px;height:14px;flex:none;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.review{max-width:1600px;margin:auto;padding:29px 37px 24px}
+.review-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.eyebrow{color:var(--sub);font-size:11px;font-weight:650;letter-spacing:.13em}
+h1{font-size:23px;letter-spacing:-.045em;margin:4px 0 0;font-weight:690}
+.controls,.scenarios,.demo-keys{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
+.controls{gap:8px}
+.scenarios,.demo-keys{border:1px solid var(--line);border-radius:8px;padding:2px}
+.scenarios button,.demo-keys button,.control{font-size:12px;white-space:nowrap;border-radius:5px;padding:5px 8px;color:var(--sub)}
+.demo-keys kbd{padding-left:4px;color:var(--faint);font:11px -apple-system,sans-serif}
+.controls .control{border:1px solid var(--line);border-radius:7px;padding:6px 8px}
+button[aria-pressed="true"]{background:var(--neutral);color:var(--text)}
+.canvas{position:relative;container-type:inline-size;height:clamp(480px,70vh,940px);margin-inline:auto;border-radius:12px;background:var(--surface);border:1px solid var(--line);box-shadow:0 16px 44px -13px var(--shadow);overflow:hidden}
+.canvas.narrow{max-width:750px}
+.workbench{height:100%;display:grid;grid-template-columns:minmax(0,var(--lane,36%)) minmax(0,1fr)}
+.lane,.area,.panel,.collection,.arrangement,.git-regions,.terminal,.terminal-body,.editor,.body{min-width:0;min-height:0}
+.lane{grid-column:1;grid-row:1;border-right:1px solid var(--line)}
+.arrangement,.collection,.panel,.git-regions,.terminal,.editor{display:flex;flex-direction:column}
+.arrangement,.area,.terminal,.editor{height:100%}
+.terminal{grid-column:2;grid-row:1}
+.first-bar{padding-left:67px}
+.all-closed{position:absolute;inset:0;display:grid;place-items:center;color:var(--sub);pointer-events:none}
+.arrangement.horizontal{flex-direction:row}
+.panel,.collection{position:relative;overflow:hidden}
+.member{flex:var(--weight,1) 1 0;min-width:0;min-height:0}
+.panel:not(.is-collapsed),.collection{min-height:64px}
+.horizontal>.member:not(.is-collapsed){min-width:154px}
+.collection>.arrangement{flex:1 1 0;height:auto;min-height:0}
+.bar,.section-heading{display:flex;align-items:center;gap:4px;min-width:0;color:var(--sub)}
+.bar{height:var(--row);flex:none;padding:4px;background:var(--chrome)}
+.section-heading{height:29px;flex:none;padding:2px 5px}
+.is-collapsed{flex:0 0 auto}
+.bar .spacer{flex:1;min-width:0}
+.lights{display:flex;gap:6px;padding:0 7px 0 8px;flex:none}
+.system-lights{position:absolute;inset:0 auto auto 0;height:var(--row);display:flex;align-items:center;z-index:3;pointer-events:none;padding-left:4px}
+.lights-space{width:63px;flex:none}
+.lights span{width:12px;height:12px;border-radius:50%;background:#ff5f57;border:1px solid #0002;box-shadow:inset 0 1px 1px #fff5}
+.lights span:nth-child(2){background:#ffbd2e}.lights span:nth-child(3){background:#28c840}
+.tab,.icon-btn{height:24px;border-radius:5px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-width:0;color:var(--sub);padding:0 6px}
+.tab .label,.fold .label,.restorer .label,.tree-label,.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab[draggable="true"]{cursor:grab}
+.tab.selected{background:var(--neutral);color:var(--text)}
+.tab.active{background:var(--selected);color:var(--selected-text)}
+.tab.active .ico,.tab.group .ico,.tree .folder,.ref .ico{color:var(--accent)}
+.dirty-mark{color:var(--sub);font-size:11px;flex:none}
+.fold,.restorer{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;color:var(--sub);font-size:11px}
+.fold{min-height:24px;padding:1px 6px;border-radius:3px;flex:1;text-align:left;font-weight:600}
+.restorer{height:22px;padding:0 5px;border-radius:4px;flex-shrink:0}
+.fold .ico,.restorer .ico{color:var(--faint)}
+.is-active .fold{color:var(--text)}
+.is-active .fold .title-icon{color:var(--accent)}
+.restorers{display:flex;gap:3px;min-width:0;overflow:auto;scrollbar-width:none}
+.icon-btn{justify-content:center;width:24px;flex:none}
+.panel .body{flex:1;overflow:auto;scrollbar-width:thin}
+[hidden]{display:none!important}
+.divider{position:relative;flex:0 0 1px;background:var(--line);z-index:2;outline-offset:1px!important}
+.divider::after{content:"";position:absolute;inset:-3px 0;cursor:row-resize;touch-action:none}
+.horizontal>.divider::after{inset:0 -3px;cursor:col-resize}
+.divider:hover,.divider:focus-visible,.divider.dragging{background:var(--accent)}
+.readonly-divider::after{display:none}
+.tree{padding:1px 8px 12px}
+.tree-row{display:flex;align-items:center;gap:6px;width:100%;height:25px;text-align:left;border-radius:4px;padding:0 6px;padding-inline-start:calc(6px + var(--indent,0)*15px);color:var(--sub)}
+.tree-row.root{height:27px;color:var(--text)}
+.tree-row .muted{color:var(--faint)}
+.tree-row .folder,.tree-row .file{width:14px}
+.tree-row[aria-selected="true"]{background:var(--neutral);color:var(--text)}
+.panel.is-active .tree-row[aria-selected="true"],.panel.is-active .commit[aria-pressed="true"]{background:var(--selected);color:var(--selected-text)}
+.tree-row:focus,.commit:focus{outline:1px solid var(--accent);outline-offset:-1px}
+.tree-row .slot,.tree-row .ico.chev{width:11px;flex:none}
+.tree-row kbd{margin-left:auto;color:var(--faint);font:11px inherit}
+.git-regions{height:100%}
+.git-section{min-height:0;display:flex;flex-direction:column}
+.git-section.changes{flex:1 1 33%}
+.git-section.graph{flex:2 1 67%;border-top:1px solid var(--line)}
+.git-section.closed{flex:0 0 auto}
+.git-section .git-content{overflow:auto;min-height:0;scrollbar-width:thin}
+.git-header{display:flex;align-items:center;gap:6px;color:var(--faint);width:100%;border-radius:0;height:27px;flex:none;text-align:left;padding:0 13px;font-size:11px;font-weight:650}
+.badge{background:var(--neutral);border-radius:8px;color:var(--sub);padding:0 5px;font-size:10px;font-variant-numeric:tabular-nums}
+.git-header .upstream{margin-left:auto;font-size:10px;font-weight:450;white-space:nowrap}
+.commit-form{padding:0 10px 4px;display:flex;gap:4px}
+.commit-form input{width:100%;min-width:0;background:var(--field);border:0;border-radius:6px;padding:5px 7px}
+.commit-form button{background:var(--selected);border-radius:5px;width:27px;flex:none;color:var(--selected-text)}
+.clean{display:flex;align-items:center;gap:6px;color:var(--sub);font-size:11px;padding:8px 13px 13px}
+.commits{padding:0 10px 10px}
+.commit{display:grid;grid-template-columns:21px minmax(0,1fr);width:100%;text-align:left;border-radius:4px}
+.track{position:relative;color:var(--accent);display:grid;place-items:center}
+.track::before{content:"";position:absolute;top:0;bottom:0;left:7px;width:2px;background:currentColor}
+.track::after{content:"";position:absolute;left:4px;top:9px;width:8px;height:8px;border-radius:50%;background:currentColor}
+.commit:first-child .track::before{top:11px}
+.commit:first-child .track::after{outline:2px solid var(--accent);outline-offset:-2px;background:var(--surface)}
+.commit:nth-child(4n+4) .track::after{background:var(--purple)}
+.commit-detail{display:block;min-width:0;border-bottom:1px solid var(--hover);padding:1px 0 3px}
+.commit-title{display:flex;align-items:center;gap:5px;height:19px}
+.ref{border:1px solid var(--accent);border-radius:4px;font-size:10px;font-weight:650;padding:0 4px;line-height:14px;white-space:nowrap}
+.ref .ico{width:11px;height:11px}
+.commit-meta{display:flex;gap:6px;min-width:0;font:11px/1.25 ui-monospace,Menlo,monospace;color:var(--faint)}
+.commit-meta time{margin-left:auto;white-space:nowrap;font-family:-apple-system,sans-serif}
+.terminal-body{flex:1;overflow:auto;padding:21px 23px;color:var(--text);font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+.terminal-body p{margin:0 0 4px;overflow-wrap:anywhere}
+.terminal-body .dim{color:var(--faint)}
+.terminal-body .prompt-mark{color:var(--accent)}
+.terminal-body .project-name{color:#159fbd;font-weight:bold}
+.terminal-body .branch-name{color:var(--purple);font-weight:bold}
+.terminal-body form{display:flex;align-items:center;gap:8px}
+.terminal-body input{background:transparent;border:0;color:inherit;flex:1;min-width:35px;padding:0}
+.terminal-body input:focus{outline:0}
+.editor textarea{width:100%;flex:1;resize:none;background:transparent;border:0;padding:12px 14px;font:12px/1.65 ui-monospace,Menlo,monospace;min-height:0}
+.editor .loc{border-top:1px solid var(--line);padding:3px 8px;text-align:right;color:var(--faint);font-size:10px}
+.drag-here{display:none;position:absolute;z-index:3;inset:38px 10px 10px;place-items:center;pointer-events:none}
+.drag-here span{padding:6px 10px;background:var(--selected);border:1px solid var(--accent);color:var(--selected-text);border-radius:7px;box-shadow:0 4px 10px var(--shadow)}
+.panel.drop-ready:not(.is-collapsed) .drag-here{display:grid;pointer-events:auto;background:color-mix(in srgb,var(--selected) 43%,transparent);border:1px dashed var(--accent);border-radius:6px}
+.panel.drop-target .drag-here{background:color-mix(in srgb,var(--selected) 72%,transparent);border-style:solid}
+.panel.drag-source .tab{opacity:.55}
+.popover{position:fixed;z-index:5;min-width:190px;width:max-content;max-width:calc(100vw - 16px);padding:5px;border-radius:9px;background:var(--menu);border:1px solid var(--line);box-shadow:0 7px 25px var(--shadow)}
+.popover button{padding:6px 9px;border-radius:5px;display:flex;align-items:center;gap:7px;width:100%;text-align:left}
+.popover hr{margin:3px 4px;border:0;border-top:1px solid var(--line)}
+.toast{position:absolute;bottom:12px;left:50%;translate:-50% 0;z-index:4;max-width:calc(100% - 24px);width:max-content;pointer-events:none;background:var(--menu);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 11px;box-shadow:0 5px 15px var(--shadow)}
+.review-foot{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px;margin-top:13px;color:var(--sub);font-size:12px}
+.guide{flex:1;min-width:min(350px,100%)}
+.guide p{margin:0 0 3px}
+.guide strong{color:var(--text);font-weight:600}
+.notes{margin-top:8px;max-width:800px;color:var(--sub);font-size:12px}
+.notes summary{width:max-content;cursor:pointer}
+.notes ul{margin:6px 0;padding-left:19px}
+.notes li{margin-bottom:4px}
+.close-sheet{width:min(380px,calc(100% - 32px));padding:18px;border:1px solid var(--line);border-radius:11px;background:var(--menu);color:var(--text);box-shadow:0 12px 45px var(--shadow)}
+.close-sheet::backdrop{background:#0007}
+.close-sheet h2{font-size:15px;margin:0 0 5px}
+.close-sheet p{margin:0 0 13px;color:var(--sub)}
+.close-sheet form{display:flex;justify-content:flex-end;gap:5px}
+.close-sheet button{padding:5px 8px;border:1px solid var(--line);border-radius:5px}
+.close-sheet [value="save"]{background:var(--selected);color:var(--selected-text)}
+@container (max-width:650px){.terminal-body{padding:15px 12px}.bar .restorer .label{display:none}}
+@media(max-width:700px){.review{padding:16px 12px}.canvas{min-height:470px}.lights{gap:4px;padding-inline:4px}.lights span{width:9px;height:9px}.lights-space{width:43px}.bar .tab{padding-inline:4px}}
+</style>
+</head>
+<body>
+<main class="review">
+  <header class="review-head">
+    <div><div class="eyebrow">BAILEY / 交互原型</div><h1>标签页嵌入</h1></div>
+    <div class="controls">
+      <div class="scenarios" role="group" aria-label="试用场景">
+        <button type="button" data-scene="original">原布局</button>
+        <button type="button" data-scene="vertical">上下嵌入</button>
+        <button type="button" data-scene="horizontal">左右嵌入</button>
+        <button type="button" data-scene="three">三个标签</button>
+      </div>
+      <button type="button" class="control" id="narrow" aria-pressed="false">窄窗口</button>
+      <button type="button" class="control" id="theme">浅色</button>
+      <button type="button" class="control" id="reset">重置</button>
+    </div>
+  </header>
+  <div class="canvas" id="canvas" aria-label="Bailey 模拟工作区">
+    <div class="system-lights" aria-hidden="true"><span class="lights"><span></span><span></span><span></span></span></div>
+    <div class="workbench" id="workbench">
+      <div class="lane" id="lane"></div>
+      <section class="terminal" aria-label="模拟终端">
+        <div class="bar"><button type="button" class="tab selected" id="terminal-tab" data-action="terminal"></button><div class="spacer"></div></div>
+        <div class="terminal-body" id="terminal-body" data-focus="terminal">
+          <p class="dim">Last login: Mon Dec 21 on ttys002</p>
+          <p><span class="prompt-mark">❯</span> <span class="project-name">Bailey</span> on <span class="branch-name">main</span> git status -sb</p>
+          <p class="dim">## main...origin/main [ahead 2]</p>
+          <p><span class="prompt-mark">❯</span> <span class="project-name">Bailey</span> on <span class="branch-name">main</span></p>
+          <div id="terminal-log"></div>
+          <form id="terminal-form"><span class="prompt-mark" aria-hidden="true">❯</span><input id="terminal-input" aria-label="模拟终端输入" spellcheck="false" autocomplete="off"></form>
+        </div>
+      </section>
+    </div>
+    <div class="all-closed" id="all-closed" hidden>没有打开的标签。可用下方快捷键重新打开工具。</div>
+    <div class="toast" id="toast" role="status" hidden></div>
+  </div>
+  <div class="review-foot">
+    <div class="guide"><p id="guide"></p><p id="feedback"></p><p id="focus-status" aria-live="polite"></p></div>
+    <div class="demo-keys" role="group" aria-label="模拟 Bailey 快捷键">
+      <button type="button" data-action="show" data-id="files">文件管理器 <kbd>⌘⇧E</kbd></button>
+      <button type="button" data-action="show" data-id="git">Git 管理器 <kbd>⌘⇧G</kbd></button>
+      <button type="button" data-action="cycle" title="下一个工作标签">下个工作标签 <kbd>⌘]</kbd></button>
+      <button type="button" data-action="close-current">关闭当前标签 <kbd>⌘W</kbd></button>
+    </div>
+  </div>
+  <details class="notes">
+    <summary>设计规则与原型边界</summary>
+    <ul>
+      <li>嵌入要明确操作：右键嵌入相邻标签，或拖到对方正文的「嵌入到这里」。普通放到标签栏不自动嵌入。</li>
+      <li>组合只有一个外层 Dock 标签，内层的标题只负责展开与收起。上下收起保留原位标题；左右收起让出整列，通过顶栏恢复。组合始终至少有一个面板展开。</li>
+      <li>左右摆放太窄会临时上下排列；空间足够后恢复左右，不丢原有比例。Git 的分支区与图谱仍各自折叠。</li>
+      <li>拆出不是关闭：保留文件选中、滚动位置和编辑内容。第三个标签可单独拆出，不必拆散另外两个。</li>
+      <li>工具快捷键展开并聚焦原面板。工作标签切换跳过纯工具组合；含 README.md 的组合只算一项。没有单独的内部关闭快捷键。</li>
+      <li>浏览器可能抢占 ⌘W 等组合键，点右侧同名按钮可以试同一操作。保存保护只模拟本页内的草稿；不读写项目文件、不执行终端命令。⌃Tab 的 MRU 预览、原生菜单、焦点和保存流程需在 App 中另验。</li>
+    </ul>
+  </details>
+</main>
+<div class="popover" id="menu" role="menu" aria-label="停靠操作" hidden></div>
+<dialog class="close-sheet" id="close-sheet" aria-labelledby="close-title">
+  <h2 id="close-title">README.md 有未保存的修改</h2>
+  <p>你可以取消关闭，或者先保存本页中的模拟草稿。</p>
+  <form method="dialog">
+    <button type="submit" value="cancel" autofocus>取消</button>
+    <button type="submit" value="discard">不保存</button>
+    <button type="submit" value="save">保存并关闭</button>
+  </form>
+</dialog>
+<script>
+const icons = {
+  folder:'<path d="M1.8 4h4l1.4 1.6h7v7.2H1.8z"/><path d="M1.8 6.9h12.4"/>',
+  branch:'<path d="M8 14V7m0 2L3.7 4.7m4.3 4.3 4.3-4.3"/><circle cx="3" cy="4" r="1"/><circle cx="13" cy="4" r="1"/>',
+  terminal:'<rect x="1.7" y="3" width="12.6" height="10" rx="1.6"/><path d="m4 6 2 2-2 2m4-1h3"/>',
+  file:'<path d="M4 1.8h5l3 3V14H4zM9 2v3h3M6 8h4m-4 2.5h4"/>',
+  embed:'<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M2 6.5h12m-6 0v7"/>',
+  down:'<path d="m4 6 4 4 4-4"/>', right:'<path d="m6 4 4 4-4 4"/>',
+  dots:'<circle cx="3" cy="8" r=".7"/><circle cx="8" cy="8" r=".7"/><circle cx="13" cy="8" r=".7"/>',
+  plus:'<path d="M8 3v10M3 8h10"/>', close:'<path d="m4 4 8 8m0-8-8 8"/>', check:'<path d="m3 8 3 3 7-7"/>',
+  sync:'<path d="M13 7a5 5 0 0 0-9-2L2.7 7m0-3v3h3m-2.7 2a5 5 0 0 0 9 2l1.3-2m0 3V9h-3"/>',
+  detach:'<path d="M8 3H3v10h10V8m-5 0 5-5m-4 0h4v4"/>',
+  horizontal:'<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M8 3v10"/>',
+  vertical:'<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 8h12"/>'
+};
+const ico = (name, css = '') => '<svg class="ico '+css+'" viewBox="0 0 16 16" aria-hidden="true">'+icons[name]+'</svg>';
+const lookup = (selector) => document.querySelector(selector);
+const byID = (id) => document.getElementById(id);
+const labels = {files:'文件管理器',git:'Git 管理器',readme:'README.md'};
+const panelIcons = {files:'folder',git:'branch',readme:'file'};
+const initialReadme = '# Bailey\n\n自由组装的 AI IDE。\n\nBailey 将终端、文件、Git 与浏览器放进同一个工作区。\n\n将标签拖到相邻区域，或通过右键菜单操作。\n';
+const sampleCommits = [
+  ['main','为停靠区保留原生视图','1a8b449','刚刚'],
+  ['','整理布局与焦点边界','c38aa72','22 分钟前'],
+  ['origin/main','同步文档与共享树行','ea41b3e','1 小时前'],
+  ['','改善文件树的键盘导航','2b4a690','2 小时前'],
+  ['','合并 Git 图谱的布局调整','863d1bf','昨天'],
+  ['','避免在切换工作区时抢焦点','76bb3fa','昨天'],
+  ['','精简标签栏的溢出处理','388ae6c','昨天'],
+  ['','保持编辑器选择与滚动位置','10a20a1','2 天前']
+];
+const repoTree = [
+  ['.github',[]],['Bailey',[['App',[]],['Git',[]],['UI',['WorkspaceDockView.swift']],['Workspace',['DockWorkspaceModel.swift']]]],
+  ['Bailey.xcodeproj',[]],['BaileyTests',[]],['Config',[]],
+  ['docs',[['features',['dock.md','git-graph.md']],'architecture.md','ui.md']],
+  'AGENTS.md','Makefile','README.md','README.en.md'
+];
+const treeData = [['TerminalLab',[]],['Bailey',repoTree],['Scratchpad',[]]];
+const canvas = byID('canvas');
+const workbench = byID('workbench');
+const lane = byID('lane');
+const menu = byID('menu');
+const closeSheet = byID('close-sheet');
+const panes = {};
+const scrollPositions = new Map();
+const expanded = new Set(['@Bailey','@Bailey/docs','@Bailey/docs/features']);
+let treeSelection = '@Bailey';
+let paneOrder = ['files','git'];
+let group = [];
+let collapsed = new Set();
+let requestedAxis = 'vertical';
+let actualAxis = 'vertical';
+let active = 'terminal';
+let recentMember = 'files';
+let gitFocus = null;
+let treeCursor = '@Bailey';
+let terminalOpen = true;
+let closeRequest = null;
+let narrow = false;
+let lastMenuAnchor = null;
+let menuReturnFocus = null;
+let dragSource = null;
+let dividerDrag = null;
+let readmeDirty = false;
+let savedReadme = initialReadme;
+let toastTimer;
+let sizes = {vertical:{}, horizontal:{}};
+
+function makeElement(tag, css) {
+  const element = document.createElement(tag);
+  element.className = css;
+  return element;
+}
+
+function button(action, panel, label, content, css = '') {
+  return '<button type="button" data-action="'+action+'"'+(panel?' data-id="'+panel+'"':'')+
+    ' class="'+css+'" aria-label="'+label+'" title="'+label+'">'+content+'</button>';
+}
+
+function appButton(action, panel, label, picture, css = 'icon-btn') {
+  return button(action,panel,label,ico(picture),css);
+}
+
+function lightsSpace() {
+  return '<span class="lights-space" aria-hidden="true"></span>';
+}
+
+function titleOf(panel) {
+  return labels[panel]+(panel === 'readme' && readmeDirty ? ' •' : '');
+}
+
+function memberTitle(panel, disclosure) {
+  const isClosed = collapsed.has(panel);
+  const title = titleOf(panel);
+  return '<button type="button" class="'+(disclosure?'fold':'tab selected')+
+    '" data-action="'+(disclosure?'collapse':'focus')+'" data-id="'+panel+'"' +
+    (disclosure?' aria-expanded="'+!isClosed+'" aria-controls="content-'+panel+'"':' draggable="true"')+
+    '>'+ (disclosure?ico(isClosed?'right':'down','disclose'):'')+
+    ico(panelIcons[panel],'title-icon')+'<span class="label">'+title+'</span></button>';
+}
+
+function renderTree() {
+  const tree = panes.files.querySelector('.tree');
+  const scroll = tree.parentElement.scrollTop;
+  const restore = document.activeElement?.dataset.path;
+  function renderRows(entries, parent = '@', depth = 0) {
+    return entries.map((entry,index) => {
+      const folder = Array.isArray(entry);
+      const name = folder ? entry[0] : entry;
+      const path = parent + name;
+      const isOpen = expanded.has(path);
+      const hasChildren = folder && entry[1].length>0;
+      return '<button type="button" data-action="tree" data-path="'+path+'" class="tree-row '+(!depth?'root':'')+
+        '" role="treeitem" aria-level="'+(depth+1)+'" aria-selected="'+(treeSelection===path)+'"'+
+        (hasChildren?' aria-expanded="'+isOpen+'"':'')+' style="--indent:'+depth+'">'+
+        (hasChildren?ico(isOpen?'down':'right','chev'):'<span class="slot"></span>')+
+        ico(folder?'folder':'file',folder?'folder':'file')+'<span class="tree-label">'+name+'</span>'+
+        (!depth?'<kbd>⌘'+(index+1)+'</kbd>':'')+'</button>'+
+        (isOpen&&hasChildren?renderRows(entry[1],path+'/',depth+1):'');
+    }).join('');
+  }
+  tree.innerHTML = renderRows(treeData);
+  tree.parentElement.scrollTop = scroll;
+  if (restore) Array.from(tree.children).find((row)=>row.dataset.path===restore)?.focus({preventScroll:true});
+}
+
+function makePanes() {
+  Object.keys(labels).forEach((panel) => {
+    const section = makeElement('section','panel member');
+    section.dataset.panel = panel;
+    section.setAttribute('aria-label',labels[panel]);
+    section.innerHTML = '<div data-panel-header></div><div class="body" id="content-'+panel+'" data-focus="'+panel+'"></div><div class="drag-here" aria-hidden="true"><span>嵌入到这里</span></div>';
+    panes[panel] = section;
+  });
+  panes.files.querySelector('.body').innerHTML = '<div class="tree" role="tree" aria-label="项目文件"></div>';
+  panes.git.querySelector('.body').innerHTML = '<div class="git-regions">'+
+    '<section class="git-section changes"><button type="button" class="git-header" data-action="git-section" aria-expanded="true" aria-controls="git-changes">main <span class="upstream">origin/main <span class="badge">↑2</span></span></button>'+
+    '<div class="git-content" id="git-changes"><div class="commit-form"><input aria-label="提交说明" placeholder="提交说明" spellcheck="false"><button type="button" disabled aria-label="提交（仅演示）">'+ico('check')+'</button></div><div class="clean">'+ico('sync')+'工作区干净，尚有同步待完成</div></div></section>'+
+    '<section class="git-section graph"><button type="button" class="git-header" data-action="git-section" aria-expanded="true" aria-controls="git-graph">Git 图谱 <span class="badge">30</span></button><div class="git-content commits" id="git-graph">'+
+    sampleCommits.map(([ref,title,hash,time]) => '<button type="button" class="commit" data-action="commit" aria-pressed="false"><span class="track"></span><span class="commit-detail"><span class="commit-title">'+
+      (ref?'<span class="ref">'+ico('branch')+' '+ref+'</span>':'')+'<span class="truncate">'+title+'</span></span><span class="commit-meta"><span>'+hash+'</span><span class="truncate">Bailey</span><time>'+time+'</time></span></span></button>').join('')+
+    '</div></section></div>';
+  panes.readme.querySelector('.body').innerHTML = '<div class="editor"><textarea id="readme-editor" spellcheck="false" aria-label="README.md 编辑区"></textarea><div class="loc">Markdown　UTF-8</div></div>';
+  panes.readme.querySelector('textarea').value = savedReadme;
+  lane.append(panes.files);
+  renderTree();
+  byID('terminal-tab').innerHTML = ico('terminal')+'<span class="label">Bailey | main</span>';
+}
+
+function updateActive(panel) {
+  active = panel;
+  if (group.includes(panel)) recentMember = panel;
+  Object.entries(panes).forEach(([name,element]) => {
+    element.classList.toggle('is-active', name===active&&!collapsed.has(name));
+    element.querySelector('.tab')?.classList.toggle('active',name===active&&!collapsed.has(name));
+  });
+  byID('terminal-tab').classList.toggle('active', active==='terminal');
+  lookup('.tab.group')?.classList.toggle('active',group.includes(active));
+  refreshFocusStatus();
+}
+
+function updatePanel(panel, style, lightSpace) {
+  const element = panes[panel];
+  const header = element.querySelector('[data-panel-header]');
+  const closed = collapsed.has(panel);
+  const disclosure = style==='member';
+  header.className = disclosure?'section-heading':'bar';
+  header.hidden = style==='hidden';
+  element.hidden = style==='hidden';
+  element.classList.toggle('is-collapsed',closed);
+  element.querySelector('.body').hidden = closed;
+  header.innerHTML = (lightSpace?lightsSpace():'')+memberTitle(panel,disclosure)+
+    (disclosure?'':'<span class="spacer"></span>'+appButton('menu',panel,labels[panel]+'的停靠操作','dots'));
+}
+
+function applyWeights() {
+  lane.querySelectorAll('[data-layout-key]').forEach((element) => {
+    element.style.setProperty('--weight',100*(sizes[actualAxis][element.dataset.layoutKey]??1));
+  });
+}
+
+function paint() {
+  const focused = document.activeElement;
+  Object.values(panes).forEach((pane)=>pane.querySelectorAll('.body,.git-content,textarea').forEach((element)=>{
+    if (element.isConnected&&!element.closest('[hidden]')) scrollPositions.set(element,[element.scrollLeft,element.scrollTop]);
+  }));
+  const horizontal = requestedAxis==='horizontal';
+  workbench.style.setProperty('--lane',!paneOrder.length?'0%':!terminalOpen?'100%':horizontal?'68%':narrow?'54%':'30%');
+  lane.hidden = !paneOrder.length;
+  lookup('.terminal').hidden = !terminalOpen;
+  byID('terminal-tab').parentElement.classList.toggle('first-bar',!paneOrder.length);
+  lookup('.system-lights').hidden = !paneOrder.length&&!terminalOpen;
+  byID('all-closed').hidden = Boolean(paneOrder.length||terminalOpen);
+  const minimumWidth = paneOrder.length * 265;
+  actualAxis = horizontal&&lane.clientWidth>=minimumWidth ? 'horizontal':'vertical';
+  const outer = makeElement('div','arrangement area '+actualAxis);
+  const container = group.length ? makeElement('section','collection member') : null;
+  const members = group.length ? makeElement('div','arrangement '+actualAxis) : null;
+  if (container) {
+    container.setAttribute('aria-label','嵌入组合');
+    const first = group.includes(paneOrder[0]);
+    const title = group.map((panel)=>({files:'文件',git:'Git',readme:'README.md'}[panel])).join(' · ');
+    const bar = makeElement('div','bar');
+    const restorers = actualAxis==='horizontal' ? group.filter((panel)=>collapsed.has(panel)) : [];
+    bar.innerHTML = (first?lightsSpace():'')+
+      button('focus-group','',title,ico('embed')+'<span class="label">'+title+'</span>'+
+        (group.includes('readme')?'<span class="dirty-mark" aria-label="有未保存的编辑" '+(readmeDirty?'':'hidden')+'>•</span>':''),'tab group selected')+
+      '<div class="spacer"></div><div class="restorers">'+restorers.map((panel)=>
+        button('collapse',panel,'展开'+labels[panel],ico('right')+ico(panelIcons[panel])+'<span class="label">'+labels[panel]+'</span>','restorer')
+          .replace(' data-action=', ' aria-expanded="false" aria-controls="content-'+panel+'" data-action=')).join('')+'</div>'+
+      appButton('menu','group','组合的停靠操作','dots')+
+      (!paneOrder.includes('readme')?appButton('add','','嵌入 README.md','plus'):'');
+    container.append(bar);
+    const memberNodes = group.map((panel) => {
+      const compact = collapsed.has(panel)&&actualAxis==='horizontal';
+      updatePanel(panel,compact?'hidden':'member');
+      panes[panel].dataset.layoutKey = panel;
+      return panes[panel];
+    }).filter((element)=>!element.hidden);
+    fillArrangement(members,memberNodes);
+    container.append(members);
+    container.dataset.layoutKey = 'collection';
+  }
+  const outerNodes = [];
+  for (const [index,panel] of paneOrder.entries()) {
+    if (group.includes(panel)) {
+      if (!outerNodes.includes(container)) outerNodes.push(container);
+    } else {
+      updatePanel(panel,'normal',index===0);
+      panes[panel].dataset.layoutKey = panel;
+      outerNodes.push(panes[panel]);
+    }
+  }
+  fillArrangement(outer,outerNodes);
+  lane.replaceChildren(outer);
+  updateActive(active);
+  applyWeights();
+  scrollPositions.forEach(([left,top],element) => {
+    if (element.isConnected&&!element.closest('[hidden]')) {
+      element.scrollLeft=left;
+      element.scrollTop=top;
+    }
+  });
+  if (focused?.isConnected&&!focused.closest('[hidden]')) focused.focus?.({preventScroll:true});
+  refreshReview();
+}
+
+function fillArrangement(arrangement,nodes) {
+  nodes.forEach((element,index) => {
+    if (index) {
+      const previous = nodes[index-1];
+      const fixed = previous.classList.contains('is-collapsed')||element.classList.contains('is-collapsed');
+      const divider = makeElement('div',fixed?'divider readonly-divider':'divider');
+      if (!fixed) {
+        divider.setAttribute('role','separator');
+        divider.setAttribute('aria-orientation',actualAxis==='horizontal'?'vertical':'horizontal');
+        divider.setAttribute('aria-label','调整相邻面板比例');
+        divider.tabIndex = 0;
+      }
+      arrangement.append(divider);
+    }
+    arrangement.append(element);
+  });
+}
+
+function refreshReview() {
+  const preset = !group.length?(paneOrder.length===2?'original':''):group.length===3?'three':requestedAxis;
+  document.querySelectorAll('[data-scene]').forEach((element) => element.setAttribute('aria-pressed',element.dataset.scene===preset));
+  byID('narrow').setAttribute('aria-pressed',narrow);
+  byID('guide').innerHTML = !group.length?
+    '<strong>试试嵌入：</strong>右键一个标签，或拖到另一个面板正文；也可直接选上面的场景。':
+    '<strong>试试焦点：</strong>收起 Git，再按 ⌘⇧G 或点右侧「Git 管理器」，然后试 ↑ / ↓。';
+  byID('feedback').textContent = requestedAxis!==actualAxis?'空间不足：临时改为上下排列，变宽后恢复左右。':
+    group.length?'一个 Dock 标签，内部标题只管折叠；右键标题可拆出。':
+    '未组合的工具各自保留原来的 Dock 标签。';
+  refreshFocusStatus();
+}
+
+function isVisible(element) {
+  return Boolean(element?.isConnected && !element.closest('[hidden]') && element.getClientRects().length);
+}
+
+function refreshFocusStatus() {
+  const focused = document.activeElement;
+  const owner = focused?.closest('[data-focus]')?.dataset.focus;
+  const description = owner==='git' ? focused.closest('#git-graph')?'Git 图谱':'Git 工作区'
+    : ({files:'文件树',readme:'README.md 编辑器',terminal:'终端'}[owner] ?? '未进入正文');
+  const outer = group.includes(active) ? lookup('.tab.group .label')?.textContent : labels[active] ?? (active==='terminal'?'Bailey | main':'无');
+  const status = '当前标签：'+outer+'　·　键盘焦点：'+description;
+  if (byID('focus-status').textContent!==status) byID('focus-status').textContent=status;
+}
+
+function focusPanel(panel) {
+  if (panel==='terminal') {
+    if (!terminalOpen) return;
+    byID('terminal-input').focus();
+    return;
+  }
+  if (!paneOrder.includes(panel)) return;
+  const element = panes[panel];
+  if (panel==='files') {
+    const rows = [...element.querySelectorAll('.tree-row')];
+    (rows.find((row)=>row.dataset.path===treeCursor)??rows.find((row)=>row.dataset.path===treeSelection)??rows[0])?.focus();
+  } else if (panel==='git') {
+    const target = [gitFocus,element.querySelector('.commit[aria-pressed="true"]'),
+      element.querySelector('.commit'),element.querySelector('.commit-form input'),
+      element.querySelector('.git-header')].find(isVisible);
+    target?.focus();
+  } else {
+    element.querySelector('textarea').focus();
+  }
+}
+
+function focusGroup() {
+  focusPanel(group.find((panel)=>panel===recentMember&&!collapsed.has(panel)) ??
+    group.find((panel)=>!collapsed.has(panel)));
+}
+
+function showPanel(panel) {
+  if (!paneOrder.includes(panel)) {
+    paneOrder.push(panel);
+    paint();
+  } else if (collapsed.delete(panel)) {
+    paint();
+  }
+  focusPanel(panel);
+}
+
+function workTabs() {
+  const result = [];
+  for (const panel of paneOrder) {
+    if (group.includes(panel)) {
+      if (group.includes('readme')&&!result.includes('group')) result.push('group');
+    } else if (panel==='readme') result.push(panel);
+  }
+  if (terminalOpen) result.push('terminal');
+  return result;
+}
+
+function selectWorkTab(direction,index) {
+  const tabs = workTabs();
+  if (!tabs.length) return;
+  const current = tabs.indexOf(group.includes(active)?'group':active);
+  const target = index===undefined ? tabs[current<0 ? (direction<0?tabs.length-1:0) : (current+direction+tabs.length)%tabs.length] : tabs[index];
+  if (target==='group') focusGroup();
+  else if (target) focusPanel(target);
+}
+
+function inform(message) {
+  const toast = byID('toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>{toast.hidden=true},2650);
+}
+
+function useScene(scene) {
+  paneOrder = scene==='three'?['files','git','readme']:['files','git'];
+  group = scene==='original'?[]:[...paneOrder];
+  requestedAxis = scene==='horizontal'?'horizontal':'vertical';
+  terminalOpen = true;
+  collapsed.clear();
+  sizes = {vertical:{files:1.1,git:1.35,readme:1},horizontal:{}};
+  if (!paneOrder.includes(active)&&active!=='terminal') active = 'terminal';
+  paint();
+}
+
+function setAxis(axis) {
+  requestedAxis = axis;
+  paint();
+}
+
+function embed(source,target,axis) {
+  if (source===target||!paneOrder.includes(source)||!paneOrder.includes(target)) return;
+  if (group.includes(source)&&group.includes(target)) return;
+  const memberSet = new Set([...group,source,target]);
+  group = paneOrder.filter((panel)=>memberSet.has(panel));
+  setAxis(axis);
+  inform('已嵌入同一组合');
+}
+
+function collapse(panel) {
+  if (!group.includes(panel)) return;
+  const focused = document.activeElement;
+  const keyboardOnHeading = focused?.dataset.action==='collapse';
+  let handoff = null;
+  if (collapsed.has(panel)) {
+    collapsed.delete(panel);
+  } else {
+    const remaining = group.filter((item)=>item!==panel&&!collapsed.has(item));
+    if (!remaining.length) {
+      inform('组合内至少保留一个展开的面板');
+      return;
+    }
+    collapsed.add(panel);
+    if (active===panel) {
+      active = remaining[0];
+      if (focused?.closest('[data-focus]')?.dataset.focus===panel) handoff = active;
+    }
+  }
+  paint();
+  if (handoff) focusPanel(handoff);
+  else if (keyboardOnHeading) {
+    const next = collapsed.has(panel)&&actualAxis==='horizontal'
+      ? lookup('.restorer[data-id="'+panel+'"]') : panes[panel].querySelector('.fold');
+    next?.focus({preventScroll:true});
+  }
+}
+
+function detach(panel) {
+  const remaining = group.filter((item)=>panel&&item!==panel);
+  group.filter((item)=>!remaining.includes(item)||remaining.length<2).forEach((item)=>collapsed.delete(item));
+  group = remaining.length>=2?remaining:[];
+  paint();
+  if (active===panel || !panel) focusPanel(active);
+  inform(panel?'已拆出'+labels[panel]+'，内容仍在':'已拆回独立分屏');
+}
+
+function addReadme() {
+  if (!paneOrder.includes('readme')) paneOrder.push('readme');
+  if (group.length&&!group.includes('readme')) group.push('readme');
+  paint();
+  inform('可编辑 README.md，再拆出以检查内容是否保留');
+}
+
+function requestClose(target) {
+  if (!target || closeSheet.open) return;
+  const items = target==='group'?[...group]:
+    (target==='terminal'&&terminalOpen)||paneOrder.includes(target)?[target]:[];
+  if (!items.length) return;
+  if (items.includes('readme')&&readmeDirty) {
+    closeRequest = items;
+    closeSheet.returnValue = 'cancel';
+    closeSheet.showModal();
+  } else commitClose(items);
+}
+
+function commitClose(items) {
+  const members = new Set(items);
+  const closedActive = members.has(active);
+  paneOrder = paneOrder.filter((panel)=>!members.has(panel));
+  group = group.filter((panel)=>!members.has(panel));
+  items.forEach((panel)=>collapsed.delete(panel));
+  if (members.has('terminal')) terminalOpen = false;
+  if (closedActive) active = paneOrder.find((panel)=>!collapsed.has(panel)) ?? (terminalOpen?'terminal':null);
+  paint();
+  if (closedActive&&active) focusPanel(active);
+  inform(items.length>1?'已关闭整个组合':'已关闭标签');
+}
+
+function resolveClose() {
+  const request = closeRequest;
+  closeRequest = null;
+  if (!request || !['save','discard'].includes(closeSheet.returnValue)) return;
+  const editor = panes.readme.querySelector('textarea');
+  if (closeSheet.returnValue==='save') savedReadme = editor.value;
+  else editor.value = savedReadme;
+  readmeDirty = false;
+  commitClose(request);
+}
+
+function hideMenu(restore = false) {
+  if (menu.hidden) return;
+  menu.hidden = true;
+  if (restore) (isVisible(menuReturnFocus)?menuReturnFocus:lastMenuAnchor)?.focus({preventScroll:true});
+  lastMenuAnchor = null;
+  menuReturnFocus = null;
+  refreshFocusStatus();
+}
+
+function showMenu(anchor,panel,at) {
+  lastMenuAnchor = anchor;
+  menuReturnFocus = document.activeElement;
+  const actions = [];
+  const action = (name,label,icon,id = panel) =>
+    button(name,id,label,ico(icon)+label).replace(' type="button"', ' type="button" role="menuitem"');
+  if (panel==='group'||group.includes(panel)) {
+    if (panel!=='group') {
+      actions.push(action('collapse',collapsed.has(panel)?'展开此面板':'收起此面板',collapsed.has(panel)?'right':'down'));
+      actions.push(action('detach','拆出为独立分屏','detach'));
+      actions.push('<hr>');
+    }
+    actions.push(action('axis','上下排列'+(requestedAxis==='vertical'?' ✓':''),'vertical','vertical'));
+    actions.push(action('axis','左右排列'+(requestedAxis==='horizontal'?' ✓':''),'horizontal','horizontal'));
+    if (!paneOrder.includes('readme')) actions.push(action('add','加入 README.md','plus',''));
+    actions.push('<hr>',action('detach','拆散组合（保留所有标签）','detach',''));
+    if (panel==='group') actions.push(action('close-target','关闭整个组合','close'));
+  } else {
+    const other = paneOrder.find((item)=>item!==panel);
+    if (other) {
+      actions.push(action('embed-v','与相邻标签上下嵌入','vertical'));
+      actions.push(action('embed-h','与相邻标签左右嵌入','horizontal'));
+    }
+    actions.push(action('close-target','关闭标签','close'));
+  }
+  if (!actions.length) return;
+  menu.innerHTML = actions.join('');
+  menu.dataset.target = panel==='group'||!group.includes(panel)?panel:'';
+  menu.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  const left = at ? at.clientX : rect.left;
+  const top = at ? at.clientY : rect.bottom+4;
+  menu.style.left = Math.max(8,Math.min(left,innerWidth-menu.offsetWidth-8))+'px';
+  menu.style.top = Math.max(8,Math.min(top,innerHeight-menu.offsetHeight-8))+'px';
+  menu.querySelector('button').focus({preventScroll:true});
+}
+
+function panelTarget(panel) {
+  const index = paneOrder.indexOf(panel);
+  return paneOrder[index===0?1:index-1];
+}
+
+function clickAction(event) {
+  const element = event.target.closest('button');
+  if (!element || closeSheet.contains(element)) return;
+  const {action,id,path,scene} = element.dataset;
+  if (action!=='menu') hideMenu(menu.contains(element));
+  if (scene) useScene(scene);
+  switch (action) {
+    case 'focus': case 'show': showPanel(id); break;
+    case 'focus-group': focusGroup(); break;
+    case 'terminal': focusPanel('terminal'); break;
+    case 'collapse': collapse(id); break;
+    case 'cycle': selectWorkTab(1); break;
+    case 'close-current': requestClose(group.includes(active)?'group':active); break;
+    case 'close-target': requestClose(id); break;
+    case 'menu': showMenu(element,id); break;
+    case 'axis': setAxis(id); break;
+    case 'detach': detach(id); break;
+    case 'add': addReadme(); break;
+    case 'embed-v': embed(id,panelTarget(id),'vertical'); break;
+    case 'embed-h': embed(id,panelTarget(id),'horizontal'); break;
+    case 'tree':
+      treeSelection=path;
+      if (element.hasAttribute('aria-expanded')) {
+        if (expanded.has(path)) expanded.delete(path); else expanded.add(path);
+      }
+      renderTree();
+      break;
+    case 'git-section': {
+      const details = byID(element.getAttribute('aria-controls'));
+      details.hidden = !details.hidden;
+      element.setAttribute('aria-expanded',!details.hidden);
+      element.parentElement.classList.toggle('closed',details.hidden);
+      break;
+    }
+    case 'commit':
+      document.querySelectorAll('.commit').forEach((commit)=>commit.setAttribute('aria-pressed',commit===element));
+      break;
+  }
+  if (element.id==='narrow') {
+    narrow=!narrow;
+    canvas.classList.toggle('narrow',narrow);
+    paint();
+  }
+  if (element.id==='theme') {
+    const light = document.documentElement.dataset.theme==='dark';
+    document.documentElement.dataset.theme=light?'light':'dark';
+    element.textContent=light?'深色':'浅色';
+  }
+  if (element.id==='reset') {
+    narrow=false;
+    canvas.classList.remove('narrow');
+    active='terminal';
+    useScene('original');
+    inform('已还原停靠布局；正文状态保留');
+  }
+}
+
+function dividerData(divider) {
+  const first=divider.previousElementSibling;
+  const second=divider.nextElementSibling;
+  const horizontal=divider.parentElement.classList.contains('horizontal');
+  const size=(element)=>horizontal?element.offsetWidth:element.offsetHeight;
+  return {divider,first,second,horizontal,firstSize:size(first),secondSize:size(second)};
+}
+
+function resizePair(data,delta) {
+  const {first,second,horizontal,firstSize,secondSize}=data;
+  const total=firstSize+secondSize;
+  const minimum=horizontal?154:64;
+  if (total<=minimum*2) return;
+  const position=Math.max(minimum,Math.min(total-minimum,firstSize+delta));
+  const weights=sizes[actualAxis];
+  const firstKey=first.dataset.layoutKey;
+  const secondKey=second.dataset.layoutKey;
+  const totalWeight=(weights[firstKey]??1)+(weights[secondKey]??1);
+  weights[firstKey]=totalWeight*position/total;
+  weights[secondKey]=totalWeight-weights[firstKey];
+  applyWeights();
+}
+
+function stopDrag() {
+  dragSource=null;
+  Object.values(panes).forEach((pane)=>pane.classList.remove('drag-source','drop-ready','drop-target'));
+}
+
+makePanes();
+active='files';
+useScene('vertical');
+document.addEventListener('click',clickAction);
+document.addEventListener('focusin',(event)=>{
+  const target=event.target.closest('[data-focus]');
+  if (target) {
+    if (target.dataset.focus==='files'&&event.target.dataset.path) treeCursor=event.target.dataset.path;
+    if (target.dataset.focus==='git'&&event.target.matches('.commit,.commit-form input')) gitFocus=event.target;
+    updateActive(target.dataset.focus);
+  } else refreshFocusStatus();
+});
+document.addEventListener('focusout',()=>queueMicrotask(refreshFocusStatus));
+document.addEventListener('contextmenu',(event)=>{
+  const tab=event.target.closest('.tab[data-id],.tab.group,.fold,.restorer');
+  if (tab) {
+    event.preventDefault();
+    showMenu(tab,tab.dataset.id||'group',event);
+  }
+});
+document.addEventListener('pointerdown',(event)=>{
+  if (!menu.hidden&&!menu.contains(event.target)&&!event.target.closest('[data-action="menu"]')) hideMenu();
+  if (event.button===0 && event.target.closest('.fold,.restorer,[data-action="close-current"]') &&
+    document.activeElement?.closest('[data-focus]')) event.preventDefault();
+  const divider=event.target.closest('[role="separator"]');
+  if (!divider||event.button!==0) return;
+  dividerDrag=dividerData(divider);
+  dividerDrag.start=dividerDrag.horizontal?event.clientX:event.clientY;
+  dividerDrag.pointer=event.pointerId;
+  divider.classList.add('dragging');
+  divider.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+document.addEventListener('pointermove',(event)=>{
+  if (!dividerDrag||dividerDrag.pointer!==event.pointerId) return;
+  resizePair(dividerDrag,(dividerDrag.horizontal?event.clientX:event.clientY)-dividerDrag.start);
+});
+for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+  document.addEventListener(type,(event)=>{
+    if (!dividerDrag||dividerDrag.pointer!==event.pointerId) return;
+    dividerDrag.divider.classList.remove('dragging');
+    dividerDrag=null;
+  });
+}
+document.addEventListener('dblclick',(event)=>{
+  const divider=event.target.closest('[role="separator"]');
+  if (!divider) return;
+  const {first,second}=dividerData(divider);
+  delete sizes[actualAxis][first.dataset.layoutKey];
+  delete sizes[actualAxis][second.dataset.layoutKey];
+  applyWeights();
+});
+document.addEventListener('keydown',(event)=>{
+  if (closeSheet.open) return;
+  if (event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.isComposing) {
+    const key = event.key.toLowerCase();
+    if (event.shiftKey&&(key==='e'||key==='g')) {
+      event.preventDefault();
+      hideMenu();
+      showPanel(key==='e'?'files':'git');
+      return;
+    }
+    if (!event.shiftKey&&key==='w') {
+      event.preventDefault();
+      const target = !menu.hidden&&menu.dataset.target || (group.includes(active)?'group':active);
+      hideMenu(true);
+      requestClose(target);
+      return;
+    }
+    if (!event.shiftKey&&['[',']','1','2','3','4','5','6','7','8','9'].includes(key)) {
+      event.preventDefault();
+      hideMenu();
+      if (key==='['||key===']') selectWorkTab(key==='['?-1:1);
+      else selectWorkTab(0,Number(key)-1);
+      return;
+    }
+  }
+  if (event.key==='Escape') {
+    hideMenu(true);
+    stopDrag();
+    return;
+  }
+  if (!menu.hidden&&menu.contains(event.target)&&['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
+    const items=[...menu.querySelectorAll('button')];
+    const index=items.indexOf(event.target);
+    const next=event.key==='Home'?0:event.key==='End'?items.length-1:
+      (index+items.length+(event.key==='ArrowDown'?1:-1))%items.length;
+    items[next]?.focus();
+    event.preventDefault();
+    return;
+  }
+  if (!menu.hidden && event.key==='Tab') hideMenu(true);
+  const row = event.target.closest('.tree-row,.commit');
+  if (row&&['ArrowUp','ArrowDown','Home','End'].includes(event.key)&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey) {
+    const rows = [...row.parentElement.querySelectorAll('button')];
+    const index = rows.indexOf(row);
+    const next = event.key==='Home'?0:event.key==='End'?rows.length-1:
+      Math.max(0,Math.min(rows.length-1,index+(event.key==='ArrowDown'?1:-1)));
+    rows[next]?.focus();
+    event.preventDefault();
+    return;
+  }
+  const separator=event.target.closest('[role="separator"]');
+  if (!separator) return;
+  const data=dividerData(separator);
+  const keys=data.horizontal?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown'];
+  if (!keys.includes(event.key)) return;
+  resizePair(data,event.key===keys[0]?-18:18);
+  event.preventDefault();
+});
+document.addEventListener('dragstart',(event)=>{
+  const tab=event.target.closest('.tab[draggable]');
+  const source=tab?.dataset.id;
+  if (!source||!paneOrder.includes(source)) return;
+  dragSource=source;
+  event.dataTransfer.effectAllowed='move';
+  event.dataTransfer.setData('text/plain',labels[source]);
+  panes[source].classList.add('drag-source');
+  paneOrder.filter((panel)=>panel!==source&&!(group.includes(source)&&group.includes(panel)))
+    .forEach((panel)=>panes[panel].classList.add('drop-ready'));
+});
+document.addEventListener('dragover',(event)=>{
+  const target=event.target.closest('.drop-ready .drag-here');
+  if (!target||!dragSource) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect='move';
+  target.parentElement.classList.add('drop-target');
+});
+document.addEventListener('dragleave',(event)=>{
+  const target=event.target.closest('.drop-ready .drag-here');
+  if (target&&!target.contains(event.relatedTarget)) target.parentElement.classList.remove('drop-target');
+});
+document.addEventListener('drop',(event)=>{
+  const target=event.target.closest('.drop-ready .drag-here');
+  if (!target||!dragSource) return;
+  event.preventDefault();
+  const source=dragSource;
+  stopDrag();
+  embed(source,target.parentElement.dataset.panel,requestedAxis);
+});
+document.addEventListener('dragend',stopDrag);
+closeSheet.addEventListener('close',resolveClose);
+panes.readme.querySelector('textarea').addEventListener('input',(event)=>{
+  readmeDirty=event.target.value!==savedReadme;
+  const label=panes.readme.querySelector('[data-panel-header] .label');
+  if (label) label.textContent=titleOf('readme');
+  const mark=lookup('.tab.group .dirty-mark');
+  if (mark) mark.hidden=!readmeDirty;
+});
+byID('terminal-form').addEventListener('submit',(event)=>{
+  event.preventDefault();
+  const input=byID('terminal-input');
+  if (!input.value.trim()) return;
+  const entry=makeElement('p','dim');
+  entry.textContent='❯ '+input.value+'  ·  模拟输入，未执行';
+  byID('terminal-log').append(entry);
+  input.value='';
+  byID('terminal-body').scrollTop=byID('terminal-body').scrollHeight;
+});
+let lastCanvasWidth=canvas.clientWidth;
+new ResizeObserver(()=>{
+  const width=canvas.clientWidth;
+  if (width===lastCanvasWidth) return;
+  lastCanvasWidth=width;
+  if (requestedAxis==='horizontal') paint();
+}).observe(canvas);
+</script>
+</body>
+</html>

@@ -151,12 +151,14 @@ struct RecentCommitsView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private let keyboardOwner: TreeKeyboardOwner
+    private let isPresented: Bool
     private let loadCommitMessage: (Commit) async -> String?
     @State private var commitMessages: [String: String] = [:]
     @State private var messageRowHeights: [String: CGFloat] = [:]
     private let isKeyboardActive: Bool
     private let isPointerReading: () -> Bool
     private let isCurrentTarget: () -> Bool
+    private let requestKeyboardForPointer: () -> Bool
     private let onKeyboardFocused: () -> Void
     private let onKeyboardAttached: () -> Void
 
@@ -265,10 +267,12 @@ struct RecentCommitsView: View {
         canCreateWorktree: @escaping (Reference) -> Bool,
         createWorktree: @escaping (Reference, Commit) -> Void,
         keyboardOwner: TreeKeyboardOwner,
+        isPresented: Bool = true,
         loadCommitMessage: @escaping (Commit) async -> String?,
         isKeyboardActive: Bool,
         isPointerReading: @escaping () -> Bool,
         isCurrentTarget: @escaping () -> Bool,
+        requestKeyboardForPointer: @escaping () -> Bool,
         onKeyboardFocused: @escaping () -> Void,
         onKeyboardAttached: @escaping () -> Void
     ) {
@@ -321,10 +325,12 @@ struct RecentCommitsView: View {
         self.canCreateWorktree = canCreateWorktree
         self.createWorktree = createWorktree
         self.keyboardOwner = keyboardOwner
+        self.isPresented = isPresented
         self.loadCommitMessage = loadCommitMessage
         self.isKeyboardActive = isKeyboardActive
         self.isPointerReading = isPointerReading
         self.isCurrentTarget = isCurrentTarget
+        self.requestKeyboardForPointer = requestKeyboardForPointer
         self.onKeyboardFocused = onKeyboardFocused
         self.onKeyboardAttached = onKeyboardAttached
     }
@@ -384,12 +390,15 @@ struct RecentCommitsView: View {
                         if focusedRowID == nil, !isPointerReading() { focusedRowID = keyboardRows.first?.id }
                         onKeyboardFocused()
                     }
-                }, onAttachedToWindow: onKeyboardAttached,
+                }, onAttachedToWindow: {
+                    keyboardOwner.view?.setAccessibilityIdentifier("bailey.git.graph.keyboard")
+                    onKeyboardAttached()
+                },
                 onEditCommand: performSelectionCommand,
                 canEditCommand: { isKeyboardActive && canPerformSelectionCommand($0) })
         }
-        .task(id: key) {
-            guard !displayCache.isPrepared(for: key) else { return }
+        .task(id: isPresented ? key : nil) {
+            guard isPresented, !displayCache.isPrepared(for: key) else { return }
             if let prepared = await GraphDisplayCache.prepare(key, previous: displayCache),
                !Task.isCancelled {
                 displayCache = prepared
@@ -899,8 +908,8 @@ struct RecentCommitsView: View {
         case .commit(let expanded):
             commitRow(commit, graph: layout, gutter: gutter, spacing: spacing, expanded: expanded,
                       inHeadHistory: graph.knownHeadHistory.contains(commit.hash))
-                .task(id: expanded) {
-                    guard expanded, commit.stash == nil, commit.worktree == nil,
+                .task(id: expanded && isPresented) {
+                    guard expanded, isPresented, commit.stash == nil, commit.worktree == nil,
                           commitMessages[commit.hash] == nil else { return }
                     let message = await loadCommitMessage(commit)
                     guard !Task.isCancelled, isCurrentTarget(), expandedCommitIDs.contains(commit.id) else { return }
@@ -1078,7 +1087,7 @@ struct RecentCommitsView: View {
 
     private func focusRow(_ id: String) {
         focusedRowID = id
-        if isKeyboardActive {
+        if isKeyboardActive || requestKeyboardForPointer() {
             onKeyboardFocused()
             keyboardOwner.focus()
         }

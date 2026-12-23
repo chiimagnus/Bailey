@@ -82,6 +82,7 @@ final class Project: nonisolated Identifiable {
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
     @ObservationIgnored var onClosedTab: ((ClosedTab) -> Void)?
     private(set) var isClosingPanels = false
+    @ObservationIgnored private var pendingExitedSessions: Set<UUID> = []
     init(customDirectory: String, sshHost: String? = nil, pinnedFile: String? = nil,
          customName: String? = nil, layout: DockWindowLayout) {
         self.customDirectory = customDirectory
@@ -89,6 +90,7 @@ final class Project: nonisolated Identifiable {
         self.sshHost = sshHost
         self.pinnedFile = pinnedFile
         dock = DockWorkspaceModel(layout: layout)
+        dock.canComposeWorkTab = { [weak self] in self?.canComposeWorkTab($0) == true }
         dock.onSnapshotChange = { [weak self] in self?.onSnapshotChange?() }
         dock.onDeactivate = { [weak self] item in
             guard let id = item.contentTabID else { return }
@@ -100,6 +102,28 @@ final class Project: nonisolated Identifiable {
                 guard let self, let host = notification.object as? String, self.sshHost == host else { return }
                 self.rebindRemoteTabs()
             }
+    }
+
+    private func canComposeWorkTab(_ id: UUID) -> Bool {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return false }
+        switch tab.content {
+        case .session: return true
+        case .file(let file):
+            return file.canEmbedSourceEditor && filePreviewMode(for: tab) == .source
+        case .browser, .diff: return false
+        }
+    }
+
+    func canRetainEmbeddedWorkTab(_ id: UUID) -> Bool {
+        tabs.first(where: { $0.id == id }).map(canRetainEmbeddedWork) ?? false
+    }
+
+    private func canRetainEmbeddedWork(_ tab: PaneTab) -> Bool {
+        switch tab.content {
+        case .session: return true
+        case .file(let file): return file.canRetainEmbeddedSourceEditor
+        case .browser, .diff: return false
+        }
     }
 
     var name: String { customName ?? defaultName }
@@ -140,7 +164,11 @@ final class Project: nonisolated Identifiable {
         guard tabs.contains(where: { $0.id == id }) else { return }
         dock.select(.tab(id), activating: activating, extending: change,
                     preferred: tabsByRecency.map { .tab($0.id) })
-        if case .tab(let displayed)? = dock.group(containing: .tab(id))?.selected { selectedTabID = displayed }
+        if case .tab(let displayed)? = dock.group(containing: .tab(id))?.selected {
+            selectedTabID = displayed
+        } else if activating, dock.activeMember == .tab(id) {
+            selectedTabID = id
+        }
     }
 
     @discardableResult
@@ -184,7 +212,7 @@ final class Project: nonisolated Identifiable {
     }
 
     var focusedTab: PaneTab? {
-        guard let id = dock.activeGroup?.selected?.contentTabID else { return nil }
+        guard let id = dock.activeMember?.contentTabID else { return nil }
         return tabs.first { $0.id == id }
     }
 
@@ -230,6 +258,7 @@ final class Project: nonisolated Identifiable {
             return
         }
         guard case .file(let file) = tab.content, file.setFilePreview(mode == .preview) else { return }
+        if mode != .source { dock.releaseWorkMember(tab.id) }
         if mode == .sideBySide { keepBrowsingTab(tab.id) }
         dock.setFilePreview(of: tab.id, visible: mode == .sideBySide)
     }
@@ -254,9 +283,9 @@ final class Project: nonisolated Identifiable {
         panelContext.identity == identity
     }
 
-    /// The displayed document in each Dock group, without background tabs or Git revisions.
+    /// Displayed worktree files, independent of the active group's keyboard focus.
     var displayedFilePaths: Set<String> {
-        let displayedIDs = Set(dock.root.groups.compactMap { $0.selected?.contentTabID })
+        let displayedIDs = dock.displayedContentTabIDs
         return Set(tabs.compactMap { tab in
             guard displayedIDs.contains(tab.id), case .file(let file) = tab.content,
                   file.workspaceIdentity == workspaceIdentity else { return nil }
@@ -465,7 +494,7 @@ final class Project: nonisolated Identifiable {
         }
         func originIsCurrent() -> Bool {
             !Task.isCancelled && sourceIsCurrent()
-                && dock.activeGroupID == sourceGroup && dock.root.group(id: sourceGroup)?.selected == origin
+                && dock.activeGroupID == sourceGroup && dock.isMemberActive(origin) && dock.isMemberVisible(origin)
                 && validPresentation()
         }
         // A Finder file in an SSH project stays on the Mac, even for paths
@@ -696,10 +725,19 @@ final class Project: nonisolated Identifiable {
         _ tab: PaneTab, existing: Bool = false, inGroup groupID: UUID? = nil,
         intent: DocumentOpenIntent, activating: Bool, selectingCompanion: DockItem? = nil
     ) {
+        let tool: DockItem = if case .diff = tab.content { .git } else { .files }
         if existing {
             if intent == .keep { keepBrowsingTab(tab.id) }
-        } else if intent == .browse, let destination = dock.root.tabDestination(near: selectedTabID) {
-            installBrowsingTab(tab, in: destination)
+            else if !activating, let source = dock.group(containing: tool), let group = dock.group(containing: .tab(tab.id)),
+                    source.id == group.id, source.composition(containing: tool) != nil,
+                    dock.isMemberVisible(tool) {
+                // Single-click browsing never hides the surface which initiated it.
+                return
+            }
+        } else if intent == .browse,
+                  let (destination, showsDocument) = dock.browsingDestination(near: selectedTabID, keeping: tool) {
+            installBrowsingTab(tab, in: destination, showsDocument: showsDocument)
+            if !showsDocument { return }
         } else {
             insertNextToSelected(tab, inGroup: groupID)
         }
@@ -713,7 +751,7 @@ final class Project: nonisolated Identifiable {
         }
     }
 
-    private func installBrowsingTab(_ tab: PaneTab, in group: DockGroup) {
+    private func installBrowsingTab(_ tab: PaneTab, in group: DockGroup, showsDocument: Bool) {
         var updated = tabs
         let previous = group.browsingTabID.flatMap { id in updated.firstIndex { $0.id == id } }
         var replacing: UUID?
@@ -735,7 +773,7 @@ final class Project: nonisolated Identifiable {
             updated.insert(tab, at: index.map { $0 + 1 } ?? updated.endIndex)
         }
         trackBrowsingEdits(for: tab)
-        setTabs(updated, browsing: .init(id: tab.id, groupID: group.id, replacing: replacing))
+        setTabs(updated, browsing: .init(id: tab.id, groupID: group.id, replacing: replacing, showsDocument: showsDocument))
     }
 
     func keepBrowsingTab(_ id: UUID) {
@@ -750,7 +788,14 @@ final class Project: nonisolated Identifiable {
     }
 
     func restoreDock(_ groups: [DockSavedGroup]) {
-        dock.restore(groups, tabIDs: tabs.map(\.id))
+        let ids = tabs.map(\.id)
+        let eligible: Set<UUID> = groups.contains(where: { $0.workCompositions?.isEmpty == false })
+            ? Set(tabs.lazy.filter(canRetainEmbeddedWork).map(\.id)) : []
+        dock.restore(groups, tabIDs: ids, eligibleWork: eligible)
+        if let id = selectedTabID, let group = dock.group(containing: .tab(id)),
+           group.composition(containing: .tab(id))?.item == group.selected {
+            dock.selectMember(.tab(id))
+        }
         for group in dock.root.groups {
             guard let id = group.browsingTabID else { continue }
             if let tab = tabs.first(where: { $0.id == id }), trackBrowsingEdits(for: tab) { continue }
@@ -964,7 +1009,11 @@ final class Project: nonisolated Identifiable {
     }
 
     private func closeContent(_ content: PaneContent, terminate: Bool = true, rememberingClose: Bool) {
-        guard !isClosingPanels, !content.isClosing else { return }
+        if isClosingPanels {
+            if !terminate, case .session = content { pendingExitedSessions.insert(content.id) }
+            return
+        }
+        guard !content.isClosing else { return }
         switch content {
         case .session:
             removeTabWithContent(content.id, rememberingClose: rememberingClose, terminateSession: terminate)
@@ -993,67 +1042,142 @@ final class Project: nonisolated Identifiable {
 
     /// Keep the target selection and only close other work tabs in its group.
     func otherTabCloseTargets(keeping item: DockItem) -> [DockItem] {
-        guard item.tabID != nil, !isClosingPanels else { return [] }
+        guard !isClosingPanels, dock.group(containing: item)?.isWorkItem(item) == true else { return [] }
         return dock.commandTargets(for: item, scope: .otherTabs)
     }
 
-    func closeOthers(_ keep: DockItem) {
-        let targets = otherTabCloseTargets(keeping: keep)
-        guard !targets.isEmpty else { return }
-        closePanels(targets)
+    private enum CloseConsent {
+        case clean
+        case discard(String?)
+        case cancelled
+
+        func permits(_ content: PaneContent) -> Bool {
+            guard !content.isSaving else { return false }
+            if case .file(let file) = content, file.hasMarkedSourceText { return false }
+            switch self {
+            case .clean: return !content.hasUnresolvedSave
+            case .discard(let edit):
+                if case .file(let file) = content { return file.textPreviewRequestID == edit }
+                return false
+            case .cancelled: return false
+            }
+        }
     }
 
-    /// Asks whether to save before discarding an edited file, matching the
-    /// standard macOS Save / Don't Save / Cancel prompt. Presented as a sheet
-    /// on its visible owning window; otherwise cancel the close.
-    /// Returns `true` if the user backed out — Cancel, or a save
-    /// that failed — so a batch close can stop before tearing down other tabs.
-    ///
-    /// Await each decision; the window presents queued sheets one at a time.
+    /// Resolve a normal Save / Don't Save / Cancel sheet without closing anything.
+    private func closeConsent(
+        _ content: PaneContent, in window: NSWindow?, hadPendingSave: Bool = false,
+        editRevision: () -> String? = { nil }, isCurrent: @escaping () -> Bool
+    ) async -> CloseConsent {
+        let wasSaving = hadPendingSave || content.isSaving
+        guard isCurrent() else { return .cancelled }
+        await content.save()
+        guard isCurrent() else { return .cancelled }
+        // An encoding-only save can fail although the document is clean.
+        if wasSaving && content.hasSaveError && !content.isDirty { return .cancelled }
+        guard content.hasUnresolvedSave else { return .clean }
+        let revision = editRevision()
+        let response = await WorkspaceDialogs.owner(of: window)?.confirmClose(content.title, isCurrent: isCurrent) ?? .cancel
+        guard isCurrent() else { return .cancelled }
+        switch response {
+        case .save:
+            await content.save()
+            return isCurrent() && !content.hasUnresolvedSave ? .clean : .cancelled
+        case .discard: return .discard(revision)
+        case .cancel: return .cancelled
+        }
+    }
+
+    /// Ordinary tabs keep their established behavior: accept and close one at a time.
     @discardableResult
     private func saveBeforeClosing(
         _ content: PaneContent, in window: NSWindow?, hadPendingSave: Bool = false, rememberingClose: Bool
     ) async -> Bool {
-        let wasSaving = hadPendingSave || content.isSaving
-        await content.save()
-        // An encoding-only save may fail without ever making the text dirty.
-        if wasSaving && content.hasSaveError && !content.isDirty {
+        let decision = await closeConsent(content, in: window, hadPendingSave: hadPendingSave) { [weak self] in
+            guard let self, self.closeSheetWindow === window else { return false }
+            return self.tabs.contains { $0.content.id == content.id }
+        }
+        if case .cancelled = decision {
             content.suspendAutoSaveForClose(false)
             return true
         }
-        guard content.hasUnresolvedSave else {
-            removeTabWithContent(content.id, rememberingClose: rememberingClose)
-            return false
-        }
-        return await confirmCloseUnsaved(content, in: window, rememberingClose: rememberingClose)
+        removeTabWithContent(content.id, rememberingClose: rememberingClose)
+        return false
     }
 
-    @discardableResult
-    private func confirmCloseUnsaved(
-        _ content: PaneContent, in window: NSWindow?, rememberingClose: Bool
-    ) async -> Bool {
-        let response = await WorkspaceDialogs.owner(of: window)?.confirmClose(content.title) { [weak self] in
-            guard let self, let window, self.closeSheetWindow === window else { return false }
-            return self.tabs.contains { $0.content.id == content.id }
-        } ?? .cancel
+    private func finishPanelClose() {
+        isClosingPanels = false
+        let exited = pendingExitedSessions
+        pendingExitedSessions.removeAll()
+        for id in exited { removeTabWithContent(id, rememberingClose: false) }
+    }
 
-        switch response {
-        case .save:
-            await content.save()
-            // Keep the tab open if the write failed; the error bar shows why.
-            guard !content.hasUnresolvedSave else {
-                content.suspendAutoSaveForClose(false)
-                return true
-            }
-            removeTabWithContent(content.id, rememberingClose: rememberingClose)
-            return false
-        case .discard:
-            removeTabWithContent(content.id, rememberingClose: rememberingClose)
-            return false
-        case .cancel:
-            content.suspendAutoSaveForClose(false)
-            return true
+    private struct CompositionCloseTarget {
+        let groupID: UUID
+        let composition: DockComposition
+        let tabs: [PaneTab]
+    }
+
+    private enum PanelCloseTarget {
+        case ordinary(DockItem)
+        case composition(CompositionCloseTarget)
+    }
+
+    private func closeWorkComposition(_ target: CompositionCloseTarget, in window: NSWindow?,
+                                      isCurrent: @escaping () -> Bool) async -> Bool {
+        let composition = target.composition
+        let targets = target.tabs
+        guard !isClosingPanels, !targets.contains(where: { $0.content.isClosing }) else { return false }
+        func ownsTransaction() -> Bool {
+            guard isCurrent(), let group = dock.group(containing: composition.item), group.id == target.groupID,
+                  group.composition(id: composition.id) == composition else { return false }
+            return targets.allSatisfy { target in tabs.contains { $0 === target } }
         }
+        guard ownsTransaction() else { return false }
+        dock.clearContextTarget()
+        isClosingPanels = true
+        targets.forEach { $0.content.suspendAutoSaveForClose(true) }
+        defer {
+            targets.forEach { $0.content.suspendAutoSaveForClose(false) }
+            finishPanelClose()
+        }
+
+        var approvals: [UUID: CloseConsent] = [:]
+        while let target = targets.first(where: { approvals[$0.id]?.permits($0.content) != true }) {
+            guard ownsTransaction() else { return false }
+            let content = target.content
+            let file: FileTab? = if case .file(let file) = content { file } else { nil }
+            // Never retire the input method's marked text just because the disk buffer is clean.
+            guard file?.hasMarkedSourceText != true, file?.finishDelimitedInput() != false else { return false }
+            if !content.hasUnresolvedSave {
+                approvals[target.id] = .clean
+                continue
+            }
+            let approval = await closeConsent(content, in: window, editRevision: { file?.textPreviewRequestID },
+                                               isCurrent: ownsTransaction)
+            guard ownsTransaction(), file?.hasMarkedSourceText != true else { return false }
+            if case .cancelled = approval { return false }
+            approvals[target.id] = approval
+        }
+        guard ownsTransaction() else { return false }
+        let closed = targets.compactMap { tab in
+            tabSnapshot(tab).map { ClosedTab(projectID: self.id, snapshot: $0, groupID: target.groupID, indexInGroup: nil) }
+        }
+        let removed = Set(targets.map(\.id))
+        let selectedIndex = tabs.firstIndex { $0.id == selectedTabID }
+        storedTabs.removeAll { removed.contains($0.id) }
+        recentTabIDs.removeAll(where: removed.contains)
+        if let selectedTabID, removed.contains(selectedTabID) {
+            self.selectedTabID = storedTabs.isEmpty ? nil : storedTabs[min(selectedIndex ?? 0, storedTabs.count - 1)].id
+        }
+        // Both authoritative collections are final before we notify or tear down native objects.
+        dock.removeWorkComposition(composition, in: target.groupID)
+        for tab in targets {
+            retire(tab)
+            if case .session(let session) = tab.content { session.terminate() }
+        }
+        closed.forEach { onClosedTab?($0) }
+        return true
     }
 
     /// Handles dirty tabs in order, closing each accepted tab immediately.
@@ -1076,7 +1200,7 @@ final class Project: nonisolated Identifiable {
         isClosingPanels = true
         dirtyContents.forEach { $0.suspendAutoSaveForClose(true) }
         Task { @MainActor in
-            defer { isClosingPanels = false }
+            defer { finishPanelClose() }
             for content in dirtyContents {
                 // Save on close first; only failures need the native prompt.
                 if await saveBeforeClosing(content, in: window,
@@ -1102,13 +1226,57 @@ final class Project: nonisolated Identifiable {
         }
     }
 
-    func closePanels(_ items: [DockItem]) {
+    func closePanels(_ items: [DockItem], isCurrent: @escaping () -> Bool) {
+        guard !items.isEmpty, isCurrent(), !isClosingPanels else { return }
+        let node = dock.root
+        let window = closeSheetWindow
+        var requested: [PanelCloseTarget] = []
+        for item in items {
+            if let id = item.compositionID, let group = node.group(containing: item),
+               let composition = group.composition(id: id), composition.hasWorkMembers {
+                let members = composition.members.compactMap(\.tabID)
+                let owners = members.compactMap { id in tabs.first { $0.id == id } }
+                guard owners.count == members.count else { return }
+                requested.append(.composition(.init(groupID: group.id, composition: composition, tabs: owners)))
+            } else {
+                requested.append(.ordinary(item))
+            }
+        }
+        // The user chose these owners now, not whichever members a queued task may find later.
+        closePanelTargets(requested, in: window) { [weak self] in
+            guard let self else { return false }
+            return self.closeSheetWindow === window && isCurrent()
+        }
+    }
+
+    private func closePanelTargets(_ targets: [PanelCloseTarget], in window: NSWindow?,
+                                   isCurrent: @escaping () -> Bool) {
+        guard !targets.isEmpty, !isClosingPanels, isCurrent() else { return }
+        var ordinary: [DockItem] = []
+        for (index, target) in targets.enumerated() {
+            if case .ordinary(let item) = target { ordinary.append(item); continue }
+            guard case .composition(let group) = target else { return }
+            let closeGroup: (Bool) -> Void = { [weak self] accepted in
+                guard accepted, let self else { return }
+                Task { @MainActor in
+                    guard await self.closeWorkComposition(group, in: window, isCurrent: isCurrent) else { return }
+                    self.closePanelTargets(Array(targets.dropFirst(index + 1)), in: window, isCurrent: isCurrent)
+                }
+            }
+            if ordinary.isEmpty { closeGroup(true) }
+            else { closeOrdinaryPanels(ordinary, completion: closeGroup) }
+            return
+        }
+        closeOrdinaryPanels(ordinary)
+    }
+
+    private func closeOrdinaryPanels(_ items: [DockItem], completion: ((Bool) -> Void)? = nil) {
         let contents = items.compactMap { item -> PaneContent? in
             guard case .tab(let id) = item else { return nil }
             return tabs.first { $0.id == id }?.content
         }
         closeBatch(contents) { [weak self] accepted in
-            guard accepted, let self else { return }
+            guard accepted, let self else { completion?(false); return }
             for item in items where item.tabID == nil {
                 // Closing only a companion must not discard an active native input session.
                 if case .filePreview(let id) = item,
@@ -1117,6 +1285,7 @@ final class Project: nonisolated Identifiable {
                    !file.finishDelimitedInput() { continue }
                 self.dock.removeTool(item)
             }
+            completion?(true)
         }
     }
 
@@ -1125,8 +1294,19 @@ final class Project: nonisolated Identifiable {
     func selectPanel(_ item: DockItem) {
         switch item {
         case .tab(let id): selectTab(id)
-        case .files, .git, .plugins, .filePreview: dock.select(item)
+        case .files, .git: dock.selectMember(item)
+        case .composition:
+            if let entry = dock.workEntries.first(where: { $0.id == item }) { selectWorkPanel(entry) }
+            else { dock.select(item) }
+        case .plugins, .filePreview: dock.select(item)
         }
+    }
+
+    func focusVisibleWorkMember(_ tabID: UUID, in groupID: UUID) {
+        let item = DockItem.tab(tabID)
+        guard dock.group(containing: item)?.id == groupID, dock.isMemberVisible(item) else { return }
+        dock.activate(groupID, selecting: item)
+        selectedTabID = tabID
     }
 
     func selectNextPanel() { shiftPanel(by: 1) }
@@ -1134,14 +1314,28 @@ final class Project: nonisolated Identifiable {
     func selectPreviousPanel() { shiftPanel(by: -1) }
 
     private func shiftPanel(by offset: Int) {
-        let ids = dock.tabOrder
-        guard !ids.isEmpty else { return }
-        guard let selectedID = dock.activeGroup?.selected?.contentTabID,
-              let current = ids.firstIndex(of: selectedID) else {
-            selectTab(offset > 0 ? ids[0] : ids[ids.count - 1])
-            return
-        }
-        selectTab(ids[(current + offset + ids.count) % ids.count])
+        let entries = dock.workEntries
+        guard let first = entries.first, let last = entries.last else { return }
+        let current = dock.activeWorkItem.flatMap { active in entries.firstIndex { $0.id == active } }
+        let target = current.map { entries[($0 + offset + entries.count) % entries.count] } ?? (offset > 0 ? first : last)
+        if target.id != dock.activeWorkItem || target.id.tabID != nil { selectWorkPanel(target) }
+    }
+
+    private func selectWorkPanel(_ entry: DockWorkEntry) {
+        if let id = entry.id.tabID { selectTab(id); return }
+        let available = entry.displayedWhenSelected.isEmpty ? entry.tabIDs : entry.displayedWhenSelected
+        if let member = tabsByRecency.first(where: { available.contains($0.id) }) { selectTab(member.id) }
+    }
+
+    /// Freeze outer identities and use content recency only to choose their ordering and previews.
+    func recentWorkPreviews(entries: [DockWorkEntry]) -> [(item: DockItem, previewID: UUID?)] {
+        let ranks = Dictionary(uniqueKeysWithValues: tabsByRecency.enumerated().map { ($0.element.id, $0.offset) })
+        return entries.enumerated().map { pair in
+            let entry = pair.element
+            let rank = entry.tabIDs.compactMap { ranks[$0] }.min() ?? Int.max
+            let preview = entry.displayedWhenSelected.min { (ranks[$0] ?? Int.max) < (ranks[$1] ?? Int.max) }
+            return (index: pair.offset, rank: rank, item: entry.id, previewID: preview)
+        }.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map { ($0.item, $0.previewID) }
     }
 
     // MARK: - Layout mutation plumbing

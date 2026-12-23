@@ -11,11 +11,12 @@ final class GitPanelVisibilityTests: XCTestCase {
         [root] + root.subviews.flatMap { nativeViews(in: $0) }
     }
 
-    // Graph's keyboard host is inside its document; Changes is outside its
-    // ScrollView. In the full-Dock fixtures Git is on the right of Files.
     private func graphViewport(in root: NSView) -> NSScrollView? {
-        nativeViews(in: root).compactMap { ($0 as? TreeKeyboardView)?.enclosingScrollView }
-            .max { $0.convert($0.bounds, to: root).minX < $1.convert($1.bounds, to: root).minX }
+        nativeViews(in: root).compactMap { view in
+            guard let keyboard = view as? TreeKeyboardView,
+                  keyboard.accessibilityIdentifier() == "bailey.git.graph.keyboard" else { return nil }
+            return keyboard.enclosingScrollView
+        }.first
     }
 
     private func changesViewport(in root: NSView, above graph: NSScrollView) -> NSScrollView? {
@@ -1336,7 +1337,152 @@ final class GitPanelVisibilityTests: XCTestCase {
         print("DIFF_FOLDED_GIT_LOCAL_APPEND 10->30 samePorcelain=true sameNativeEditor=true")
     }
 
+    func testEmbeddedGraphAcceptsNativeInputBeforeReflowCompletes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Dock Focus", email: "dock@invalid")
+        let fixture = root.appendingPathComponent("input.txt")
+        for contents in ["one", "two"] {
+            try contents.write(to: fixture, atomically: true, encoding: .utf8)
+            for arguments in [["add", "input.txt"], ["commit", "-qm", contents]] {
+                let result = GitCommandExecution.run(arguments, in: root.path)
+                XCTAssertEqual(result.status, 0, result.stderr)
+            }
+        }
+
+        let manager = WorkspaceApplication().makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: .git))
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 900, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        manager.showPanel(.git)
+        manager.syncGitStatus(manager.git)
+
+        func keyboard() -> TreeKeyboardView? {
+            nativeViews(in: host).compactMap { $0 as? TreeKeyboardView }
+                .first { $0.accessibilityIdentifier() == "bailey.git.graph.keyboard" }
+        }
+        func settle(_ reason: String, until condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(9))
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            } while .now < deadline
+            XCTFail(reason)
+            throw WorkspaceError.timedOut
+        }
+        try await settle("Initial Graph did not mount") {
+            manager.git.canUseCurrentHistory && manager.git.recentCommits.count == 2
+                && keyboard()?.enclosingScrollView != nil && (keyboard()?.bounds.height ?? 0) > 80
+        }
+        let original = try XCTUnwrap(keyboard())
+        let graph = try XCTUnwrap(original.enclosingScrollView)
+        let older = try XCTUnwrap(manager.git.recentCommits.last)
+        XCTAssertEqual(older.subject, "one")
+        manager.showPanel(.files)
+        XCTAssertTrue(manager.setDockMemberCollapsed(.git, in: composition.id, collapsed: true, project: project))
+        try await settle("Folded graph did not park outside its pane") {
+            !graph.convert(graph.bounds, to: host).intersects(host.bounds)
+        }
+        XCTAssertFalse(dock.isMemberVisible(.git))
+        let filesTree = try XCTUnwrap(nativeViews(in: host).compactMap { $0 as? TreeKeyboardView }.first {
+            $0 !== original && !$0.visibleRect.isEmpty && !$0.isHiddenOrHasHiddenAncestor
+        })
+        XCTAssertTrue(window.makeFirstResponder(filesTree))
+
+        // The offscreen window never acquires desktop key status. Drive the
+        // production presentation and the same native handoff separately;
+        // the real desktop regression covers the app's key-window authority.
+        manager.showPanel(.git)
+        XCTAssertTrue(dock.isMemberVisible(.git))
+        XCTAssertTrue(original.visibleRect.isEmpty, "SwiftUI has not returned the native tree to its visible position")
+        XCTAssertFalse(original.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.makeFirstResponder(original))
+        XCTAssertTrue(window.firstResponder === original)
+        try await settle("The original native owner did not return to the visible layout") {
+            !original.visibleRect.isEmpty && keyboard() === original
+        }
+        XCTAssertTrue(window.firstResponder === original, "The pending workspace layout must not replace or steal input")
+
+        func press(_ text: String, keyCode: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: keyCode
+            ))
+            let responder = try XCTUnwrap(window.firstResponder)
+            XCTAssertTrue(responder === original)
+            responder.keyDown(with: event)
+        }
+        try press("\u{F701}", keyCode: 125)
+        try press(" ", keyCode: 49)
+        try await settle("Down and Space did not load the original commit") {
+            guard case .loaded(let files) = manager.git.historicalFilesByOID[older.hash] else { return false }
+            return files.map(\.path) == ["input.txt"]
+        }
+        XCTAssertTrue(window.firstResponder === original)
+
+        let axStatus = await Task.detached {
+            var values: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+                                                 kAXWindowsAttribute as CFString, &values).rawValue
+        }.value
+        XCTAssertEqual(axStatus, AXError.success.rawValue)
+        func attribute(_ node: NSObject, _ name: String) -> Any? {
+            guard node.responds(to: NSSelectorFromString(name)) else { return nil }
+            return node.value(forKey: name)
+        }
+        func find(from node: NSObject, matching matches: (NSObject) -> Bool) -> NSObject? {
+            if matches(node) { return node }
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            for child in children {
+                if let found = find(from: child, matching: matches) { return found }
+            }
+            return nil
+        }
+        try await settle("The original commit did not expose its expanded accessibility state") {
+            find(from: host) {
+                attribute($0, "accessibilityLabel") as? String == "one"
+                    && attribute($0, "accessibilityValue") as? String == String(localized: "Expanded", table: "Git")
+            } != nil
+        }
+        try press("\u{F703}", keyCode: 124)
+        try await settle("Right did not scroll the old commit's file into the real viewport") {
+            guard let row = find(from: host, matching: {
+                attribute($0, "accessibilityIdentifier") as? String == "bailey.git.history.file"
+                    && (attribute($0, "accessibilityLabel") as? String)?.hasSuffix(", input.txt") == true
+            }), let frame = (attribute(row, "accessibilityFrame") as? NSValue)?.rectValue else { return false }
+            let viewport = window.convertToScreen(graph.convert(graph.bounds, to: nil))
+            return frame.intersection(viewport).height > 4
+        }
+        XCTAssertTrue(window.firstResponder === original)
+    }
+
     func testFoldedGitPanelRetainsNativeGraphWithoutStartingSSHPolls() async throws {
+        try await verifyFoldedGitPanel(embedded: false)
+    }
+
+    func testEmbeddedGitMountsOnlyWhenShownAndRetainsItsGraphWhileFolded() async throws {
+        try await verifyFoldedGitPanel(embedded: true)
+    }
+
+    private func verifyFoldedGitPanel(embedded: Bool) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-FoldSSHPoll-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1355,8 +1501,32 @@ final class GitPanelVisibilityTests: XCTestCase {
         manager.projects = [project]
         manager.selectedProjectID = project.id
         project.dock.select(.git)
-        let group = try XCTUnwrap(project.dock.group(containing: .git))
-        XCTAssertTrue(project.dock.root.sideGroups(.right).contains(group.id))
+        let dock = project.dock
+        if embedded { XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical)) }
+        let group = try XCTUnwrap(dock.group(containing: .git))
+        let composition = dock.composition(containing: .git)
+        if embedded {
+            XCTAssertNotNil(composition)
+            let remote = GitCommandExecution.run(["remote", "add", "fixture-origin", root.appendingPathComponent("origin.git").path],
+                                                  in: root.path)
+            XCTAssertEqual(remote.status, 0, remote.stderr)
+            project.gitGraphCollapsed = true
+            project.openFile(file.path, inGroup: group.id)
+            let fileTab = try XCTUnwrap(project.selectedTab)
+            XCTAssertEqual(dock.root.group(id: group.id)?.selected, .tab(fileTab.id))
+            XCTAssertFalse(dock.isMemberVisible(.git))
+        } else {
+            XCTAssertTrue(dock.root.sideGroups(.right).contains(group.id))
+        }
+        func setFolded(_ folded: Bool) {
+            if let composition {
+                XCTAssertTrue(manager.setDockMemberCollapsed(.git, in: composition.id,
+                                                              collapsed: folded, project: project))
+            } else {
+                dock.toggleSide(.right)
+            }
+            XCTAssertEqual(!dock.isMemberVisible(.git), folded)
+        }
 
         let backend = DiscardRemoteWorkspaceFixture()
         let model = manager.git
@@ -1371,9 +1541,9 @@ final class GitPanelVisibilityTests: XCTestCase {
         window.contentView = host
         manager.attach(to: window)
         window.orderBack(nil)
-        func waitFor(_ description: String, until ready: () -> Bool) async throws {
+        func waitFor(_ description: String, until ready: () async -> Bool) async throws {
             let deadline = Date().addingTimeInterval(12)
-            while !ready() {
+            while !(await ready()) {
                 guard Date() < deadline else {
                     XCTFail(description)
                     throw WorkspaceError.timedOut
@@ -1385,12 +1555,42 @@ final class GitPanelVisibilityTests: XCTestCase {
         func coreReads() async -> Int {
             await backend.commands.filter { $0.contains("'--show-toplevel'") }.count
         }
+        func remoteURLReads() async -> Int {
+            await backend.commands.filter { $0.hasPrefix("git remote -v ") }.count
+        }
+        if embedded {
+            try await waitFor("The repository must be verified before revealing its hidden Git pane") {
+                layout()
+                return model.canUseCurrentHistory && !model.isRefreshing && model.remotes == ["fixture-origin"]
+            }
+            XCTAssertNil(graphViewport(in: host), "A never-shown embedded tool must not mount its Graph")
+            let readsBefore = await remoteURLReads()
+            XCTAssertEqual(readsBefore, 0)
+            manager.showPanel(.git)
+        }
+        if embedded {
+            try await waitFor("The tab reveals Git without opening its collapsed Graph") {
+                layout()
+                return dock.isMemberVisible(.git) && host.subviews.count > 0
+            }
+            // Allow scheduled view tasks to run in the hosted AppKit view.
+            await Task.yield()
+            XCTAssertNil(graphViewport(in: host))
+            let whileGraphClosed = await remoteURLReads()
+            XCTAssertEqual(whileGraphClosed, 0)
+            project.gitGraphCollapsed = false
+        }
         try await waitFor("The real Dock must mount the verified Git Graph") {
             layout()
             return model.canUseCurrentHistory && !model.isRefreshing && graphViewport(in: host) != nil
         }
         let graph = try XCTUnwrap(graphViewport(in: host))
         XCTAssertTrue(graph.convert(graph.bounds, to: host).intersects(host.bounds))
+        if embedded {
+            try await waitFor("A visible Git Graph reads the URLs for its verified remote names") {
+                await remoteURLReads() == 1
+            }
+        }
         // Only this isolated test process becomes logically active; do not make
         // its offscreen test window key or activate the running user app.
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -1400,10 +1600,27 @@ final class GitPanelVisibilityTests: XCTestCase {
             model.changedEntries.map(\.path) == ["source.swift"] && !model.isRefreshing
                 && model.changeLineCounts(in: .unstaged) != nil
         }
-        project.dock.toggleSide(.right)
+        if embedded {
+            // Run a full visible poll before folding so the initial local URL
+            // lookup can publish. Folding an in-flight read should cancel it.
+            setFolded(true)
+            try await waitFor("Toggling the composition parks the existing Graph") {
+                layout()
+                return !graph.convert(graph.bounds, to: host).intersects(host.bounds)
+            }
+            setFolded(false)
+            try await waitFor("The existing Graph returns before repository state changes") {
+                layout()
+                return graphViewport(in: host) === graph
+                    && graph.convert(graph.bounds, to: host).intersects(host.bounds)
+            }
+            let readsAfterFold = await remoteURLReads()
+            XCTAssertEqual(readsAfterFold, 1, "Presentation alone must not repeat a verified URL lookup")
+        }
+        setFolded(true)
         try await waitFor("Folding must park the original native Graph outside the pane") {
             layout()
-            return project.dock.hiddenGroupIDs.contains(group.id) && graph.isDescendant(of: host)
+            return !dock.isMemberVisible(.git) && graph.isDescendant(of: host)
                 && !graph.convert(graph.bounds, to: host).intersects(host.bounds)
         }
         let queriesBeforeFold = await coreReads()
@@ -1427,7 +1644,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let committed = GitCommandExecution.run(["commit", "-qm", "external while folded"], in: root.path)
         XCTAssertEqual(committed.status, 0, committed.stderr)
 
-        project.dock.toggleSide(.right)
+        setFolded(false)
         try await waitFor("Unfolding must read external state on the resumed SSH schedule") {
             layout()
             return graphViewport(in: host) === graph
@@ -1435,6 +1652,104 @@ final class GitPanelVisibilityTests: XCTestCase {
                 && model.stagedEntries.isEmpty
                 && model.recentCommits.first?.subject == "external while folded" && !model.isRefreshing
         }
+        if embedded {
+            project.gitGraphCollapsed = true
+            await backend.setRefSnapshotUnavailable(true)
+            model.refresh()
+            try await waitFor("A failed reference refresh makes the current URLs unavailable") {
+                layout()
+                return model.canUseCurrentStatus && !model.canUseCurrentReferences
+                    && model.detailError != nil && !model.isRefreshing
+            }
+            let changedURL = root.appendingPathComponent("reverified-origin.git").path
+            let changed = GitCommandExecution.run(["remote", "set-url", "fixture-origin", changedURL], in: root.path)
+            XCTAssertEqual(changed.status, 0, changed.stderr)
+            let readsWhileUnverified = await remoteURLReads()
+            await backend.setRefSnapshotUnavailable(false)
+            model.refresh()
+            try await waitFor("References can recover while the Graph is collapsed") {
+                layout()
+                return model.canUseCurrentReferences && model.remotes == ["fixture-origin"] && !model.isRefreshing
+            }
+            let readsBeforeReopen = await remoteURLReads()
+            XCTAssertEqual(readsBeforeReopen, readsWhileUnverified)
+            project.gitGraphCollapsed = false
+            try await waitFor("Reverified remote names must reload rather than reuse untrusted URLs") {
+                layout()
+                return await remoteURLReads() == readsBeforeReopen + 1
+            }
+        } else {
+            let reads = await remoteURLReads()
+            XCTAssertEqual(reads, 0, "Without configured remotes the Graph has no URLs to read")
+        }
+    }
+
+    func testRealEmbeddedGitReflowsAndReusesItsNativeGraph() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-GitCompositionWidth-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try initializeGitFixture(in: directory, name: "Dock Width", email: "dock-width@invalid")
+        let committed = GitCommandExecution.run(["commit", "--allow-empty", "-qm", "Dock width"], in: directory.path)
+        XCTAssertEqual(committed.status, 0, committed.stderr)
+
+        let manager = WorkspaceApplication().makeWindow()
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let dock = project.dock
+        dock.select(.git)
+        XCTAssertTrue(dock.compose(.files, with: .git, axis: .horizontal))
+        let composition = try XCTUnwrap(dock.composition(containing: .git))
+        let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
+        XCTAssertTrue(project.movePanels(composition.item, into: empty.id))
+        XCTAssertTrue(dock.setCompositionFraction(0.63, for: composition.id))
+        XCTAssertEqual(dock.root.groups.count, 1)
+
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1000, height: 640),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        let model = manager.git
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: model))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        manager.syncGitStatus(model)
+
+        func liveGraph(width range: ClosedRange<CGFloat>) async throws -> NSScrollView {
+            let deadline = Date().addingTimeInterval(12)
+            while Date() < deadline {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if let graph = graphViewport(in: host), graph.isDescendant(of: host),
+                   range.contains(graph.convert(graph.bounds, to: host).width) { return graph }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            XCTFail("Git Graph must render inside its live allocated width \(range)")
+            throw WorkspaceError.timedOut
+        }
+
+        let graph = try await liveGraph(width: 580...645)
+        let fraction = try XCTUnwrap(dock.composition(containing: .git)).fraction
+        let originalWidth = graph.bounds.width
+        window.setContentSize(NSSize(width: 240, height: 640))
+        let stacked = try await liveGraph(width: 210...241)
+        XCTAssertTrue(stacked === graph)
+        XCTAssertEqual(dock.composition(containing: .git)?.axis, .horizontal)
+        XCTAssertEqual(dock.composition(containing: .git)?.fraction, fraction)
+
+        window.setContentSize(NSSize(width: 1000, height: 640))
+        let restored = try await liveGraph(width: (originalWidth - 2)...(originalWidth + 2))
+        XCTAssertTrue(restored === graph, "Reflow must not rebuild the native Graph")
+        XCTAssertTrue(manager.setDockMemberCollapsed(.files, in: composition.id, collapsed: true, project: project))
+        let expanded = try await liveGraph(width: 960...1001)
+        XCTAssertTrue(expanded === graph, "Folding a neighboring panel gives the same Graph the full body")
+        XCTAssertTrue(manager.setDockMemberCollapsed(.files, in: composition.id, collapsed: false, project: project))
+        let reopened = try await liveGraph(width: (originalWidth - 2)...(originalWidth + 2))
+        XCTAssertTrue(reopened === graph)
+        XCTAssertEqual(dock.composition(containing: .git)?.fraction, fraction)
     }
 
     func testRealDockConstrainsGitScrollWidthToItsAllocatedPane() async throws {
