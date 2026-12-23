@@ -968,7 +968,7 @@ final class FileTabPersistenceTests: XCTestCase {
             file.autoSaveSuspendedForClose = true
             let loaded = try await file.delimitedSnapshot()
             let snapshot = try XCTUnwrap(loaded)
-            try await requireDelimitedEdit(file, .paste("new", rows: [1], origin: .init(row: 0, column: 1), columns: 2),
+            try await requireDelimitedEdit(file, .paste("new", rows: .consecutive(1..<2), origin: .init(row: 0, column: 1), columns: 2),
                                          using: snapshot)
             XCTAssertEqual(file.text, draft)
             await file.save()
@@ -3558,7 +3558,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let value = String(repeating: "x", count: 2 << 20) + ",中文"
         let origin = DelimitedTablePresentation.Cell(row: 0, column: 1)
         let selection = DelimitedTablePresentation.Cell(row: 1, column: 1)
-        file.submitDelimitedEdit(.paste(value, rows: [1], origin: origin, columns: 2),
+        file.submitDelimitedEdit(.paste(value, rows: .consecutive(1..<2), origin: origin, columns: 2),
                                  using: snapshot, selecting: selection)
         try await waitForFileTabState { file.delimitedTable.pendingSelection == .cell(selection) }
         XCTAssertTrue(file.hasPendingDelimitedEdit)

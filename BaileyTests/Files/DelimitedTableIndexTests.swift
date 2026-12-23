@@ -562,7 +562,7 @@ final class DelimitedTableIndexTests: XCTestCase {
             source: snapshot.source, index: snapshot.index,
             configuration: .init(filters: [1: "g"], sort: [.init(column: 0, ascending: true)])
         )
-        XCTAssertEqual(displayed.rows, [2, 1])
+        XCTAssertEqual(Array(displayed.rows), [2, 1])
         try await requireDelimitedEdit(file, .cells([
             .init(row: displayed.rows[0], column: 2): "青🧪,\nline",
             .init(row: displayed.rows[1], column: 2): "new\"value",

@@ -1059,8 +1059,16 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             return ViewportAnchor(column: column, row: exact,
                                   offset: CGPoint(x: x, y: origin.y - table.rect(ofRow: top).minY))
         }
-        let visible = Set(next.rows)
-        func surviving(_ old: Int) -> Int? { map(old).flatMap { visible.contains($0) ? $0 : nil } }
+        let visible: Set<Int>?
+        switch next.rows {
+        case .consecutive: visible = nil
+        case .indexed(let rows): visible = Set(rows)
+        }
+        func surviving(_ old: Int) -> Int? {
+            guard let record = map(old) else { return nil }
+            let contains = visible?.contains(record) ?? (next.rows.firstIndex(of: record) != nil)
+            return contains ? record : nil
+        }
         let neighbor = previous[(top + 1)...].lazy.compactMap(surviving).first
             ?? previous[..<top].reversed().lazy.compactMap(surviving).first
         let row = neighbor.flatMap { next.rows.firstIndex(of: $0) }
@@ -1092,7 +1100,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     private func publish(_ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation,
-                         rowsBefore: [Int]?, move: [Int: Int]?, restoring viewport: ViewportAnchor? = nil) {
+                         rowsBefore: DelimitedTablePresentation.Rows?, move: [Int: Int]?, restoring viewport: ViewportAnchor? = nil) {
         if self.snapshot?.requestID != snapshot.requestID { setSource(snapshot) }
         self.presentation = presentation
         table.reloadData()
@@ -1166,7 +1174,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let item = tableView.tableColumns[nativeIndex]
         guard let snapshot, let column = item as? DelimitedColumn else { return item.width }
         let visible = table.rows(in: table.visibleRect)
-        let rows = presentation?.rows ?? []
+        let rows = presentation?.rows ?? .consecutive(0..<0)
         var records: [Int] = []
         if let row = table.selection.caret?.row, rows.indices.contains(row) {
             records.append(rows[row])
@@ -2810,7 +2818,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         syncSelection()
     }
 
-    func remapRows(from previous: [Int], to current: [Int], columns: [Int: Int]?) {
+    func remapRows(from previous: DelimitedTablePresentation.Rows, to current: DelimitedTablePresentation.Rows, columns: [Int: Int]?) {
         if let columns { selection.remapColumns(columns) }
         if previous != current { selection.remapRows(from: previous, to: current) }
         syncSelection()

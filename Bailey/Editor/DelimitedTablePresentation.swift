@@ -16,6 +16,41 @@ nonisolated struct DelimitedTablePresentation: Sendable {
         }
     }
 
+    enum Rows: RandomAccessCollection, Equatable, Sendable {
+        case consecutive(Range<Int>)
+        case indexed([Int])
+
+        var startIndex: Int { 0 }
+        var endIndex: Int {
+            switch self {
+            case .consecutive(let records): records.count
+            case .indexed(let records): records.count
+            }
+        }
+
+        subscript(index: Int) -> Int {
+            switch self {
+            case .consecutive(let records): records[records.lowerBound + index]
+            case .indexed(let records): records[index]
+            }
+        }
+
+        func firstIndex(of record: Int) -> Int? {
+            switch self {
+            case .consecutive(let records): records.contains(record) ? record - records.lowerBound : nil
+            case .indexed(let records): records.firstIndex(of: record)
+            }
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.consecutive(let a), .consecutive(let b)): a == b || (a.isEmpty && b.isEmpty)
+            case (.indexed(let a), .indexed(let b)): a == b
+            default: lhs.count == rhs.count && lhs.elementsEqual(rhs)
+            }
+        }
+    }
+
     struct Cell: Hashable, Sendable {
         let row: Int
         let column: Int
@@ -94,17 +129,35 @@ nonisolated struct DelimitedTablePresentation: Sendable {
             }
         }
 
-        mutating func remapRows(from previous: [Int], to current: [Int]) {
+        mutating func remapRows(from previous: Rows, to current: Rows) {
             guard !blocks.isEmpty else { return }
-            let positions = Dictionary(uniqueKeysWithValues: current.enumerated().map { ($0.element, $0.offset) })
+            let positions: [Int: Int]?
+            switch current {
+            case .consecutive: positions = nil
+            case .indexed: positions = Dictionary(uniqueKeysWithValues: current.enumerated().lazy.map { ($0.element, $0.offset) })
+            }
+            func displayed(_ sourceRow: Int) -> Int? {
+                if let positions { return positions[sourceRow] }
+                return current.firstIndex(of: sourceRow)
+            }
             func project(_ cell: Cell?) -> Cell? {
-                guard let cell, previous.indices.contains(cell.row), let row = positions[previous[cell.row]] else { return nil }
+                guard let cell, previous.indices.contains(cell.row), let row = displayed(previous[cell.row]) else { return nil }
                 return Cell(row: row, column: cell.column)
             }
             blocks = blocks.compactMap { block in
                 var rows = IndexSet()
-                for row in block.rows where previous.indices.contains(row) {
-                    if let next = positions[previous[row]] { rows.insert(next) }
+                if case .consecutive(let old) = previous, case .consecutive(let new) = current {
+                    for selected in block.rows.rangeView where selected.lowerBound < old.count {
+                        let lower = max(old.lowerBound + selected.lowerBound, new.lowerBound)
+                        let upper = min(old.lowerBound + min(selected.upperBound, old.count), new.upperBound)
+                        if lower < upper {
+                            rows.insert(integersIn: (lower - new.lowerBound)..<(upper - new.lowerBound))
+                        }
+                    }
+                } else {
+                    for row in block.rows where previous.indices.contains(row) {
+                        if let next = displayed(previous[row]) { rows.insert(next) }
+                    }
                 }
                 return rows.isEmpty ? nil : Block(rows: rows, columns: block.columns)
             }
@@ -132,7 +185,7 @@ nonisolated struct DelimitedTablePresentation: Sendable {
     }
 
     struct FieldScope: Sendable {
-        let rows: [Int]?
+        let rows: Rows?
         let columns: IndexSet
         let selection: Selection?
 
@@ -169,24 +222,46 @@ nonisolated struct DelimitedTablePresentation: Sendable {
 
     let id = UUID()
     let configuration: Configuration
-    let rows: [Int]
+    let rows: Rows
 
     @concurrent static func evaluate(
         source: String, index: DelimitedTableIndex, configuration requested: Configuration
     ) async throws -> Self {
+        try Task.checkCancellation()
         let configuration = requested.restricted(to: index.columnCount)
+        let sourceRows = min(1, index.records.count)..<index.records.count
+        let filters = configuration.filters.filter { !$0.value.isEmpty }
+        if filters.isEmpty && configuration.sort.isEmpty {
+            return Self(configuration: requested, rows: .consecutive(sourceRows))
+        }
+
         let text = source as NSString
-        let start = min(1, index.records.count)
-        var rows: [Int] = []
-        rows.reserveCapacity(index.records.count - start)
-        for row in start..<index.records.count {
-            if row.isMultiple(of: 1024) { try Task.checkCancellation() }
-            if configuration.filters.allSatisfy({ column, query in
-                query.isEmpty || value(in: text, index: index, record: row, column: column)
-                    .range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-            }) {
-                rows.append(row)
+        var rows = Rows.consecutive(sourceRows)
+        if !filters.isEmpty {
+            var consecutive = sourceRows.lowerBound..<sourceRows.lowerBound
+            var scattered: [Int]?
+            for row in sourceRows {
+                if row.isMultiple(of: 1024) { try Task.checkCancellation() }
+                guard filters.allSatisfy({ column, query in
+                    value(in: text, index: index, record: row, column: column)
+                        .range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                }) else { continue }
+                if scattered != nil {
+                    scattered!.append(row)
+                } else if consecutive.isEmpty {
+                    consecutive = row..<(row + 1)
+                } else if consecutive.upperBound == row {
+                    consecutive = consecutive.lowerBound..<(row + 1)
+                } else {
+                    // Only the first actual gap requires storing row numbers.
+                    var records: [Int] = []
+                    records.reserveCapacity(sourceRows.count)
+                    records.append(contentsOf: consecutive)
+                    records.append(row)
+                    scattered = records
+                }
             }
+            rows = scattered.map(Rows.indexed) ?? .consecutive(consecutive)
         }
         if !configuration.sort.isEmpty {
             var decorated: [(row: Int, keys: [String])] = []
@@ -207,7 +282,14 @@ nonisolated struct DelimitedTablePresentation: Sendable {
                 }
                 return left.row < right.row
             }
-            rows = decorated.map(\.row)
+            switch rows {
+            case .consecutive(let records) where decorated.enumerated().allSatisfy({
+                $0.element.row == records.lowerBound + $0.offset
+            }):
+                break
+            default:
+                rows = .indexed(decorated.map(\.row))
+            }
         }
         try Task.checkCancellation()
         return Self(configuration: requested, rows: rows)

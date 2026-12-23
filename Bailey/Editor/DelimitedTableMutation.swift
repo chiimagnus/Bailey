@@ -5,7 +5,7 @@ import Foundation
 nonisolated enum DelimitedTableMutation {
     enum Change: Sendable {
         case cells([DelimitedTablePresentation.Cell: String])
-        case paste(String, rows: [Int], origin: DelimitedTablePresentation.Cell, columns: Int)
+        case paste(String, rows: DelimitedTablePresentation.Rows, origin: DelimitedTablePresentation.Cell, columns: Int)
         case insertRows(before: Int, count: Int)
         case deleteRows(Set<Int>)
         case columns([Int?])
