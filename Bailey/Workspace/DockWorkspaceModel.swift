@@ -612,6 +612,23 @@ final class DockWorkspaceModel {
         compositionPresentation[id] = presentation
     }
 
+    var displayedContentTabIDs: Set<UUID> {
+        let node = root
+        let hidden = hiddenGroupIDs(in: node)
+        var ids: Set<UUID> = []
+        for group in node.groups where !hidden.contains(group.id) {
+            guard let selected = group.selected else { continue }
+            if let id = selected.contentTabID {
+                ids.insert(id)
+            } else if let id = selected.compositionID, let composition = group.composition(id: id) {
+                for member in composition.members where !isMemberCollapsed(member, in: id) {
+                    if let tabID = member.contentTabID { ids.insert(tabID) }
+                }
+            }
+        }
+        return ids
+    }
+
     func isMemberDisplayed(_ item: DockItem, in group: DockGroup) -> Bool {
         guard let selected = group.selected, group.outerItem(containing: item) == selected else { return false }
         return selected.compositionID.map { !isMemberCollapsed(item, in: $0) } ?? true

@@ -12,7 +12,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         if git.waitForExistence(timeout: 8) {
-            try visibleDockTabPoint(git, id: "bailey.dock.git", in: window).rightClick()
+            try WorkspaceUITestSupport.visibleDockTabPoint(git, id: "bailey.dock.git", in: window).rightClick()
             let close = app.menuItems["Close Tab"]
             XCTAssertTrue(close.waitForExistence(timeout: 8))
             close.click()
@@ -25,7 +25,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 12))
         row.doubleClick()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 12))
-        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
         let embed = app.menuItems["Embed Vertically with " + file.lastPathComponent]
         XCTAssertTrue(embed.waitForExistence(timeout: 8))
         embed.click()
@@ -50,7 +50,7 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.55)).click()
         let before = try shell(fixture.root.appendingPathComponent("dock-before.pid"))
-        try visibleDockTabPoint(terminalTab, id: "bailey.tab.terminal", in: window).rightClick()
+        try WorkspaceUITestSupport.visibleDockTabPoint(terminalTab, id: "bailey.tab.terminal", in: window).rightClick()
         let add = app.menuItems["Add to " + file.lastPathComponent + " · Files"]
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         add.click()
@@ -112,7 +112,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(files.waitForExistence(timeout: 15))
         XCTAssertTrue(git.waitForExistence(timeout: 15))
 
-        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
         let embed = app.menuItems["Embed Vertically with Git Manager"]
         XCTAssertTrue(embed.waitForExistence(timeout: 8))
         embed.click()
@@ -204,7 +204,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let marker = window.coordinate(withNormalizedOffset: .zero).withOffset(
             CGVector(dx: (boundary + frame.maxX) / 2 - frame.minX - 24,
                      dy: (git.frame.maxY + frame.maxY) / 2 - frame.minY))
-        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window)
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window)
             .click(forDuration: 0.25, thenDragTo: marker)
 
         let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
@@ -237,18 +237,6 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(outer.exists && gitFold.isHittable && filesFold.isHittable)
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), initialHead)
         XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "kept by docking\n")
-    }
-
-    private func visibleDockTabPoint(_ tab: XCUIElement, id: String, in window: XCUIElement) throws -> XCUICoordinate {
-        let strip = window.scrollViews.containing(.button, identifier: id).firstMatch
-        let frame = tab.frame
-        let visible = strip.exists ? frame.intersection(strip.frame) : .null
-        let point: XCUICoordinate? = if visible.width > 12, !visible.isNull, frame.width > 0 {
-            tab.coordinate(withNormalizedOffset: CGVector(dx: (visible.midX - frame.minX) / frame.width, dy: 0.5))
-        } else {
-            nil
-        }
-        return try XCTUnwrap(point, "The Dock tab must have a usable hit region in its own strip")
     }
 
     func testFullScreenReclaimsTrafficLightSpaceAndRestoresItOnExit() throws {
@@ -2052,7 +2040,7 @@ final class WorkspaceDockUITests: XCTestCase {
         git.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertTrue(git.isSelected, "Real Git tab click must select and activate Git")
         let before = try contextOutlinePixels(of: files)
-        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
         XCTAssertTrue(app.menuItems["Close Tab"].waitForExistence(timeout: 8))
         XCTAssertNotEqual(try contextOutlinePixels(of: files), before,
                           "The inactive Files panel must become the visible native context target")
@@ -3387,7 +3375,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
-        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.doubleClick()
@@ -3403,8 +3391,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "do not change this file\n",
                        "After clicking an empty tool pane, typing must not reach the old editor")
 
-        try visibleDockTabPoint(git, id: "bailey.dock.git", in: window).click()
-        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(git, id: "bailey.dock.git", in: window).click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
         app.typeKey(XCUIKeyboardKey.upArrow, modifierFlags: [])
         app.typeKey(" ", modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(first, in: window)

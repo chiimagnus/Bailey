@@ -283,9 +283,9 @@ final class Project: nonisolated Identifiable {
         panelContext.identity == identity
     }
 
-    /// The displayed document in each Dock group, without background tabs or Git revisions.
+    /// Displayed worktree files, independent of the active group's keyboard focus.
     var displayedFilePaths: Set<String> {
-        let displayedIDs = Set(dock.root.groups.compactMap { $0.selected?.contentTabID })
+        let displayedIDs = dock.displayedContentTabIDs
         return Set(tabs.compactMap { tab in
             guard displayedIDs.contains(tab.id), case .file(let file) = tab.content,
                   file.workspaceIdentity == workspaceIdentity else { return nil }

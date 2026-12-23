@@ -1383,6 +1383,50 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.displayedFilePaths, [first], "A comparison is not the ordinary file document")
     }
 
+    func testDisplayedFilesFollowTheOpenMembersNotTerminalFocus() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = directory.appendingPathComponent("first.swift")
+        let second = directory.appendingPathComponent("second.swift")
+        try "let first = 1\n".write(to: first, atomically: true, encoding: .utf8)
+        try "let second = 2\n".write(to: second, atomically: true, encoding: .utf8)
+        let project = Project(customDirectory: directory.path, layout: DockWindowLayout())
+        defer { project.terminateAll() }
+        project.openFile(first.path)
+        let firstTab = try XCTUnwrap(project.selectedTab)
+        project.openFile(second.path)
+        let secondTab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let firstFile) = firstTab.content,
+              case .file(let secondFile) = secondTab.content else { return XCTFail("Expected real text documents") }
+        try await firstFile.waitForText()
+        try await secondFile.waitForText()
+        let stored = try XCTUnwrap(firstFile.nativeDocument?.storage)
+        let dock = project.dock
+        let firstItem = DockItem.tab(firstTab.id)
+        let secondItem = DockItem.tab(secondTab.id)
+        let originalGroup = try XCTUnwrap(dock.group(containing: firstItem))
+        XCTAssertTrue(project.movePanels(secondItem, into: originalGroup.id, edge: .bottom))
+        XCTAssertEqual(project.displayedFilePaths, [first.path, second.path])
+        XCTAssertTrue(dock.compose(.files, with: firstItem, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: firstItem))
+        let shell = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
+        project.append(shell)
+        let terminal = DockItem.tab(shell.id)
+        XCTAssertTrue(dock.compose(terminal, with: composition.item, axis: .vertical))
+        dock.selectMember(terminal)
+        XCTAssertEqual(dock.activeMember, terminal)
+        let both = Set([first.path, second.path])
+        XCTAssertEqual(project.displayedFilePaths, both, "The terminal does not hide an expanded editor")
+        dock.selectMember(secondItem)
+        XCTAssertEqual(project.displayedFilePaths, both, "Both independent Dock regions are still showing text")
+        XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: composition.id, collapsed: true))
+        XCTAssertEqual(project.displayedFilePaths, [second.path])
+        XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: composition.id, collapsed: false))
+        XCTAssertEqual(project.displayedFilePaths, both)
+        XCTAssertTrue(firstFile.nativeDocument?.storage === stored, "Layout changes must not recreate accepted text")
+    }
+
     func testDockSwitchesRevealOnlyTheActiveFileInFiles() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
