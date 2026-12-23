@@ -2730,10 +2730,9 @@ final class WorkspaceWindowModel {
 
     /// Rebuilds projects and tabs from the saved window snapshot.
     func restore(from snapshot: SessionSnapshot, histories: [String: String]) -> Bool {
-        guard snapshot.spaces.map({ spaces in
-            spaces.contains { $0.id == snapshot.defaultSpaceID }
-        }) ?? true else { return false }
-        guard snapshot.layout.hasValidWindowGroups else { return false }
+        let savedDefault = snapshot.spaces?.first { $0.id == snapshot.defaultSpaceID }
+        guard snapshot.layout.hasValidWindowGroups,
+              snapshot.spaces == nil || savedDefault != nil else { return false }
         dockLayout.root = snapshot.layout
         var restoredProjectIDs: [Int: UUID] = [:]
         for (index, saved) in snapshot.projects.enumerated() {
@@ -2741,8 +2740,7 @@ final class WorkspaceWindowModel {
             projects.append(project)
             restoredProjectIDs[index] = project.id
         }
-        if let savedSpaces = snapshot.spaces,
-           let savedDefault = savedSpaces.first(where: { $0.id == snapshot.defaultSpaceID }) {
+        if let savedSpaces = snapshot.spaces, let savedDefault {
             var seen: Set<UUID> = []
             var assigned: Set<UUID> = []
             spaces = savedSpaces.compactMap { saved in
@@ -2762,10 +2760,6 @@ final class WorkspaceWindowModel {
                 ? defaultSpaceID : snapshot.selectedSpaceID
             selectedSpaceID = spaces.first { $0.id == requested }?.id ?? defaultSpaceID
         }
-        let hasBlankTab = snapshot.projects.isEmpty && snapshot.layout.groups.contains {
-            $0.items.contains(where: \.isWorkspaceBlank)
-        }
-        guard !projects.isEmpty || snapshot.spaces?.isEmpty == false || hasBlankTab else { return false }
         git.restoreWorktreeFolders(snapshot.gitWorktreeFolders)
         let visible = activeSpaceProjects
         let restoredSelection = snapshot.selectedProjectIndex.flatMap { restoredProjectIDs[$0] }

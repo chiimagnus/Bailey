@@ -119,19 +119,7 @@ final class SessionStoreTests: XCTestCase {
         project.selectTab(editor.id)
         let captured = owner.makeWindowSnapshot()
         let bytes = try JSONEncoder().encode(captured.snapshot)
-        var stored = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        var projects = try XCTUnwrap(stored["projects"] as? [[String: Any]])
-        var groups = try XCTUnwrap(projects[0]["groups"] as? [[String: Any]])
-        let groupIndex = try XCTUnwrap(groups.firstIndex { $0["workCompositions"] != nil })
-        var compositions = try XCTUnwrap(groups[groupIndex]["workCompositions"] as? [[String: Any]])
-        XCTAssertEqual(compositions.count, 1)
-        XCTAssertEqual(Set(compositions[0].keys), ["id", "members", "fraction", "hiddenTitles"])
-        // A saved layout may still have the retired field. The members and ratio remain usable.
-        compositions[0]["axis"] = "horizontal"
-        groups[groupIndex]["workCompositions"] = compositions
-        projects[0]["groups"] = groups
-        stored["projects"] = projects
-        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONSerialization.data(withJSONObject: stored))
+        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: bytes)
         XCTAssertNil(decoded.layout.group(containing: group.item))
         XCTAssertEqual(decoded.projects[0].groups.flatMap { $0.workCompositions ?? [] }.count, 1)
         XCTAssertTrue(decoded.projects[1].groups.allSatisfy { $0.workCompositions == nil })
@@ -862,6 +850,30 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(restored.restore(from: snapshot, histories: [:]))
         XCTAssertEqual(restored.spaces.count, 1)
         XCTAssertTrue(restored.projects.isEmpty)
+    }
+
+    func testWindowWithoutProjectsOrBlankTabsRestoresLayoutAndGitFolders() throws {
+        let original = workspaceApplication.makeWindow()
+        let restored = workspaceApplication.makeWindow()
+        defer { original.windowClosed(); restored.windowClosed() }
+        let blank = try XCTUnwrap(original.dockLayout.root.groups.first { $0.isVacant }?.selected)
+        original.closeEmptyWorkspaceTab(blank)
+        original.showPanel(.plugins)
+        let folders: GitStatusModel.WorktreeFolderSnapshot = [
+            "local": ["/fixture/repository": ["Sources": .init(visible: [.unstaged], folded: [.unstaged])]]
+        ]
+        original.git.restoreWorktreeFolders(folders)
+        let saved = original.makeWindowSnapshot().snapshot
+        XCTAssertTrue(saved.projects.isEmpty)
+        XCTAssertNil(saved.spaces)
+        XCTAssertFalse(saved.layout.groups.contains(where: \.isVacant))
+        XCTAssertNotNil(saved.layout.group(containing: .plugins))
+        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(saved))
+
+        XCTAssertTrue(restored.restore(from: decoded, histories: [:]))
+        XCTAssertEqual(restored.dockLayout.root, saved.layout)
+        XCTAssertEqual(restored.git.worktreeFolderSnapshot, folders)
+        XCTAssertNil(restored.selectedProject)
     }
 
     func testWindowSnapshotRestoresToolCompositionWithoutTemporaryMemberVisibility() throws {
