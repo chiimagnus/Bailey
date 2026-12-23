@@ -87,7 +87,10 @@ final class WindowCloseIntegrationTests: XCTestCase {
         try await second.waitForText()
         let firstTab = PaneTab(content: .file(first))
         let secondTab = PaneTab(content: .file(second))
-        let session = TerminalSession(launchCommand: "exec /bin/sleep 30")
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let session = TerminalSession(initialDirectory: temporary.path, launchCommand: "exec /bin/sh -i")
         defer { session.terminate() }
         let terminalTab = PaneTab(content: .session(session))
         for tab in [firstTab, secondTab, terminalTab] { project.append(tab) }
@@ -105,6 +108,17 @@ final class WindowCloseIntegrationTests: XCTestCase {
         window.orderBack(nil)
         try await wait { window.contentView?.layoutSubtreeIfNeeded(); return session.shellPid != nil }
         let pid = try XCTUnwrap(session.shellPid)
+        let nonce = UUID().uuidString
+        let before = temporary.appendingPathComponent("before")
+        let after = temporary.appendingPathComponent("after")
+        func acceptsInput(_ marker: URL, storingNonce: Bool) async throws {
+            let prefix = storingNonce ? "dock_nonce='\(nonce)'; " : ""
+            session.surface.paste(text: prefix + "printf '%s:%s' $$ \"$dock_nonce\" > '\(marker.path)'\r")
+            try await wait {
+                (try? String(contentsOf: marker, encoding: .utf8)) == "\(pid):\(nonce)"
+            }
+        }
+        try await acceptsInput(before, storingNonce: true)
 
         first.replaceFixtureText("accepted edit")
         first.refreshDirtyState()
@@ -125,8 +139,19 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertTrue(second.isDirty)
         XCTAssertFalse(session.hasExited)
         XCTAssertEqual(session.shellPid, pid, "Cancellation must keep the actual running PTY")
+        try await acceptsInput(after, storingNonce: false)
         let unchanged = await rejected.currentText()
         XCTAssertEqual(unchanged, "other on disk")
+
+        await rejected.permitWrites()
+        var publishedTabs: [[UUID]] = []
+        project.onSnapshotChange = { publishedTabs.append(project.tabs.map(\.id)) }
+        manager.closePanel(composition.item, in: project)
+        try await wait { project.tabs.isEmpty && session.hasExited }
+        XCTAssertNil(project.dock.composition(containing: .tab(firstTab.id)))
+        let finallySaved = await rejected.currentText()
+        XCTAssertEqual(finallySaved, "retained unsaved edit")
+        XCTAssertEqual(publishedTabs, [[]], "Publish the final structure only after all members agree to close")
     }
 
     func testQueuedCloseNeverAdoptsAnEditorAddedToTheSameCompositionBeforeExecution() async throws {

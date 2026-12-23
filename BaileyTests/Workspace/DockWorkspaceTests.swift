@@ -97,6 +97,41 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.activeGroup?.selected, composition.item)
     }
 
+    func testDragOntoWorkCompositionUsesOnePreviewMarkerAndKeepsItsIdentityAndAxis() throws {
+        let project = Project(customDirectory: "/tmp", layout: DockWindowLayout())
+        defer { project.terminateAll() }
+        let dock = project.dock
+        let first = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
+        project.append(first)
+        XCTAssertTrue(dock.compose(.files, with: .tab(first.id), axis: .vertical))
+        let original = try XCTUnwrap(dock.composition(containing: .files))
+        let spare = try XCTUnwrap(dock.group(containing: .git))
+        let source = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
+        XCTAssertTrue(dock.place(.tab(source.id), in: spare.id))
+        project.append(source)
+        let browser = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
+        project.append(browser)
+        XCTAssertFalse(dock.canCompose(.tab(browser.id), with: original.item))
+        XCTAssertFalse(dock.embeddingPartners(for: .tab(browser.id)).contains(original.item))
+        let drag = DockTabDragCoordinator()
+        let bounds = CGRect(x: 30, y: 40, width: 1350, height: 850)
+        drag.setRootFrame(bounds)
+        drag.begin(.tab(source.id), dock: dock)
+        let pane = try XCTUnwrap(DockLayout(dock.root, in: bounds, hiddenGroupIDs: dock.hiddenGroupIDs)
+            .panes.first { $0.group.selected == original.item })
+        let body = pane.frame.divided(atDistance: DockMetrics.standard.headerHeight, from: .minYEdge).remainder
+        let center = CGPoint(x: body.midX, y: body.midY)
+        drag.update(.tab(source.id), at: center, dock: dock)
+        let position = try XCTUnwrap(drag.position)
+        XCTAssertEqual(position.embeddingTargets.count, 1)
+        XCTAssertEqual(position.embedding?.axis, .vertical)
+        XCTAssertTrue(drag.finish(project: project, at: center))
+        let result = try XCTUnwrap(dock.composition(containing: .tab(source.id)))
+        XCTAssertEqual(result.id, original.id)
+        XCTAssertEqual(result.members, [.tab(first.id), .files, .tab(source.id)])
+        XCTAssertEqual(result.axis, .vertical)
+    }
+
     func testProjectPromotionDoesNotReuseTheWindowToolsCompositionIdentity() throws {
         let layout = DockWindowLayout()
         let viewing = DockWorkspaceModel(layout: layout)
