@@ -246,10 +246,6 @@ struct GitPanel: View {
             guard let request, request.item == .git, request.projectID == project?.id else { return }
             focusGitChanges()
         }
-        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { _ in
-            guard let project, manager.hasDockToolFocusRequest(.git, in: project) else { return }
-            focusGitChanges()
-        }
         .onDisappear(perform: clearGitPresentation)
         .onChange(of: model.isBusy) {
             if !model.isBusy { operationTrigger = nil }
@@ -2150,16 +2146,17 @@ struct GitPanel: View {
             changesCollapsed || scrollFocus.reading?.region == .graph
                 || (scrollFocus.reading == nil && (lastKeyboardRegion == .graph || visible.isEmpty))
         )
-        let owner = prefersGraph && graphKeyboardOwner.view?.visibleRect.isEmpty == false
-            ? graphKeyboardOwner : keyboardOwner
+        let requested = manager.hasDockToolFocusRequest(.git, in: project)
+        let graphHasTarget = requested ? !model.graphCommits.isEmpty : graphKeyboardOwner.view?.visibleRect.isEmpty == false
+        let owner = prefersGraph && graphHasTarget ? graphKeyboardOwner : keyboardOwner
         guard owner !== keyboardOwner || !changesCollapsed else { return }
-        guard let tree = owner.view, let window = tree.window,
-              !tree.visibleRect.isEmpty else { return }
-        manager.registerTreeResponder(tree, for: .git, in: project)
+        guard let tree = owner.view, let window = tree.window else { return }
+        let exposed = !tree.isHiddenOrHasHiddenAncestor && !tree.visibleRect.isEmpty
+        if exposed { manager.registerTreeResponder(tree, for: .git, in: project) }
         guard manager.canFocusDockTool(.git, in: project, window: window) else { return }
-        if manager.hasDockToolFocusRequest(.git, in: project) {
-            manager.fulfillDockToolFocus(tree, for: .git, in: project)
-        } else if (window.firstResponder as? NSTextView)?.isFieldEditor != true {
+        if requested {
+            manager.fulfillDockToolFocus(owner, for: .git, in: project)
+        } else if exposed, (window.firstResponder as? NSTextView)?.isFieldEditor != true {
             owner.focus()
         }
     }

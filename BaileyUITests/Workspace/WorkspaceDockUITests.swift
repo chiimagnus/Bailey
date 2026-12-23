@@ -39,14 +39,17 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("e", modifierFlags: [.command, .shift])
         gitFold.click()
         let folded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !latestCommit.exists || !latestCommit.isHittable
+            gitFold.value as? String == "Collapsed"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [folded], timeout: 8), .completed)
 
         app.typeKey("g", modifierFlags: [.command, .shift])
+        let graph = WorkspaceUITestSupport.element("bailey.git.graph.scroll", in: app)
         let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            latestCommit.exists && latestCommit.isHittable
+            gitFold.value as? String == "Expanded" && graph.exists && latestCommit.exists
         }, object: nil)
+        // AppKit may report a visible compact row as not hittable. Verify
+        // disclosure here, and require the real key events below to reach Graph.
         XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 12), .completed)
         XCTAssertTrue(outer.isSelected)
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])

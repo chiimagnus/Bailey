@@ -2310,11 +2310,14 @@ final class WorkspaceWindowModel {
         dockToolFocusRequest?.projectID == project.id && dockToolFocusRequest?.item == item
     }
 
-    func fulfillDockToolFocus(_ view: TreeKeyboardView, for item: DockItem, in project: Project) {
+    func fulfillDockToolFocus(_ owner: TreeKeyboardOwner, for item: DockItem, in project: Project) {
         guard let request = dockToolFocusRequest, hasDockToolFocusRequest(item, in: project),
-              let window = view.window, canFocusDockTool(item, in: project, window: window),
-              !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { return }
-        // Mounting or reflow may arrive after a newer native focus action.
+              let view = owner.view, let window = view.window,
+              canFocusDockTool(item, in: project, window: window),
+              !view.isHiddenOrHasHiddenAncestor else { return }
+        // The retained tree can still be clipped at its previous position.
+        // Input follows the selected Dock member; only pointer hit testing uses
+        // those old bounds. Do not wait for a window-update notification here.
         if let responder = window.firstResponder,
            responder !== window, responder !== view, responder !== dockToolFocusOrigin {
             cancelDockToolFocusRequest()

@@ -1337,6 +1337,102 @@ final class GitPanelVisibilityTests: XCTestCase {
         print("DIFF_FOLDED_GIT_LOCAL_APPEND 10->30 samePorcelain=true sameNativeEditor=true")
     }
 
+    func testEmbeddedGraphAcceptsNativeInputBeforeReflowCompletes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Dock Focus", email: "dock@invalid")
+        let fixture = root.appendingPathComponent("input.txt")
+        for contents in ["one", "two"] {
+            try contents.write(to: fixture, atomically: true, encoding: .utf8)
+            for arguments in [["add", "input.txt"], ["commit", "-qm", contents]] {
+                let result = GitCommandExecution.run(arguments, in: root.path)
+                XCTAssertEqual(result.status, 0, result.stderr)
+            }
+        }
+
+        let manager = WorkspaceApplication().makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: .git))
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 900, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        manager.showPanel(.git)
+        manager.syncGitStatus(manager.git)
+
+        func keyboard() -> TreeKeyboardView? {
+            nativeViews(in: host).compactMap { $0 as? TreeKeyboardView }
+                .first { $0.accessibilityIdentifier() == "bailey.git.graph.keyboard" }
+        }
+        func settle(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(9))
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            } while .now < deadline
+            throw WorkspaceError.timedOut
+        }
+        try await settle {
+            manager.git.canUseCurrentHistory && manager.git.recentCommits.count == 2
+                && keyboard()?.enclosingScrollView != nil && (keyboard()?.bounds.height ?? 0) > 80
+        }
+        let original = try XCTUnwrap(keyboard())
+        let graph = try XCTUnwrap(original.enclosingScrollView)
+        let older = try XCTUnwrap(manager.git.recentCommits.last)
+        XCTAssertEqual(older.subject, "one")
+        manager.showPanel(.files)
+        XCTAssertTrue(manager.setDockMemberCollapsed(.git, in: composition.id, collapsed: true, project: project))
+        try await settle { !graph.convert(graph.bounds, to: host).intersects(host.bounds) }
+        XCTAssertFalse(dock.isMemberVisible(.git))
+        let filesTree = try XCTUnwrap(nativeViews(in: host).compactMap { $0 as? TreeKeyboardView }.first {
+            $0 !== original && !$0.visibleRect.isEmpty && !$0.isHiddenOrHasHiddenAncestor
+        })
+        XCTAssertTrue(window.makeFirstResponder(filesTree))
+
+        // The offscreen window never acquires desktop key status. Drive the
+        // production presentation and the same native handoff separately;
+        // the real desktop regression covers the app's key-window authority.
+        manager.showPanel(.git)
+        XCTAssertTrue(dock.isMemberVisible(.git))
+        XCTAssertTrue(original.visibleRect.isEmpty, "SwiftUI has not returned the native tree to its visible position")
+        XCTAssertFalse(original.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.makeFirstResponder(original))
+        XCTAssertTrue(window.firstResponder === original)
+        try await settle { !original.visibleRect.isEmpty && keyboard() === original }
+        XCTAssertTrue(window.firstResponder === original, "The pending workspace layout must not replace or steal input")
+
+        func press(_ text: String, keyCode: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: keyCode
+            ))
+            let responder = try XCTUnwrap(window.firstResponder)
+            XCTAssertTrue(responder === original)
+            responder.keyDown(with: event)
+        }
+        try press("\u{F701}", keyCode: 125)
+        try press(" ", keyCode: 49)
+        try await settle {
+            guard case .loaded(let files) = manager.git.historicalFilesByOID[older.hash] else { return false }
+            return files.map(\.path) == ["input.txt"]
+        }
+        XCTAssertTrue(window.firstResponder === original)
+    }
+
     func testFoldedGitPanelRetainsNativeGraphWithoutStartingSSHPolls() async throws {
         try await verifyFoldedGitPanel(embedded: false)
     }

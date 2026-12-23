@@ -280,11 +280,6 @@ struct ProjectFilesPanel: View {
             guard let request, request.item == .files, request.projectID == manager.selectedProject?.id else { return }
             focusExplorer()
         }
-        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { _ in
-            guard let project = manager.selectedProject, manager.hasDockToolFocusRequest(.files, in: project)
-            else { return }
-            focusExplorer()
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             if (notification.object as? NSWindow) === keyboardOwner.view?.window { focusExplorer() }
         }
@@ -362,12 +357,12 @@ struct ProjectFilesPanel: View {
     private func focusExplorer() {
         registerResponder()
         guard let project = manager.selectedProject, let view = keyboardOwner.view, let window = view.window,
-              manager.canFocusDockTool(.files, in: project, window: window),
-              !view.visibleRect.isEmpty else { return }
+              manager.canFocusDockTool(.files, in: project, window: window) else { return }
         let requested = manager.hasDockToolFocusRequest(.files, in: project)
-        if !requested, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
+        guard requested || (!view.visibleRect.isEmpty && (window.firstResponder as? NSTextView)?.isFieldEditor != true)
+        else { return }
         if cursorProject == nil || (!keyboardFocused && cursorProject !== manager.selectedProject) { restoreCursor() }
-        if requested { manager.fulfillDockToolFocus(view, for: .files, in: project) }
+        if requested { manager.fulfillDockToolFocus(keyboardOwner, for: .files, in: project) }
         else { keyboardOwner.focus() }
     }
 
