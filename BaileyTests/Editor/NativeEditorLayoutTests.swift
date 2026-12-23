@@ -1112,40 +1112,53 @@ final class NativeEditorLayoutTests: XCTestCase {
     }
 
     func testSelectedFinalBlankLineHighlightsItsOwnTextRow() throws {
-        let source = "one\n"
-        let (window, scroll, editor) = mount(source, width: 450)
-        defer { window.close() }
-        editor.backgroundColor = .black
-        editor.selectedLineHighlightColor = NSColor(srgbRed: 0.75, green: 0.13, blue: 0.27, alpha: 1)
-        editor.highlightSelectedLine = true
-        editor.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
-        scroll.layoutSubtreeIfNeeded()
-        editor.needsDisplay = true
-        window.displayIfNeeded()
-        let bitmap = try XCTUnwrap(editor.bitmapImageRepForCachingDisplay(in: editor.bounds))
-        editor.cacheDisplay(in: editor.bounds, to: bitmap)
-        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: try XCTUnwrap(editor.font)))
-        let scale = CGFloat(bitmap.pixelsHigh) / editor.bounds.height
-        let rowPixels = Int(lineHeight * scale)
-        let x = bitmap.pixelsWide - 60
-        func redPixels(_ range: Range<Int>) -> Int {
-            range.filter { y in
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
-                else { return false }
-                return color.redComponent - color.greenComponent > 0.35
-                    && color.redComponent - color.blueComponent > 0.25
-            }.count
+        for source in ["one\n", "one\r\n"] {
+            let (window, scroll, editor) = mount(source, width: 450)
+            defer { window.close() }
+            let clip = NativeCodeClipView(frame: scroll.contentView.frame)
+            scroll.contentView = clip
+            scroll.documentView = editor
+            scroll.wantsLayer = true
+            clip.installCaretRowBackdrop()
+            scroll.backgroundColor = .black
+            editor.backgroundColor = .clear
+            editor.selectedLineHighlightColor = NSColor(srgbRed: 0.75, green: 0.13, blue: 0.27, alpha: 1)
+            editor.highlightSelectedLine = true
+            editor.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+            scroll.layoutSubtreeIfNeeded()
+            editor.needsDisplay = true
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(clip.bitmapImageRepForCachingDisplay(in: clip.bounds))
+            clip.cacheDisplay(in: clip.bounds, to: bitmap)
+            let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: try XCTUnwrap(editor.font)))
+            let scale = CGFloat(bitmap.pixelsHigh) / clip.bounds.height
+            let rowPixels = Int(lineHeight * scale)
+            let x = bitmap.pixelsWide - 60
+            func redPixels(_ range: Range<Int>) -> Int {
+                range.filter { y in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+                    else { return false }
+                    return color.redComponent - color.greenComponent > 0.35
+                        && color.redComponent - color.blueComponent > 0.25
+                }.count
+            }
+            XCTAssertGreaterThan(redPixels(rowPixels..<(2 * rowPixels)), 8,
+                                 "The EOF caret must highlight the empty second row")
+            XCTAssertEqual(redPixels(0..<rowPixels), 0,
+                           "The preceding nonempty line must not be highlighted")
         }
-        XCTAssertGreaterThan(redPixels(rowPixels..<(2 * rowPixels)), 8,
-                             "The EOF caret must highlight the empty second row")
-        XCTAssertEqual(redPixels(0..<rowPixels), 0,
-                       "The preceding nonempty line must not be highlighted")
     }
 
     func testEmptyEditorPaintsSelectedLineAtTheCaret() throws {
         let (window, scroll, editor) = mount("", width: 420, viewportHeight: 200)
         defer { window.close() }
-        editor.backgroundColor = .black
+        let clip = NativeCodeClipView(frame: scroll.contentView.frame)
+        scroll.contentView = clip
+        scroll.documentView = editor
+        scroll.wantsLayer = true
+        clip.installCaretRowBackdrop()
+        scroll.backgroundColor = .black
+        editor.backgroundColor = .clear
         editor.selectedLineHighlightColor = NSColor(
             srgbRed: 0.75, green: 0.13, blue: 0.27, alpha: 1
         )
@@ -1154,8 +1167,8 @@ final class NativeEditorLayoutTests: XCTestCase {
         scroll.layoutSubtreeIfNeeded()
         editor.needsDisplay = true
         window.displayIfNeeded()
-        let bitmap = try XCTUnwrap(editor.bitmapImageRepForCachingDisplay(in: editor.bounds))
-        editor.cacheDisplay(in: editor.bounds, to: bitmap)
+        let bitmap = try XCTUnwrap(clip.bitmapImageRepForCachingDisplay(in: clip.bounds))
+        clip.cacheDisplay(in: clip.bounds, to: bitmap)
         let y = min(bitmap.pixelsHigh - 1, 14)
         let x = bitmap.pixelsWide - 30
         let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
