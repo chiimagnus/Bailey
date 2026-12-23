@@ -129,7 +129,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             let active = project.dock.activeGroupID
             let host = NSHostingView(rootView: DockTabGroupView(
                 group: group, project: project, manager: manager,
-                git: GitStatusModel(), dragging: DockTabDragCoordinator()
+                git: GitStatusModel(), dragging: DockTabDragCoordinator(), isVisible: true
             ))
             let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 380, height: 180),
                                   styleMask: [.titled], backing: .buffered, defer: false)
@@ -238,7 +238,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let group = try XCTUnwrap(project.dock.group(containing: .files))
         let host = NSHostingView(rootView: DockTabGroupView(
             group: group, project: project, manager: manager, git: GitStatusModel(),
-            dragging: DockTabDragCoordinator()
+            dragging: DockTabDragCoordinator(), isVisible: true
         ))
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 360, height: 200),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -689,7 +689,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let dragging = DockTabDragCoordinator()
         func view(_ state: ControlActiveState, appearsActive: Bool) -> some View {
             DockTabGroupView(group: group, project: project, manager: manager,
-                             git: git, dragging: dragging)
+                             git: git, dragging: dragging, isVisible: true)
                 .environment(\.colorScheme, .dark)
                 .environment(\.controlActiveState, state)
                 .environment(\.appearsActive, appearsActive)
@@ -885,7 +885,8 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             let host = NSHostingView(rootView: DockTabGroupView(
                 group: group, project: project, manager: manager, git: GitStatusModel(),
                 dragging: DockTabDragCoordinator(),
-                leadingInset: DockMetrics.standard.itemSpacing + (index == 0 ? WindowChromeAccessor.leadingReserve : 0)
+                leadingInset: DockMetrics.standard.itemSpacing + (index == 0 ? WindowChromeAccessor.leadingReserve : 0),
+                isVisible: true
             ))
             window.contentView = host
             window.orderFront(nil)
@@ -918,7 +919,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
         let host = NSHostingView(rootView: DockTabGroupView(
             group: group, project: project, manager: manager, git: GitStatusModel(),
-            dragging: DockTabDragCoordinator(), leadingInset: 80
+            dragging: DockTabDragCoordinator(), leadingInset: 80, isVisible: true
         ).environment(\.controlActiveState, .key))
         host.sizingOptions = []
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 480, height: 280),
@@ -1051,7 +1052,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let git = GitStatusModel()
         let dragging = DockTabDragCoordinator()
         func groupView(_ group: DockGroup, state: ControlActiveState) -> some View {
-            DockTabGroupView(group: group, project: project, manager: manager, git: git, dragging: dragging)
+            DockTabGroupView(group: group, project: project, manager: manager, git: git, dragging: dragging, isVisible: true)
                 .environment(\.controlActiveState, state)
         }
         let host = NSHostingView(rootView: groupView(empty, state: .inactive))
@@ -1152,7 +1153,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let host = NSHostingView(rootView: DockTabGroupView(
             group: tabGroup, project: project, manager: manager,
             git: GitStatusModel(), dragging: DockTabDragCoordinator(),
-            leadingInset: WindowChromeAccessor.leadingReserve + DockMetrics.standard.itemSpacing
+            leadingInset: WindowChromeAccessor.leadingReserve + DockMetrics.standard.itemSpacing, isVisible: true
         ))
         window.contentView = host
         window.orderFront(nil)

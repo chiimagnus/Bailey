@@ -77,8 +77,11 @@ struct RemotePaneHeaderHost: NSViewRepresentable {
 struct ToolPanelView: View {
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
+    let isVisible: Bool
     private let settings = AppSettings.shared
     @State private var applicationIsActive = NSApp.isActive
+
+    private var updatesGitPresentation: Bool { applicationIsActive && isVisible }
 
     private var panelFontScale: CGFloat {
         CGFloat(PanelTypography.scale(for: settings.panelFontSize))
@@ -107,7 +110,7 @@ struct ToolPanelView: View {
                 manager: manager,
                 project: manager.selectedProject,
                 sshHost: manager.selectedProject?.sshHost,
-                lineStatisticsEnabled: applicationIsActive,
+                lineStatisticsEnabled: updatesGitPresentation,
                 openFile: { manager.openFile($0) },
                 openDiff: { entry, staged in
                     manager.openDiff(
@@ -143,8 +146,8 @@ struct ToolPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: SSHHostWorkspaces.connectionChanged)) { _ in
             remoteHeaderState = currentRemoteHeaderState
         }
-        .task(id: RefreshKey(active: applicationIsActive, scope: git.currentScope)) {
-            if applicationIsActive { await git.runRemoteRefreshLoop() }
+        .task(id: RefreshKey(active: updatesGitPresentation, scope: git.currentScope)) {
+            if updatesGitPresentation { await git.runRemoteRefreshLoop() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             applicationIsActive = true

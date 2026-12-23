@@ -1208,6 +1208,233 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertLessThan(views(host).count, 1_000, "Scrolling must not mount the entire history subtree")
     }
 
+    func testVisibleWorktreeDiffFollowsExternalAppendWhileGitToolIsFolded() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-FoldVisibleDiff-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Visible Diff", email: "diff-fold@invalid")
+        let file = root.appendingPathComponent("document.txt")
+        let rootPath = LocalPathScope.physicalPath(root.path)
+        func lines(_ range: ClosedRange<Int>, name: String) -> String {
+            range.map { "\(name) line \($0)\n" }.joined()
+        }
+        func git(_ args: [String]) throws -> Data {
+            let result = GitCommandExecution.runData(args, in: rootPath)
+            _ = try XCTUnwrap(result.status == 0 ? true : nil, result.stderr)
+            return result.stdout
+        }
+        try Data(lines(1...10, name: "baseline").utf8).write(to: file)
+        _ = try git(["add", "--", "document.txt"])
+        _ = try git(["commit", "-qm", "baseline"])
+        let initial = lines(1...10, name: "worktree")
+        try Data(initial.utf8).write(to: file)
+        let porcelain = ["status", "--porcelain=v2", "--branch", "-z"]
+        let originalStatus = try git(porcelain)
+        XCTAssertTrue(String(decoding: originalStatus, as: UTF8.self).contains("1 .M "))
+
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        let project = Project(customDirectory: rootPath, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        manager.openDiff(repoRoot: rootPath, path: "document.txt", staged: false,
+                         untracked: false, origPath: nil)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let diff) = tab.content else { return XCTFail("The opened worktree must be a Diff tab") }
+        let gitGroup = try XCTUnwrap(project.dock.group(containing: .git))
+        let diffGroup = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
+        XCTAssertNotEqual(gitGroup.id, diffGroup.id)
+        XCTAssertTrue(project.dock.root.sideGroups(.right).contains(gitGroup.id))
+
+        let model = manager.git
+        // Only the selected Diff's real, independent content watcher may
+        // deliver the append. Do not let a Git status watcher mask its failure.
+        model.setLocalFileEventsForeground(false)
+        manager.syncGitStatus(model)
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 1000, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: model))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        func editor() -> NSTextView? {
+            guard let surface = diff.nativeSurface else { return nil }
+            return nativeViews(in: surface).compactMap { $0 as? NSTextView }.first {
+                $0.accessibilityIdentifier() == "bailey.diff.worktree" && $0.window === window
+                    && !$0.isHiddenOrHasHiddenAncestor
+            }
+        }
+        func waitFor(_ description: String, until ready: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(12)
+            while !ready() {
+                guard Date() < deadline else {
+                    XCTFail(description)
+                    throw WorkspaceError.timedOut
+                }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        func layout() { host.layoutSubtreeIfNeeded(); window.displayIfNeeded() }
+        try await waitFor("A verified ten-line Diff is installed in the original Dock pane") {
+            layout()
+            return editor()?.string == initial && diff.hasLoadedContent && !diff.isLoading
+                && model.canUseCurrentStatus && model.changedEntries.map(\.path) == ["document.txt"]
+        }
+        let originalEditor = try XCTUnwrap(editor())
+
+        let watchedTen = lines(1...10, name: "watched worktree")
+        try Data(watchedTen.utf8).write(to: file, options: .atomic)
+        try await waitFor("The ordinary visible Diff must already see real external changes") {
+            layout()
+            return editor() === originalEditor && editor()?.string == watchedTen && !diff.isLoading
+        }
+        let originalRevision = model.changeEntriesRevision
+
+        project.dock.toggleSide(.right)
+        try await waitFor("The Git tool folds independently of the mounted Diff") {
+            layout()
+            return project.dock.hiddenGroupIDs.contains(gitGroup.id)
+                && !project.dock.hiddenGroupIDs.contains(diffGroup.id)
+                && editor() === originalEditor && originalEditor.convert(originalEditor.bounds, to: host).intersects(host.bounds)
+        }
+        let append = lines(11...30, name: "external")
+        let external = try await LocalWorkspaceBackend.shared.run(
+            argv: ["/usr/bin/tee", "-a", file.path], cwd: root.path,
+            env: nil, stdin: Data(append.utf8), timeout: 8)
+        XCTAssertEqual(external.status, 0)
+        XCTAssertEqual(try git(porcelain), originalStatus, "The Git status row did not change")
+        let expected = watchedTen + append
+        try await waitFor("Independent local content events must advance the native Diff from 10 to 30 lines") {
+            layout()
+            return editor() === originalEditor && editor()?.string == expected
+                && diff.newContent == expected && !diff.isLoading
+        }
+        XCTAssertEqual(originalEditor.string.split(separator: "\n").count, 30)
+        XCTAssertEqual(model.changeEntriesRevision, originalRevision,
+                       "The native Diff updated before another Git list revision")
+
+        model.refresh()
+        diff.refreshWhenSelected()
+        try await waitFor("Manual refresh keeps the same current Diff even while Git is folded") {
+            layout()
+            return !model.isRefreshing && !diff.isLoading
+                && editor() === originalEditor && editor()?.string == expected
+        }
+        XCTAssertEqual(model.changeEntriesRevision, originalRevision)
+        project.dock.toggleSide(.right)
+        try await waitFor("Reopening Git does not rebuild or roll back the already-current Diff") {
+            layout()
+            return !project.dock.hiddenGroupIDs.contains(gitGroup.id)
+                && editor() === originalEditor && editor()?.string == expected
+        }
+        print("DIFF_FOLDED_GIT_LOCAL_APPEND 10->30 samePorcelain=true sameNativeEditor=true")
+    }
+
+    func testFoldedGitPanelRetainsNativeGraphWithoutStartingSSHPolls() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-FoldSSHPoll-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Git Fold", email: "fold@invalid")
+        let file = root.appendingPathComponent("source.swift")
+        try Data("let value = 0\n".utf8).write(to: file)
+        for args in [["add", "source.swift"], ["commit", "-qm", "baseline"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            _ = try XCTUnwrap(result.status == 0 ? true : nil, result.stderr)
+        }
+
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        let project = Project(customDirectory: root.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        project.dock.select(.git)
+        let group = try XCTUnwrap(project.dock.group(containing: .git))
+        XCTAssertTrue(project.dock.root.sideGroups(.right).contains(group.id))
+
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = manager.git
+        model.sync(root: root.path, backend: backend, scope: "ssh:dock-poll",
+                   panelIdentity: project.panelContext.identity)
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 900, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: model))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        func waitFor(_ description: String, until ready: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(12)
+            while !ready() {
+                guard Date() < deadline else {
+                    XCTFail(description)
+                    throw WorkspaceError.timedOut
+                }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        func layout() { host.layoutSubtreeIfNeeded(); window.displayIfNeeded() }
+        func coreReads() async -> Int {
+            await backend.commands.filter { $0.contains("'--show-toplevel'") }.count
+        }
+        try await waitFor("The real Dock must mount the verified Git Graph") {
+            layout()
+            return model.canUseCurrentHistory && !model.isRefreshing && graphViewport(in: host) != nil
+        }
+        let graph = try XCTUnwrap(graphViewport(in: host))
+        XCTAssertTrue(graph.convert(graph.bounds, to: host).intersects(host.bounds))
+        // Only this isolated test process becomes logically active; do not make
+        // its offscreen test window key or activate the running user app.
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+
+        try Data("let value = 1\n".utf8).write(to: file)
+        try await waitFor("Visible SSH polling must see an external Git change") {
+            model.changedEntries.map(\.path) == ["source.swift"] && !model.isRefreshing
+                && model.changeLineCounts(in: .unstaged) != nil
+        }
+        project.dock.toggleSide(.right)
+        try await waitFor("Folding must park the original native Graph outside the pane") {
+            layout()
+            return project.dock.hiddenGroupIDs.contains(group.id) && graph.isDescendant(of: host)
+                && !graph.convert(graph.bounds, to: host).intersects(host.bounds)
+        }
+        let queriesBeforeFold = await coreReads()
+        let staged = GitCommandExecution.run(["add", "source.swift"], in: root.path)
+        XCTAssertEqual(staged.status, 0, staged.stderr)
+        // Real five-second panel task, not a cancelled stand-alone polling task.
+        try await Task.sleep(for: .milliseconds(5_600))
+        let queriesWhileFolded = await coreReads()
+        XCTAssertEqual(queriesWhileFolded, queriesBeforeFold, "A parked SSH Git pane must not launch a new core query")
+        XCTAssertTrue(model.stagedEntries.isEmpty, "A hidden panel did not request the new index")
+        print("GIT_DOCK_HIDDEN_SSH_CORES \(queriesWhileFolded - queriesBeforeFold)")
+
+        let statisticsBefore = await backend.commands.filter { $0.contains("--numstat") }.count
+        XCTAssertGreaterThan(statisticsBefore, 0, "The open native pane drew real change statistics")
+        model.refresh()
+        try await waitFor("Explicit Git refresh still works while folded") {
+            model.stagedEntries.map(\.path) == ["source.swift"] && !model.isRefreshing
+        }
+        let statisticsWhileFolded = await backend.commands.filter { $0.contains("--numstat") }.count
+        XCTAssertEqual(statisticsWhileFolded, statisticsBefore, "An explicit core refresh must not draw hidden statistics")
+        let committed = GitCommandExecution.run(["commit", "-qm", "external while folded"], in: root.path)
+        XCTAssertEqual(committed.status, 0, committed.stderr)
+
+        project.dock.toggleSide(.right)
+        try await waitFor("Unfolding must read external state on the resumed SSH schedule") {
+            layout()
+            return graphViewport(in: host) === graph
+                && graph.convert(graph.bounds, to: host).intersects(host.bounds)
+                && model.stagedEntries.isEmpty
+                && model.recentCommits.first?.subject == "external while folded" && !model.isRefreshing
+        }
+    }
+
     func testRealDockConstrainsGitScrollWidthToItsAllocatedPane() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-GitDockWidth-" + UUID().uuidString)
