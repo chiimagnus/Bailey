@@ -43,6 +43,33 @@ final class GitStatusModel {
         for task in stashFileTasks.values { task.cancel() }
     }
 
+    /// Values shared by all rows of one snapshot, not an authorization token.
+    fileprivate nonisolated final class EntryOrigin: Hashable, Sendable {
+        let root: String
+        let generation: UInt
+        let branch: String?
+        let head: String?
+
+        init(root: String, generation: UInt, branch: String?, head: String?) {
+            self.root = root
+            self.generation = generation
+            self.branch = branch
+            self.head = head
+        }
+
+        static func == (lhs: EntryOrigin, rhs: EntryOrigin) -> Bool {
+            lhs === rhs || (lhs.root == rhs.root && lhs.generation == rhs.generation
+                           && lhs.branch == rhs.branch && lhs.head == rhs.head)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(root)
+            hasher.combine(generation)
+            hasher.combine(branch)
+            hasher.combine(head)
+        }
+    }
+
     nonisolated struct Entry: Identifiable, Hashable, Sendable {
         var id: String { path }
         /// Relative to the repository root, as porcelain v2 reports it.
@@ -54,12 +81,17 @@ final class GitStatusModel {
         var isConflict = false
         /// Previous path for renames/copies (porcelain "2" entries).
         var origPath: String?
-        /// Canonical repo that produced this snapshot. Mutations reject stale
-        /// rows after the project target changes.
-        var repositoryRoot = ""
-        var snapshotGeneration: UInt = 0
-        var snapshotBranch: String?
-        var snapshotHeadOID: String?
+        fileprivate var origin: EntryOrigin?
+        var repositoryRoot: String { origin?.root ?? "" }
+
+        init(path: String, staged: Character, unstaged: Character,
+             isConflict: Bool = false, origPath: String? = nil) {
+            self.path = path
+            self.staged = staged
+            self.unstaged = unstaged
+            self.isConflict = isConflict
+            self.origPath = origPath
+        }
 
         var fileName: String { (path as NSString).lastPathComponent }
         var directory: String {
@@ -956,20 +988,19 @@ final class GitStatusModel {
             }
         }
 
-        var generation: UInt
+        private var origin: EntryOrigin
         var sections: [ChangeSection: Section]
         let decorations: [String: FileDecoration]
         let directoryDecorations: [String: FileDecoration]
 
         init(_ result: StatusResult, generation: UInt) {
-            self.generation = generation
+            let origin = EntryOrigin(root: result.topLevel, generation: generation,
+                                     branch: result.branch, head: result.headOID)
+            self.origin = origin
             var groups: [ChangeSection: [Entry]] = [.merge: [], .staged: [], .unstaged: []]
             var decorations: [String: FileDecoration] = [:]
             for var entry in result.entries {
-                entry.repositoryRoot = result.topLevel
-                entry.snapshotGeneration = generation
-                entry.snapshotBranch = result.branch
-                entry.snapshotHeadOID = result.headOID
+                entry.origin = origin
                 if decorations[entry.path] == nil {
                     decorations[entry.path] = FileDecoration(
                         staged: entry.staged, unstaged: entry.unstaged, isConflict: entry.isConflict
@@ -1006,14 +1037,16 @@ final class GitStatusModel {
         // Cache restoration needs fresh action identities, but not a new
         // hierarchy or write-authorizing membership until Git verifies it.
         func rebound(to generation: UInt, verified: Bool) -> Self {
-            if generation == self.generation { return self }
+            if generation == origin.generation { return self }
+            let rebased = EntryOrigin(root: origin.root, generation: generation,
+                                      branch: origin.branch, head: origin.head)
             var result = self
-            result.generation = generation
+            result.origin = rebased
             for section in ChangeSection.allCases {
                 guard var group = result.sections[section] else { continue }
                 group.entries = group.entries.map {
                     var entry = $0
-                    entry.snapshotGeneration = generation
+                    entry.origin = rebased
                     return entry
                 }
                 group.membership = verified ? Set(group.entries) : []
@@ -2023,9 +2056,9 @@ final class GitStatusModel {
     }
 
     func canBrowse(_ entry: Entry) -> Bool {
-        isRepo && entry.repositoryRoot == repoRoot
-            && entry.snapshotGeneration == contextGeneration
-            && entry.snapshotBranch == branch && entry.snapshotHeadOID == headOID
+        guard isRepo, let origin = entry.origin else { return false }
+        return origin.root == repoRoot && origin.generation == contextGeneration
+            && origin.branch == branch && origin.head == headOID
     }
 
     /// Returns a Git decoration only when `absolutePath` belongs to the

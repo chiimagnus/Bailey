@@ -88,6 +88,91 @@ class GitStatusFixture: XCTestCase {
 final class GitStatusModelTests: GitStatusFixture {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testVerifiedGitEntriesKeepValueEqualityAndRejectStaleTargets() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-EntryOrigin-" + UUID().uuidString, isDirectory: true)
+        let root = base.appendingPathComponent("primary", isDirectory: true)
+        let clone = base.appendingPathComponent("same-history", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try initializeGitFixture(in: root, name: "Entry Origin Fixture", email: "origin@invalid")
+        @discardableResult
+        func git(_ args: [String], in directory: URL? = nil) throws -> String {
+            let result = GitCommandExecution.run(args, in: (directory ?? root).path)
+            _ = try XCTUnwrap(result.status == 0 ? true : nil, result.stderr)
+            return result.stdout.trimmingCharacters(in: .newlines)
+        }
+        let path = "kept.txt"
+        let file = root.appendingPathComponent(path)
+        let changed = Data("working content\n".utf8)
+        try Data("baseline\n".utf8).write(to: file)
+        try git(["add", "--", path])
+        try git(["commit", "-qm", "base"])
+        try git(["clone", "-q", "--local", root.path, clone.path], in: base)
+        try changed.write(to: file)
+        try changed.write(to: clone.appendingPathComponent(path))
+
+        let current = GitStatusModel()
+        let independentlyVerified = GitStatusModel()
+        let foreign = GitStatusModel()
+        for model in [current, independentlyVerified, foreign] { model.setLocalFileEventsForeground(false) }
+        defer { for model in [current, independentlyVerified, foreign] { model.sync(root: "") } }
+        current.sync(root: root.path)
+        independentlyVerified.sync(root: root.path)
+        foreign.sync(root: clone.path)
+        try await wait {
+            [current, independentlyVerified, foreign].allSatisfy {
+                $0.hasResolvedStatus && !$0.isRefreshing && $0.changedEntries.map(\.path) == [path]
+            }
+        }
+        let original = try XCTUnwrap(current.changedEntries.first)
+        let sameValues = try XCTUnwrap(independentlyVerified.changedEntries.first)
+        XCTAssertEqual(original, sameValues, "Separate reads with the same snapshot values still match")
+        XCTAssertTrue(Set([original]).contains(sameValues))
+        XCTAssertEqual(current.headOID, foreign.headOID)
+        XCTAssertEqual(current.branch, foreign.branch)
+
+        func assertRefuses(_ entry: GitStatusModel.Entry) throws {
+            let actualIndex = root.appendingPathComponent(".git/index")
+            let before = try Data(contentsOf: actualIndex)
+            let accepted = try XCTUnwrap(current.changedEntries.first)
+            XCTAssertNotEqual(entry, accepted)
+            XCTAssertFalse(Set([accepted]).contains(entry))
+            XCTAssertFalse(current.isCurrent(entry))
+            current.stageEntries([entry])
+            XCTAssertFalse(current.isBusy)
+            XCTAssertEqual(try Data(contentsOf: actualIndex), before)
+            XCTAssertEqual(try Data(contentsOf: file), changed)
+        }
+
+        try assertRefuses(XCTUnwrap(foreign.changedEntries.first)) // Only the repository differs.
+        current.sync(root: "")
+        current.sync(root: root.path)
+        try await wait { current.hasResolvedStatus && !current.isRefreshing && current.changedEntries.map(\.path) == [path] }
+        try assertRefuses(original) // Same repository and HEAD, a new target generation.
+        let previousBranch = try XCTUnwrap(current.changedEntries.first)
+        let headBeforeSwitching = current.headOID
+        try git(["switch", "-q", "-c", "new-target"])
+        current.refresh()
+        try await wait { !current.isRefreshing && current.branch == "new-target" }
+        XCTAssertEqual(current.headOID, headBeforeSwitching)
+        try assertRefuses(previousBranch) // Same commit, real branch switch.
+
+        let previousHead = try XCTUnwrap(current.changedEntries.first)
+        try git(["commit", "-qm", "advance only HEAD", "--allow-empty"])
+        current.refresh()
+        try await wait { !current.isRefreshing && current.headOID != headBeforeSwitching }
+        XCTAssertEqual(current.branch, "new-target")
+        try assertRefuses(previousHead) // Same branch, a new commit.
+        let currentEntry = try XCTUnwrap(current.changedEntries.first)
+        XCTAssertTrue(current.isCurrent(currentEntry))
+        current.stageEntries([currentEntry])
+        try await wait { !current.isBusy && !current.isRefreshing && current.stagedEntries.map(\.path) == [path] }
+        XCTAssertEqual(try git(["diff", "--cached", "--name-only"]), path)
+        XCTAssertEqual(try Data(contentsOf: file), changed)
+    }
+
+
     func testGitNavigationSurvivesPanelRemountButNotDifferentProjectOrRoot() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Git-Nav-" + UUID().uuidString)
