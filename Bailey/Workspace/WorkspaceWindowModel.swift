@@ -1358,7 +1358,7 @@ final class WorkspaceWindowModel {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
               let project = selectedProject, let item = project.dock.activeGroup?.selected else { return nil }
         switch item {
-        case .files, .git: return .panel
+        case .files, .git, .plugins: return .panel
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal
@@ -2275,23 +2275,54 @@ final class WorkspaceWindowModel {
     /// Reuse an existing panel or reopen it in a tool group; never create
     /// another copy just because the user relocated the original.
     func showPanel(_ item: DockItem) {
-        let groups = dockLayout.root.groups
+        guard !isClosed else { return }
+        let layout = dockLayout.root
+        let existing = layout.group(containing: item)
         if let project = selectedProject {
-            if groups.contains(where: { $0.items.contains(item) }) {
+            if existing != nil {
                 project.dock.select(item)
-            } else if let target = groups.last(where: { group in
-                group.items.contains(.files) || group.items.contains(.git)
-            }) ?? groups.last {
-                project.dock.place(item, in: target.id)
+                return
             }
-        } else if item == .files, dockLayout.root.group(containing: .files) == nil,
-                  let target = groups.first {
-            dockLayout.root = dockLayout.root.editingGroup(target.id) { group in
-                group.items.insert(.files, at: 0)
-                group.selected = .files
+            let target = if item == .plugins {
+                project.dock.root.tabDestination(near: project.selectedTabID)
+            } else {
+                layout.groups.last { $0.items.contains(.files) || $0.items.contains(.git) }
+                    ?? layout.groups.last
             }
-            requestSave()
+            if let target { project.dock.place(item, in: target.id) }
+        } else if item == .plugins {
+            guard let target = existing ?? layout.tabDestination(near: nil) else { return }
+            updateEmptyWorkspaceToolGroup(target.id) { group in
+                if existing == nil { group.items.append(item) }
+                group.selected = item
+            }
+        } else if item == .files, existing == nil, let target = layout.groups.first {
+            updateEmptyWorkspaceToolGroup(target.id) { group in
+                group.items.insert(item, at: 0)
+                group.selected = item
+            }
         }
+    }
+
+    func selectEmptyWorkspaceTool(_ item: DockItem) {
+        guard let group = dockLayout.root.group(containing: item) else { return }
+        updateEmptyWorkspaceToolGroup(group.id) { $0.selected = item }
+    }
+
+    func closeEmptyWorkspacePluginCenter() {
+        guard let group = dockLayout.root.group(containing: .plugins) else { return }
+        updateEmptyWorkspaceToolGroup(group.id) { group in
+            group.items.removeAll { $0 == .plugins }
+            if group.selected == .plugins { group.selected = group.items.first }
+        }
+    }
+
+    private func updateEmptyWorkspaceToolGroup(_ groupID: UUID, _ update: (inout DockGroup) -> Void) {
+        guard !isClosed, selectedProject == nil else { return }
+        let updated = dockLayout.root.editingGroup(groupID, update)
+        guard updated != dockLayout.root else { return }
+        dockLayout.root = updated
+        requestSave()
     }
 
     func revealFileInFileManager(tabID: UUID, in project: Project) {

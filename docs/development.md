@@ -47,7 +47,8 @@ App 外的 dSYM 由[发布打包](release.md#本地打包)单独保存。
 没有开发证书时，隔离的非 GUI 构建检查可用 `make build:release SIGNING=adhoc`；
 不作为正式签名或 GUI 验收的证据。
 
-测试入口见 [testing.md](testing.md#测试目录与入口)，隔离与 GUI 签名见 [testing-environment.md](testing-environment.md)。
+日常开发默认跑受影响的[宿主测试](testing.md#本地运行)，不要求运行完整 App UI 自动化。
+确需运行时，按[测试环境](testing-environment.md#隔离环境)隔离配置和键鼠焦点。
 
 资源通过 Xcode Copy Files 打包；`ssh → bailey` 符号链接由现有 Build Phase 创建。
 不另建一套资源拷贝或终端安装脚本。

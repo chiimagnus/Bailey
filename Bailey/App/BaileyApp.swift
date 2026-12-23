@@ -487,6 +487,11 @@ private struct BaileyCommands: Commands {
                 openWindow(id: SettingsView.windowID)
             }
             .keyboardShortcut(menuShortcut(.settings))
+
+            Button(DockItem.plugins.label(project: nil)) {
+                manager?.showPanel(.plugins)
+            }
+            .disabled(manager == nil || manager?.attachedWindow?.attachedSheet != nil)
         }
         CommandGroup(replacing: .newItem) {
             Button(String(localized: "New File…", table: "Sidebar")) {

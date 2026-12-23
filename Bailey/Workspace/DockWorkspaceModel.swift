@@ -7,6 +7,7 @@ import Observation
 nonisolated enum DockItem: Codable, Hashable, Sendable {
     case files
     case git
+    case plugins
     case tab(UUID)
     case filePreview(UUID)
 
@@ -237,12 +238,13 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 /// Saved tab references are indices into the *persistable* project tab list:
 /// restored PaneTab UUIDs are intentionally different from the original IDs.
 nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
-    case files, git, tab(Int)
+    case files, git, plugins, tab(Int)
 
     init?(_ item: DockItem, tabIDs: [UUID]) {
         switch item {
         case .files: self = .files
         case .git: self = .git
+        case .plugins: self = .plugins
         case .filePreview: return nil
         case .tab(let id):
             guard let index = tabIDs.firstIndex(of: id) else { return nil }
@@ -254,6 +256,7 @@ nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
         switch self {
         case .files: return .files
         case .git: return .git
+        case .plugins: return .plugins
         case .tab(let index):
             guard tabIDs.indices.contains(index) else { return nil }
             return .tab(tabIDs[index])
