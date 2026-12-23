@@ -2348,8 +2348,11 @@ final class GitStatusModel {
                     if !self.hasResolvedStatus { self.hasResolvedStatus = true }
                     // The verified core is the one prompt to check the index.
                     // Display cache and optional details do not reread it.
+                    let batch = backend is LocalWorkspaceBackend ? SourceIndexRefreshBatch(backend: backend) : nil
+                    var event: [String: Any] = ["root": core.topLevel]
+                    if let batch { event["indexBatch"] = batch }
                     NotificationCenter.default.post(name: Self.repositoryStatusRefreshed, object: backend,
-                                                    userInfo: ["root": core.topLevel])
+                                                    userInfo: event)
                     return true
                 }
             guard let self, self.contextGeneration == generation,

@@ -1534,27 +1534,81 @@ final class DiffTab: nonisolated Identifiable {
         case unavailable
     }
 
+    nonisolated struct SourceIndexRecord: Sendable {
+        let root: String
+        let data: Data
+    }
+
+    nonisolated struct SourceIndexMetadata: Sendable {
+        let root: String
+        let records: [Data: Data]
+    }
+
     /// Ordinary source changes use the index, like VS Code's primary Git provider.
     nonisolated static func sourceIndexBaseline(
-        filePath: String, backend: WorkspaceBackend, reusingOID: String?
+        filePath: String, backend: WorkspaceBackend, reusingOID: String?,
+        shared: (@MainActor @Sendable () async -> SourceIndexRecord?)? = nil
     ) async -> SourceIndexBaseline {
-        guard let stat = try? await backend.stat(path: filePath),
+        guard !Task.isCancelled, let stat = try? await backend.stat(path: filePath),
               stat.isRegular, !stat.isSymlink else { return .unavailable }
-        let directory = (filePath as NSString).deletingLastPathComponent
-        let rootResult = await GitCommandExecution.run(
-            ["rev-parse", "--show-toplevel"], in: directory, timeout: 15, backend: backend
-        )
-        guard rootResult.status == 0, rootResult.stdout.hasSuffix("\n") else { return .unavailable }
-        let root = String(rootResult.stdout.dropLast())
-        // Ask Git from the file's own directory. Its index paths are relative
-        // to that cwd, including /var aliases and remote symlinked ancestors.
-        let location = GitLocation.index(path: (filePath as NSString).lastPathComponent, stages: [0])
-        let object = await gitObject(location, in: directory, backend: backend)
-        guard object.error == nil, !object.isUnmerged, let oid = object.oid else { return .unavailable }
+        let path = filePath as NSString
+        let directory = path.deletingLastPathComponent
+        let location = GitLocation.index(path: path.lastPathComponent, stages: [0])
+        let prefetched = await shared?()
+        guard !Task.isCancelled else { return .unavailable }
+        let root: String
+        if let prefetched { root = prefetched.root }
+        else if let resolved = await sourceIndexRoot(in: directory, backend: backend) { root = resolved }
+        else { return .unavailable }
+        var object = await gitObject(location, in: directory, backend: backend, indexMetadata: prefetched?.data)
+        if prefetched != nil, object.error != nil, !Task.isCancelled {
+            object = await gitObject(location, in: directory, backend: backend)
+        }
+        guard !Task.isCancelled, object.error == nil, !object.isUnmerged, let oid = object.oid else { return .unavailable }
         if oid == reusingOID { return .unchanged }
         let result = await gitContent(location, in: directory, backend: backend, override: nil, object: object)
         guard case let .content(document, loadedOID, _) = result.content else { return .unavailable }
         return .content(oid: loadedOID, text: document.text, root: root)
+    }
+
+    private nonisolated static func sourceIndexRoot(in directory: String, backend: WorkspaceBackend) async -> String? {
+        let result = await GitCommandExecution.run(
+            ["rev-parse", "--show-toplevel"], in: directory, timeout: 15, backend: backend)
+        guard result.status == 0, result.stdout.hasSuffix("\n") else { return nil }
+        return String(result.stdout.dropLast())
+    }
+
+    @concurrent nonisolated static func batchSourceIndexMetadata(
+        _ paths: [String], in directory: String, backend: WorkspaceBackend
+    ) async -> SourceIndexMetadata? {
+        let limit = 1 << 16
+        let names = Dictionary(paths.map { (Data($0.utf8), $0) }, uniquingKeysWith: { first, _ in first })
+        var args = ["--no-literal-pathspecs", "ls-files", "--stage", "-z", "--"]
+        var budget = 32 << 10
+        for name in names.values {
+            let include = ":(literal)" + name
+            let exclude = ":(exclude,literal)" + name + "/"
+            budget -= include.utf8.count + exclude.utf8.count + 2
+            guard budget >= 0 else { return nil }
+            args.append(include)
+            args.append(exclude)
+        }
+        guard !Task.isCancelled, let root = await sourceIndexRoot(in: directory, backend: backend) else { return nil }
+        let result = await GitCommandExecution.runData(
+            args, in: directory, timeout: 60,
+            stdoutLimit: min(2 << 20, names.count * limit + 1), backend: backend)
+        guard !Task.isCancelled, result.status == 0,
+              result.stdout.isEmpty || result.stdout.last == 0 else { return nil }
+        var records: [Data: Data] = [:]
+        for record in result.stdout.split(separator: 0, omittingEmptySubsequences: true) {
+            guard let tab = record.firstIndex(of: 9) else { return nil }
+            let name = Data(record[record.index(after: tab)...])
+            guard names[name] != nil, record.count + 1 <= limit - (records[name]?.count ?? 0)
+            else { return nil }
+            records[name, default: Data()].append(contentsOf: record)
+            records[name, default: Data()].append(0)
+        }
+        return .init(root: root, records: records)
     }
 
     private nonisolated enum GitContent: Error {
@@ -2170,7 +2224,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     private nonisolated static func gitObject(
-        _ location: GitLocation, in root: String, backend: WorkspaceBackend
+        _ location: GitLocation, in root: String, backend: WorkspaceBackend, indexMetadata: Data? = nil
     ) async -> GitObject {
         let path = location.path
         let args: [String]
@@ -2185,9 +2239,14 @@ final class DiffTab: nonisolated Identifiable {
             args = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", revision, "--", path]
         }
         let limit = 1 << 16
-        let metadata = await GitCommandExecution.runData(
-            args, in: root, timeout: 60, stdoutLimit: limit + 1, backend: backend
-        )
+        let metadata: (status: Int32, stdout: Data, stderr: String)
+        if case .index = location, let indexMetadata {
+            metadata = (0, indexMetadata, "")
+        } else {
+            metadata = await GitCommandExecution.runData(
+                args, in: root, timeout: 60, stdoutLimit: limit + 1, backend: backend
+            )
+        }
         if metadata.status != 0 {
             if case .tree("HEAD", _) = location {
                 // A verified unborn HEAD has no tree. An arbitrary bad ref,

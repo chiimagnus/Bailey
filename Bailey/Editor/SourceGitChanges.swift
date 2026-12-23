@@ -6,7 +6,7 @@ final class SourceGitChanges {
     private weak var file: FileTab?
     private weak var editor: NativeCodeTextView?
     private var baseline: (oid: String, text: String, root: String)?
-    private var baselineTask: Task<Void, Never>?
+    private var cancelBaseline: (() -> Void)?
     private var baselineAgain = false
     private var changesTask: Task<Void, Never>?
     private var generation: UInt = 0
@@ -32,29 +32,30 @@ final class SourceGitChanges {
         mountedTarget = target
         self.editor = editor
         notification = NotificationCenter.default.addObserver(
-            forName: GitStatusModel.repositoryStatusRefreshed, object: nil, queue: .main
+            forName: GitStatusModel.repositoryStatusRefreshed, object: nil, queue: nil
         ) { [weak self] event in
             guard let backend = event.object as? any WorkspaceBackend,
                   let root = event.userInfo?["root"] as? String else { return }
+            let batch = event.userInfo?["indexBatch"] as? SourceIndexRefreshBatch
             MainActor.assumeIsolated {
                 guard let self, let file = self.file,
                       (backend as AnyObject) === (file.sourceGitBackend as AnyObject),
                       self.baseline == nil || self.baseline?.root == root
                         || file.path.hasPrefix(root.hasSuffix("/") ? root : root + "/") else { return }
-                self.refreshBaseline()
+                self.refreshBaseline(using: batch)
             }
         }
         refreshBaseline()
     }
 
     func detach() {
-        baselineTask?.cancel()
+        cancelBaseline?()
         // Keep the cancelled comparison in its slot until it actually exits.
         // A remount may replace its pending request, but cannot start another producer.
         changesTask?.cancel()
         generation &+= 1
         changeGeneration &+= 1
-        baselineTask = nil
+        cancelBaseline = nil
         baselineAgain = false
         pendingChanges = false
         comparisonKey = nil
@@ -72,27 +73,22 @@ final class SourceGitChanges {
         editor?.overviewRuler?.needsDisplay = true
     }
 
-    private func refreshBaseline() {
+    private func refreshBaseline(using batch: SourceIndexRefreshBatch? = nil) {
         guard let file, editor != nil, file.canShowSourceGitChanges else { return }
-        guard baselineTask == nil else { baselineAgain = true; return }
+        guard cancelBaseline == nil else { baselineAgain = true; return }
         generation &+= 1
         let generation = generation, path = file.path, target = file.fileContentRevision
         let backend = file.sourceGitBackend, oldOID = baseline?.oid
-        baselineTask = Task { [weak self, weak file] in
+        let finish: (DiffTab.SourceIndexBaseline?) -> Void = { [weak self, weak file] value in
+            guard let self, self.generation == generation else { return }
             defer {
-                if let self, self.generation == generation {
-                    self.baselineTask = nil
-                    if self.baselineAgain {
-                        self.baselineAgain = false
-                        self.refreshBaseline()
-                    }
+                self.cancelBaseline = nil
+                if self.baselineAgain {
+                    self.baselineAgain = false
+                    self.refreshBaseline()
                 }
             }
-            let value = await DiffTab.sourceIndexBaseline(
-                filePath: path, backend: backend, reusingOID: oldOID
-            )
-            guard !Task.isCancelled, let self, let file, self.generation == generation,
-                  file.path == path, file.fileContentRevision == target,
+            guard let value, let file, file.path == path, file.fileContentRevision == target,
                   self.editor != nil else { return }
             switch value {
             case .unchanged: break
@@ -100,6 +96,17 @@ final class SourceGitChanges {
             case .unavailable: self.baseline = nil
             }
             self.documentChanged()
+        }
+        let ticket = batch?.request(path: path)
+        let task = Task {
+            let value = await DiffTab.sourceIndexBaseline(
+                filePath: path, backend: backend, reusingOID: oldOID, shared: ticket?.read)
+            ticket?.cancel()
+            finish(Task.isCancelled ? nil : value)
+        }
+        cancelBaseline = {
+            task.cancel()
+            ticket?.cancel()
         }
     }
 
@@ -193,8 +200,62 @@ final class SourceGitChanges {
     }
 
     isolated deinit {
-        baselineTask?.cancel()
+        cancelBaseline?()
         changesTask?.cancel()
         if let notification { NotificationCenter.default.removeObserver(notification) }
+    }
+}
+
+/// Shares only the immutable index lookup prompted by one verified Git core.
+@MainActor
+final class SourceIndexRefreshBatch {
+    nonisolated struct Ticket: Sendable {
+        let read: @MainActor @Sendable () async -> DiffTab.SourceIndexRecord?
+        let cancel: @MainActor @Sendable () -> Void
+    }
+
+    private final class Directory {
+        var names: [UUID: String] = [:]
+        var task: Task<DiffTab.SourceIndexMetadata?, Never>?
+    }
+
+    private let backend: WorkspaceBackend
+    private var directories: [Data: Directory] = [:]
+
+    init(backend: WorkspaceBackend) { self.backend = backend }
+
+    func request(path: String) -> Ticket {
+        let path = path as NSString
+        let directory = path.deletingLastPathComponent
+        let name = path.lastPathComponent
+        let key = Data(directory.utf8)
+        let group = directories[key] ?? Directory()
+        directories[key] = group
+        let id = UUID()
+        group.names[id] = name
+
+        let cancel: @MainActor @Sendable () -> Void = { [self] in
+            guard let group = directories[key], group.names.removeValue(forKey: id) != nil else { return }
+            if group.names.isEmpty {
+                group.task?.cancel()
+                directories.removeValue(forKey: key)
+            }
+        }
+        return Ticket(read: { [self] in
+            defer { cancel() }
+            guard !Task.isCancelled, let group = directories[key], group.names[id] != nil else { return nil }
+            if group.task == nil {
+                // All requests registered synchronously in the same event.
+                // Start only if a source's own file-type check succeeded.
+                guard group.names.count > 1 else { return nil }
+                let names = Array(group.names.values)
+                let backend = backend
+                group.task = Task {
+                    await DiffTab.batchSourceIndexMetadata(names, in: directory, backend: backend)
+                }
+            }
+            guard let metadata = await group.task?.value, !Task.isCancelled else { return nil }
+            return .init(root: metadata.root, data: metadata.records[Data(name.utf8)] ?? Data())
+        }, cancel: cancel)
     }
 }
