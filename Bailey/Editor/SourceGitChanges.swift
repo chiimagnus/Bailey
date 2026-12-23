@@ -7,7 +7,8 @@ final class SourceGitChanges {
     private weak var editor: NativeCodeTextView?
     private var baseline: (oid: String, text: String, root: String)?
     private var cancelBaseline: (() -> Void)?
-    private var baselineAgain = false
+    private enum BaselineRequest { case latest(SourceIndexRefreshBatch?) }
+    private var pendingBaseline: BaselineRequest?
     private var changesTask: Task<Void, Never>?
     private var generation: UInt = 0
     private var changeGeneration: UInt = 0
@@ -56,7 +57,7 @@ final class SourceGitChanges {
         generation &+= 1
         changeGeneration &+= 1
         cancelBaseline = nil
-        baselineAgain = false
+        pendingBaseline = nil
         pendingChanges = false
         comparisonKey = nil
         baseline = nil
@@ -75,7 +76,10 @@ final class SourceGitChanges {
 
     private func refreshBaseline(using batch: SourceIndexRefreshBatch? = nil) {
         guard let file, editor != nil, file.canShowSourceGitChanges else { return }
-        guard cancelBaseline == nil else { baselineAgain = true; return }
+        guard cancelBaseline == nil else {
+            pendingBaseline = .latest(batch)
+            return
+        }
         generation &+= 1
         let generation = generation, path = file.path, target = file.fileContentRevision
         let backend = file.sourceGitBackend, oldOID = baseline?.oid
@@ -83,9 +87,9 @@ final class SourceGitChanges {
             guard let self, self.generation == generation else { return }
             defer {
                 self.cancelBaseline = nil
-                if self.baselineAgain {
-                    self.baselineAgain = false
-                    self.refreshBaseline()
+                if case let .latest(batch) = self.pendingBaseline {
+                    self.pendingBaseline = nil
+                    self.refreshBaseline(using: batch)
                 }
             }
             guard let value, let file, file.path == path, file.fileContentRevision == target,
@@ -97,7 +101,7 @@ final class SourceGitChanges {
             }
             self.documentChanged()
         }
-        let ticket = batch?.request(path: path)
+        let ticket = batch.flatMap { $0.uses(backend) ? $0.request(path: path) : nil }
         let task = Task {
             let value = await DiffTab.sourceIndexBaseline(
                 filePath: path, backend: backend, reusingOID: oldOID, shared: ticket?.read)
@@ -224,12 +228,19 @@ final class SourceIndexRefreshBatch {
 
     init(backend: WorkspaceBackend) { self.backend = backend }
 
-    func request(path: String) -> Ticket {
+    fileprivate func uses(_ backend: WorkspaceBackend) -> Bool {
+        (self.backend as AnyObject) === (backend as AnyObject)
+    }
+
+    func request(path: String) -> Ticket? {
         let path = path as NSString
         let directory = path.deletingLastPathComponent
         let name = path.lastPathComponent
         let key = Data(directory.utf8)
         let group = directories[key] ?? Directory()
+        // A deferred source must read the current index, not the result of
+        // another source's already-issued list of names.
+        guard group.task == nil else { return nil }
         directories[key] = group
         let id = UUID()
         group.names[id] = name
@@ -245,8 +256,8 @@ final class SourceIndexRefreshBatch {
             defer { cancel() }
             guard !Task.isCancelled, let group = directories[key], group.names[id] != nil else { return nil }
             if group.task == nil {
-                // All requests registered synchronously in the same event.
-                // Start only if a source's own file-type check succeeded.
+                // Capture existing requests once a source's file-type check
+                // succeeds. Later requests cannot join this immutable read.
                 guard group.names.count > 1 else { return nil }
                 let names = Array(group.names.values)
                 let backend = backend

@@ -838,8 +838,8 @@ final class EditorOverviewRulerTests: XCTestCase {
         let specs: [(URL, String?)] = [(outer,nil),(unicode,nil),(inner,nil),(untracked,nil),
                                       (conflict,nil),(link,nil),(outer,outerOID)]
         let batch = SourceIndexRefreshBatch(backend: backend)
-        let inputs = Dictionary(uniqueKeysWithValues: specs.map { url, previous in
-            (UUID(), (path: url.path, reusingOID: previous, ticket: batch.request(path: url.path)))
+        let inputs = try Dictionary(uniqueKeysWithValues: specs.map { url, previous in
+            (UUID(), (path: url.path, reusingOID: previous, ticket: try XCTUnwrap(batch.request(path: url.path))))
         })
         let batched = await withTaskGroup(of: (UUID, DiffTab.SourceIndexBaseline).self) { jobs in
             for (id, input) in inputs {
@@ -903,7 +903,7 @@ final class EditorOverviewRulerTests: XCTestCase {
         let backend = DiscardRemoteWorkspaceFixture()
         await backend.suspendGitRequest(arguments: ["cat-file", "--batch"])
         let cohort = SourceIndexRefreshBatch(backend: backend)
-        let tickets = [first, second].map { ($0, cohort.request(path: $0.path)) }
+        let tickets = try [first, second].map { ($0, try XCTUnwrap(cohort.request(path: $0.path))) }
         var completed: [String: String] = [:]
         let tasks = tickets.map { (url, ticket) in
             Task { @MainActor in
