@@ -81,55 +81,107 @@ struct DockLayout {
     }
 }
 
-private struct DockCompositionLayout {
+struct DockCompositionLayout {
     struct Member: Identifiable {
-        var id: DockItem
-        var header: CGRect
-        var body: CGRect
-        var collapsed: Bool
+        let id: DockItem
+        let header: CGRect
+        let body: CGRect
+        let collapsed: Bool
     }
 
-    let members: [Member]
-    let dividers: [CGRect]
+    struct Divider: Identifiable {
+        let id: Int
+        let frame: CGRect
+        let resizable: Bool
+    }
 
-    init(_ composition: DockComposition, in bounds: CGRect, headerHeight: CGFloat,
-         isCollapsed: (DockItem) -> Bool) {
+    let axis: DockAxis
+    let members: [Member]
+    let dividers: [Divider]
+    let hiddenMembers: [DockItem]
+    let available: CGFloat
+    let fraction: Double
+    let fractionRange: ClosedRange<Double>
+
+    private static func columnMinimum(for metrics: DockMetrics) -> CGFloat {
+        // Allow six native toolbar hit areas and their standard spacing.
+        6 * metrics.itemHeight + 5 * metrics.itemSpacing
+    }
+
+    init(_ composition: DockComposition, in bounds: CGRect, metrics: DockMetrics,
+         preview: (axis: DockAxis, fraction: Double)? = nil, collapsed: Set<DockItem>) {
+        let shown = composition.members.filter { !collapsed.contains($0) }
+        let minimum = Self.columnMinimum(for: metrics)
         let horizontal = composition.axis == .horizontal
-        let shown = composition.members.filter { !isCollapsed($0) }
+            && bounds.width >= CGFloat(shown.count) * minimum + CGFloat(max(0, shown.count - 1))
+        let effectiveAxis: DockAxis = horizontal ? .horizontal : .vertical
+        axis = effectiveAxis
+        hiddenMembers = horizontal ? composition.members.filter(collapsed.contains) : []
         let positioned = horizontal ? shown : composition.members
-        let reserves = horizontal ? 0 : CGFloat(positioned.count) * headerHeight
-        let separatorLength = CGFloat(max(0, positioned.count - 1))
-        let available = max(0, (horizontal ? bounds.width : bounds.height) - reserves - separatorLength)
-        let fraction = CGFloat(composition.fraction)
+        let header = metrics.headerHeight
+        let separators = CGFloat(max(0, positioned.count - 1))
+        let reserves = horizontal ? 0 : CGFloat(positioned.count) * header
+        available = max(0, (horizontal ? bounds.width : bounds.height) - reserves - separators)
+        // A narrow horizontal panel falls back before imposing these limits;
+        // its persisted horizontal preference and proportion never change.
+        let bodyMinimum = horizontal ? minimum : metrics.itemHeight * 2
+        let resolvedRange: ClosedRange<Double>
+        if available <= 0 || shown.count < 2 {
+            resolvedRange = 0.5...0.5
+        } else {
+            let minShare = min(1 / Double(shown.count), max(0.1, Double(bodyMinimum / available)))
+            resolvedRange = minShare...max(minShare, 1 - minShare * Double(shown.count - 1))
+        }
+        fractionRange = resolvedRange
+        let desired = preview.flatMap {
+            $0.axis == effectiveAxis && effectiveAxis == composition.axis ? $0.fraction : nil
+        } ?? composition.fraction
+        let displayFraction = min(max(desired, resolvedRange.lowerBound), resolvedRange.upperBound)
+        fraction = displayFraction
         let edge: CGRectEdge = horizontal ? .minXEdge : .minYEdge
         var remainder = bounds
         var entries: [Member] = []
-        var separators: [CGRect] = []
+        var boundaries: [Divider] = []
         for (index, item) in positioned.enumerated() {
-            let collapsed = isCollapsed(item)
+            let folded = collapsed.contains(item)
             let share: CGFloat
-            if collapsed { share = 0 }
+            if folded { share = 0 }
             else if shown.count <= 1 { share = 1 }
-            else if item == shown.first { share = fraction }
-            else { share = (1 - fraction) / CGFloat(shown.count - 1) }
-            let length = horizontal ? available * share : headerHeight + available * share
+            else if item == shown.first { share = CGFloat(displayFraction) }
+            else { share = CGFloat(1 - displayFraction) / CGFloat(shown.count - 1) }
+            let length = horizontal ? available * share : header + available * share
             let (section, rest) = remainder.divided(atDistance: length, from: edge)
-            let (heading, body) = section.divided(atDistance: headerHeight, from: .minYEdge)
-            entries.append(Member(id: item, header: heading, body: body, collapsed: collapsed))
+            let (heading, body) = section.divided(atDistance: header, from: .minYEdge)
+            entries.append(Member(id: item, header: heading, body: body, collapsed: folded))
             if index < positioned.count - 1 {
                 let (divider, next) = rest.divided(atDistance: 1, from: edge)
-                separators.append(divider)
+                boundaries.append(Divider(id: index, frame: divider,
+                    resizable: axis == composition.axis && shown.count == 2 && !folded
+                        && !collapsed.contains(positioned[index + 1])
+                        && resolvedRange.lowerBound < resolvedRange.upperBound))
                 remainder = next
             }
         }
         members = entries
-        dividers = separators
+        dividers = boundaries
+    }
+
+    func fraction(from start: Double, after translation: CGSize) -> Double {
+        let lower = fractionRange.lowerBound
+        let upper = fractionRange.upperBound
+        let original = min(max(start, lower), upper)
+        guard available > 0 else { return original }
+        let delta = axis == .horizontal ? translation.width : translation.height
+        return min(max(original + Double(delta / available), lower), upper)
+    }
+
+    func hitFrame(for divider: Divider) -> CGRect {
+        divider.frame.insetBy(dx: axis == .horizontal ? -3 : 0, dy: axis == .vertical ? -3 : 0)
     }
 }
 
-/// Window-wide docking gesture. One hit-tested destination and one preview:
-/// the pointer's proximity to a pane edge determines the split, while the
-/// title strip and the interior merge into the existing tab group.
+/// Window-wide docking gesture. Edge splits, ordinary tab moves and the
+/// explicit embedding targets all share this single hit-tested destination.
 @MainActor
 @Observable
 final class DockTabDragCoordinator {
@@ -138,6 +190,32 @@ final class DockTabDragCoordinator {
         let items: [DockItem]
         let sourceGroupID: UUID
         let sourceLayout: DockNode
+        let hiddenGroupIDs: Set<UUID>
+    }
+
+    struct EmbeddingTarget: Identifiable, Equatable {
+        let target: DockItem
+        let axis: DockAxis
+        let frame: CGRect
+        var id: DockAxis { axis }
+
+        static func inBody(_ body: CGRect, target: DockItem, headerHeight: CGFloat) -> [Self] {
+            // Leave the pane edges and the space between markers available
+            // for the existing split and same-strip targets.
+            let center = body.insetBy(dx: 0.22 * body.width, dy: 0.22 * body.height)
+            let gap = headerHeight / 8
+            let width = min(3 * headerHeight, (center.width - gap) / 2)
+            let height = min(1.2 * headerHeight, center.height)
+            guard width >= headerHeight, height >= headerHeight * 0.7 else { return [] }
+            return [
+                Self(target: target, axis: .vertical,
+                     frame: CGRect(x: body.midX - gap / 2 - width, y: body.midY - height / 2,
+                                   width: width, height: height)),
+                Self(target: target, axis: .horizontal,
+                     frame: CGRect(x: body.midX + gap / 2, y: body.midY - height / 2,
+                                   width: width, height: height))
+            ]
+        }
     }
 
     struct Position {
@@ -149,6 +227,8 @@ final class DockTabDragCoordinator {
         let destinationFrame: CGRect?
         let edge: DockEdge?
         let index: Int?
+        let embeddingTargets: [EmbeddingTarget]
+        var embedding: EmbeddingTarget? { embeddingTargets.first { $0.frame.contains(location) } }
     }
 
     private(set) var position: Position?
@@ -209,10 +289,11 @@ final class DockTabDragCoordinator {
     func begin(_ item: DockItem, dock: DockWorkspaceModel) {
         cancel()
         let current = dock.root
-        guard let group = current.group(containing: item), !dock.hiddenGroupIDs(in: current).contains(group.id) else { return }
+        let hidden = dock.hiddenGroupIDs(in: current)
+        guard let group = current.group(containing: item), !hidden.contains(group.id) else { return }
         sourceDock = dock
-        source = Source(item: item, items: dock.commandTargets(for: item),
-                        sourceGroupID: group.id, sourceLayout: current.mappingGroups { $0.selected = nil })
+        source = Source(item: item, items: dock.commandTargets(for: item), sourceGroupID: group.id,
+                        sourceLayout: current.mappingGroups { $0.selected = nil }, hiddenGroupIDs: hidden)
         let window = NSApp.keyWindow
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
             guard event.window === window, window?.isKeyWindow == true,
@@ -225,7 +306,7 @@ final class DockTabDragCoordinator {
     }
 
     func insertionX(in group: DockGroup) -> CGFloat? {
-        guard let position, position.destination == group.id, position.edge == nil,
+        guard let position, position.destination == group.id, position.edge == nil, position.embedding == nil,
               let frame = position.destinationFrame,
               position.location.y >= frame.minY, position.location.y < frame.minY + headerHeight,
               let index = position.index, !group.items.isEmpty else { return nil }
@@ -244,14 +325,22 @@ final class DockTabDragCoordinator {
         let current = dock.root
         guard source.sourceLayout == current.mappingGroups({ $0.selected = nil }) else { cancel(); return }
         let hidden = dock.hiddenGroupIDs(in: current)
-        guard !hidden.contains(source.sourceGroupID) else { cancel(); return }
+        guard hidden == source.hiddenGroupIDs else { cancel(); return }
         let hit = DockLayout(current, in: rootFrame, hiddenGroupIDs: hidden).panes.first { $0.frame.contains(location) }
+        if let previous = position, hit?.id == previous.destination,
+           let marker = previous.embeddingTargets.first(where: { $0.frame.contains(location) }),
+           hit?.group.selected != marker.target { cancel(); return }
         var edge: DockEdge?
         var insertIndex: Int?
+        var embeddingTargets: [EmbeddingTarget] = []
         if let hit {
             let target = hit.group
             let frame = hit.frame
             edge = DockDropHitTest.edge(at: location, in: frame, headerHeight: headerHeight)
+            if source.items.count == 1, let selected = target.selected, dock.canCompose(item, with: selected) {
+                let body = frame.divided(atDistance: headerHeight, from: .minYEdge).remainder
+                embeddingTargets = EmbeddingTarget.inBody(body, target: selected, headerHeight: headerHeight)
+            }
             if edge == nil {
                 if location.y < frame.minY + headerHeight {
                     let mounted = tabs[target.id] ?? [:]
@@ -266,22 +355,36 @@ final class DockTabDragCoordinator {
         }
         position = Position(
             source: source, location: location,
-            destination: hit?.id, destinationFrame: hit?.frame, edge: edge, index: insertIndex
+            destination: hit?.id, destinationFrame: hit?.frame, edge: edge, index: insertIndex,
+            embeddingTargets: embeddingTargets
         )
     }
 
-    func finish(project: Project) {
+    /// Returns whether a new composition was created; ordinary moves retain
+    /// their own focus handoff.
+    /// Returns true only when the release creates a composition.
+    @discardableResult
+    func finish(project: Project, at release: CGPoint? = nil) -> Bool {
         defer { cancel() }
-        guard let position, sourceDock === project.dock, let destination = position.destination else { return }
+        guard sourceDock === project.dock, let source else { return false }
+        let preview = position
+        if let release { update(source.item, at: release, dock: project.dock) }
+        guard let position, let destination = position.destination else { return false }
         let current = project.dock.root
-        guard current.mappingGroups({ $0.selected = nil }) == position.source.sourceLayout else { return }
+        guard current.mappingGroups({ $0.selected = nil }) == position.source.sourceLayout else { return false }
         let hidden = project.dock.hiddenGroupIDs(in: current)
-        guard !hidden.contains(destination), !hidden.contains(position.source.sourceGroupID) else { return }
+        guard hidden == position.source.hiddenGroupIDs, !hidden.contains(destination) else { return false }
+        if let embedding = position.embedding, preview?.destination == destination,
+           preview?.embeddingTargets.contains(embedding) == true {
+            guard current.group(id: destination)?.selected == embedding.target else { return false }
+            return project.dock.compose(position.item, with: embedding.target, axis: embedding.axis)
+        }
         project.movePanels(
             position.item, into: destination,
             edge: position.edge, index: position.index, items: position.items,
             sourceGroupID: position.source.sourceGroupID
         )
+        return false
     }
 }
 
@@ -342,6 +445,7 @@ struct WorkspaceDockView: View {
         .onChange(of: manager.selectedProject?.dock.hiddenGroupIDs) { dragging.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             if (notification.object as? NSWindow) === manager.attachedWindow {
+                dragging.cancel()
                 manager.cancelDockToolFocusRequest()
             }
         }
@@ -409,7 +513,20 @@ private struct DockTreeView: View {
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
     @GestureState private var resizing: (id: UUID, fraction: Double)?
+    @GestureState private var resizingComposition: (id: UUID, axis: DockAxis, fraction: Double)?
     @State private var hoveredTool: DockItem?
+
+    private struct CompositionPlacement {
+        let composition: DockComposition
+        let frame: CGRect
+        let layout: DockCompositionLayout
+    }
+
+    private struct CompositionDividerIdentity: Hashable {
+        let compositionID: UUID
+        let axis: DockAxis
+        let pane: CGRect
+    }
 
     private struct ToolPlacement: Identifiable {
         let id: DockItem
@@ -432,7 +549,8 @@ private struct DockTreeView: View {
             let nativeReserve = manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
-            let tools = project.map { toolPlacements(in: layout, dock: $0.dock) } ?? []
+            let compositions = project.map { compositionPlacements(in: visiblePanes, dock: $0.dock) } ?? [:]
+            let tools = project.map { toolPlacements(in: layout, dock: $0.dock, compositions: compositions) } ?? []
             ZStack(alignment: .topLeading) {
                 let emptyBodyID = project?.tabs.isEmpty != false ? layout.emptyProjectPaneID : nil
                 // Keep folded tool views mounted, outside the visible partition,
@@ -450,7 +568,11 @@ private struct DockTreeView: View {
                                 group: pane.group, project: project, manager: manager,
                                 git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
                                 showsProjectIdentity: pane.id == emptyBodyID,
-                                isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id }
+                                isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
+                                compositionLayout: compositions[pane.id]?.layout,
+                                isResizingComposition: resizingComposition.map {
+                                    $0.id == compositions[pane.id]?.composition.id
+                                } ?? false
                             )
                         } else {
                             EmptyDockGroup(
@@ -486,16 +608,31 @@ private struct DockTreeView: View {
                             .accessibilityHidden(!tool.isVisible)
                     }
                 }
+                if let project {
+                    ForEach(visiblePanes) { pane in
+                        if let placement = compositions[pane.id] {
+                            ForEach(placement.layout.dividers) { boundary in
+                                compositionDivider(boundary, in: placement, groupID: pane.id, project: project)
+                            }
+                        }
+                    }
+                }
                 ForEach(layout.dividers) { entry in
                     divider(entry)
                         .frame(width: entry.frame.width, height: entry.frame.height)
                         .position(x: entry.frame.midX, y: entry.frame.midY)
                 }
                 if let drag = dragging.position,
-                   let pane = visiblePanes.first(where: { $0.id == drag.destination }),
-                   dragging.insertionX(in: pane.group) == nil {
-                    let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
-                    dropPreview(in: body, edge: drag.edge)
+                   let pane = visiblePanes.first(where: { $0.id == drag.destination }) {
+                    if drag.embedding == nil, dragging.insertionX(in: pane.group) == nil {
+                        let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
+                        dropPreview(in: body, edge: drag.edge)
+                    }
+                    let origin = geometry.frame(in: .global).origin
+                    ForEach(drag.embeddingTargets) { marker in
+                        embeddingMarker(marker, active: drag.embedding?.axis == marker.axis)
+                            .position(x: marker.frame.midX - origin.x, y: marker.frame.midY - origin.y)
+                    }
                 }
                 if AppSettings.shared.spacesEnabled {
                     let filesFrame = project == nil
@@ -531,21 +668,34 @@ private struct DockTreeView: View {
         }
     }
 
-    private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel) -> [ToolPlacement] {
+    private func compositionPlacements(in panes: [DockLayout.Pane], dock: DockWorkspaceModel) -> [UUID: CompositionPlacement] {
+        Dictionary(uniqueKeysWithValues: panes.compactMap { pane in
+            guard let id = pane.group.selected?.compositionID, let composition = pane.group.composition(id: id)
+            else { return nil }
+            let frame = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
+            let bounds = CGRect(origin: .zero, size: frame.size)
+            let collapsed = Set(composition.members.filter { dock.isMemberCollapsed($0, in: id) })
+            let preview: (axis: DockAxis, fraction: Double)? = resizingComposition.flatMap { resize in
+                resize.id == id ? (axis: resize.axis, fraction: resize.fraction) : nil
+            }
+            let geometry = DockCompositionLayout(composition, in: bounds, metrics: metrics,
+                                                 preview: preview, collapsed: collapsed)
+            return (pane.id, CompositionPlacement(composition: composition, frame: frame, layout: geometry))
+        })
+    }
+
+    private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel,
+                                compositions: [UUID: CompositionPlacement]) -> [ToolPlacement] {
         [DockItem.files, .git].compactMap { item in
             guard let pane = layout.allPanes.first(where: { $0.group.contains(item) }) else { return nil }
-            let outer = pane.group.outerItem(containing: item)
             let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
-            let visible = pane.isVisible && dock.isMemberDisplayed(item, in: pane.group)
+            let displayed = pane.isVisible && dock.isMemberDisplayed(item, in: pane.group)
             var frame = body
-            if case .composition(let id)? = outer, let composition = pane.group.composition(id: id) {
-                let compositionLayout = DockCompositionLayout(composition, in: body, headerHeight: metrics.headerHeight) {
-                    dock.isMemberCollapsed($0, in: id)
-                }
-                if let member = compositionLayout.members.first(where: { $0.id == item }), !member.collapsed {
-                    frame = member.body
-                }
+            if let geometry = compositions[pane.id],
+               let member = geometry.layout.members.first(where: { $0.id == item }), !member.collapsed {
+                frame = member.body.offsetBy(dx: body.minX, dy: body.minY)
             }
+            let visible = displayed && !frame.isEmpty
             if !visible { frame = frame.offsetBy(dx: -frame.maxX - 1, dy: 0) }
             return ToolPlacement(id: item, groupID: pane.id, frame: frame, isVisible: visible)
         }
@@ -562,6 +712,29 @@ private struct DockTreeView: View {
                     destination: (projectID: project.id, groupID: tool.groupID)
                 ))
         }
+    }
+
+    private func embeddingMarker(_ marker: DockTabDragCoordinator.EmbeddingTarget, active: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 5 * metrics.scale)
+        return ViewThatFits(in: .horizontal) {
+            Label {
+                Text(marker.axis == .vertical
+                     ? String(localized: "Stack Panels", table: "Sidebar")
+                     : String(localized: "Side by Side", table: "Sidebar"))
+            } icon: {
+                Image(systemName: marker.axis == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1")
+            }
+            .fixedSize()
+            Image(systemName: marker.axis == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1")
+        }
+        .font(.system(size: 11 * metrics.scale, weight: .medium))
+        .foregroundStyle(active ? Color(nsColor: Theme.accent) : .primary)
+        .frame(width: marker.frame.width, height: marker.frame.height)
+        .background(shape.fill(Color(nsColor: Theme.background)))
+        .overlay(shape.strokeBorder(Color(nsColor: Theme.accent).opacity(active ? 1 : 0.55),
+                                    style: StrokeStyle(lineWidth: active ? 2 : 1, dash: active ? [] : [4, 3])))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func dropPreview(in bounds: CGRect, edge: DockEdge?) -> some View {
@@ -589,6 +762,83 @@ private struct DockTreeView: View {
         .accessibilityIdentifier("bailey.dock.sidebar.\(side.rawValue)")
         .onHover { manager.attachedWindow?.isMovable = !$0 }
         .onDisappear { manager.attachedWindow?.isMovable = true }
+    }
+
+    @ViewBuilder
+    private func compositionDivider(_ divider: DockCompositionLayout.Divider, in placement: CompositionPlacement,
+                                    groupID: UUID, project: Project) -> some View {
+        let layout = placement.layout
+        let horizontal = layout.axis == .horizontal
+        let origin = placement.frame.origin
+        Rectangle()
+            .fill(Color(nsColor: Theme.divider))
+            .frame(width: divider.frame.width, height: divider.frame.height)
+            .position(x: divider.frame.midX + origin.x, y: divider.frame.midY + origin.y)
+            .allowsHitTesting(false)
+        if divider.resizable {
+            let hit = layout.hitFrame(for: divider)
+            Rectangle()
+                .fill(.clear)
+                .frame(width: hit.width, height: hit.height)
+                .contentShape(Rectangle())
+                .pointerStyle(horizontal ? .columnResize : .rowResize)
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($resizingComposition) { value, state, _ in
+                        state = (placement.composition.id, layout.axis,
+                                 layout.fraction(from: placement.composition.fraction, after: value.translation))
+                    }
+                    .onEnded { value in
+                        setCompositionFraction(
+                            layout.fraction(from: placement.composition.fraction, after: value.translation),
+                            placement: placement, groupID: groupID, project: project)
+                    })
+                .focusable(interactions: .activate)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+                    let decrement = horizontal ? KeyEquivalent.leftArrow : .upArrow
+                    let increment = horizontal ? KeyEquivalent.rightArrow : .downArrow
+                    guard press.key == decrement || press.key == increment else { return .ignored }
+                    stepCompositionDivider(increase: press.key == increment,
+                                           placement: placement, groupID: groupID, project: project)
+                    return .handled
+                }
+                .accessibilityElement()
+                .accessibilityLabel(String(localized: "Panel Divider", table: "Sidebar"))
+                .accessibilityValue(layout.fraction.formatted(.percent.precision(.fractionLength(0))))
+                .accessibilityAdjustableAction { direction in
+                    stepCompositionDivider(increase: direction == .increment,
+                                           placement: placement, groupID: groupID, project: project)
+                }
+                .accessibilityIdentifier("bailey.dock.composition.divider")
+                .position(x: hit.midX + origin.x, y: hit.midY + origin.y)
+                .id(CompositionDividerIdentity(compositionID: placement.composition.id,
+                                               axis: layout.axis, pane: placement.frame))
+        }
+    }
+
+    private func stepCompositionDivider(increase: Bool, placement: CompositionPlacement,
+                                        groupID: UUID, project: Project) {
+        let layout = placement.layout
+        let step = increase ? 0.05 : -0.05
+        let value = min(max(layout.fraction + step, layout.fractionRange.lowerBound),
+                        layout.fractionRange.upperBound)
+        setCompositionFraction(value, placement: placement, groupID: groupID, project: project)
+    }
+
+    private func setCompositionFraction(_ fraction: Double, placement: CompositionPlacement,
+                                        groupID: UUID, project: Project) {
+        let dock = project.dock
+        let root = dock.root
+        guard manager.selectedProject === project, !manager.workspaceInputCovered,
+              manager.attachedWindow?.attachedSheet == nil,
+              let group = root.group(id: groupID),
+              !dock.hiddenGroupIDs(in: root).contains(groupID),
+              group.selected == placement.composition.item,
+              group.composition(id: placement.composition.id) == placement.composition,
+              placement.layout.axis == placement.composition.axis,
+              !placement.composition.members.contains(where: {
+                  dock.isMemberCollapsed($0, in: placement.composition.id)
+              }) else { return }
+        _ = dock.setCompositionFraction(fraction, for: placement.composition.id)
     }
 
     private func divider(_ entry: DockLayout.Divider) -> some View {
@@ -791,6 +1041,8 @@ struct DockTabGroupView: View {
     var trailingInset = DockMetrics.standard.itemSpacing
     var showsProjectIdentity = false
     var isToolBodyHovered = false
+    var compositionLayout: DockCompositionLayout?
+    var isResizingComposition = false
     @State private var showingNewTabPicker = false
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -852,13 +1104,14 @@ struct DockTabGroupView: View {
     }
 
     private var compositionBodyClick: ((CGPoint, CGSize) -> Void)? {
-        guard let composition = displayedComposition else { return nil }
-        return { point, size in
+        guard displayedComposition != nil, let layout = compositionLayout else { return nil }
+        return { point, _ in
             guard manager.selectedProject === project, !manager.workspaceInputCovered,
                   manager.attachedWindow?.attachedSheet == nil,
                   !project.dock.hiddenGroupIDs.contains(group.id),
                   !tabKeyboardFocused, dragging.position == nil else { return }
-            let layout = compositionLayout(composition, in: CGRect(origin: .zero, size: size))
+            guard !isResizingComposition, !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) })
+            else { return }
             if let member = layout.members.first(where: { $0.body.contains(point) && !$0.collapsed }) {
                 manager.activateDockToolFromBodyClick(member.id, in: project)
             }
@@ -931,10 +1184,13 @@ struct DockTabGroupView: View {
             let available = max(0, geometry.size.width - leadingInset - trailingInset)
             let minimumTabWidth = group.items.isEmpty ? 0 : TabItemChrome.minimumWidth(for: metrics)
             let comparison = displayedComparison
+            let capacity = max(0, Int((available - minimumTabWidth) / buttonSlot))
+            let restore = Array((compositionLayout?.hiddenMembers ?? []).prefix(capacity))
             // A narrow pane gives the scrollable tab first claim on the available width.
-            let fitsAdd = available >= minimumTabWidth + buttonSlot
-            let fitsDiff = comparison != nil && available >= minimumTabWidth + 2 * buttonSlot
-            let actionsWidth = (fitsAdd ? buttonSlot : 0) + (fitsDiff ? buttonSlot : 0)
+            let remaining = capacity - restore.count
+            let fitsAdd = remaining >= 1
+            let fitsDiff = comparison != nil && remaining >= 2
+            let actionsWidth = CGFloat(restore.count + (fitsAdd ? 1 : 0) + (fitsDiff ? 1 : 0)) * buttonSlot
             let maxTabWidth = available - actionsWidth
             let tabWidth = group.items.isEmpty ? 0
                 : tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
@@ -943,6 +1199,13 @@ struct DockTabGroupView: View {
                 WindowDragArea()
                     .frame(maxWidth: .infinity)
                     .frame(height: metrics.headerHeight)
+                if let composition = displayedComposition {
+                    ForEach(restore, id: \.self) { member in
+                        restoreMemberButton(member, in: composition)
+                            .frame(width: metrics.itemHeight, height: metrics.itemHeight)
+                            .padding(.leading, spacing)
+                    }
+                }
                 if fitsDiff, let (tabID, diff) = comparison {
                     headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
                         .padding(.leading, spacing)
@@ -1158,8 +1421,11 @@ struct DockTabGroupView: View {
                                     }
                                     .onEnded { value in
                                         if manager.selectedProject === project, dragGestureItem == item {
-                                            dragging.update(item, at: value.location, dock: project.dock)
-                                            dragging.finish(project: project)
+                                            let previous = project.dock.activeMember
+                                            if dragging.finish(project: project, at: value.location),
+                                               project.dock.activeMember != previous {
+                                                manager.requestDockToolFocus(in: project)
+                                            }
                                         }
                                         dragGestureItem = nil
                                     },
@@ -1474,9 +1740,35 @@ struct DockTabGroupView: View {
         .disabled(project.isClosingPanels)
     }
 
+    private func restoreMemberButton(_ member: DockItem, in composition: DockComposition) -> some View {
+        let title = member.label(project: project)
+        let show = String(localized: "Show \(title)", table: "Sidebar")
+        return ChromeIconButton(systemImage: member.symbol, tooltip: show) {
+            _ = manager.setDockMemberCollapsed(member, in: composition.id, collapsed: false, project: project)
+        }
+        .accessibilityLabel(show)
+        .accessibilityIdentifier("bailey.dock.composition.restore.\(member.accessibilityName)")
+        .onHover { manager.attachedWindow?.isMovable = !$0 }
+    }
+
     @ViewBuilder
     private func compositionMenu(for item: DockItem) -> some View {
         if case .composition(let id) = item, let composition = group.composition(id: id) {
+            Button(composition.axis == .vertical
+                   ? String(localized: "Arrange Side by Side", table: "Sidebar")
+                   : String(localized: "Arrange Vertically", table: "Sidebar")) {
+                guard isValidMenuTarget(item) else { return }
+                _ = project.dock.setCompositionAxis(composition.axis == .vertical ? .horizontal : .vertical, for: id)
+            }
+            ForEach(composition.members.filter { project.dock.isMemberCollapsed($0, in: id) }, id: \.self) { member in
+                let title = member.label(project: project)
+                Button(String(localized: "Show \(title)", table: "Sidebar")) {
+                    guard isValidMenuTarget(item) else { return }
+                    if group.selected != item { project.dock.select(item, activating: false) }
+                    _ = manager.setDockMemberCollapsed(member, in: id, collapsed: false, project: project)
+                }
+            }
+            Divider()
             ForEach(composition.members, id: \.self) { member in
                 detachButton(member, from: id)
             }
@@ -1490,15 +1782,21 @@ struct DockTabGroupView: View {
             if project.dock.canCompose(item, with: partner) {
                 let title = partner.label(project: project)
                 Button(String(localized: "Embed Vertically with \(title)", table: "Sidebar")) {
-                    guard isValidMenuTarget(item) else { return }
-                    let previousMember = project.dock.activeMember
-                    if project.dock.compose(item, with: partner, axis: .vertical),
-                       project.dock.activeMember != previousMember {
-                        manager.requestDockToolFocus(in: project)
-                    }
+                    embed(item, with: partner, axis: .vertical)
+                }
+                Button(String(localized: "Embed Side by Side with \(title)", table: "Sidebar")) {
+                    embed(item, with: partner, axis: .horizontal)
                 }
                 Divider()
             }
+        }
+    }
+
+    private func embed(_ item: DockItem, with partner: DockItem, axis: DockAxis) {
+        guard isValidMenuTarget(item) else { return }
+        let previous = project.dock.activeMember
+        if project.dock.compose(item, with: partner, axis: axis), project.dock.activeMember != previous {
+            manager.requestDockToolFocus(in: project)
         }
     }
 
@@ -1510,58 +1808,42 @@ struct DockTabGroupView: View {
         }
     }
 
-    private func compositionLayout(_ composition: DockComposition, in bounds: CGRect) -> DockCompositionLayout {
-        DockCompositionLayout(composition, in: bounds, headerHeight: metrics.headerHeight) {
-            project.dock.isMemberCollapsed($0, in: composition.id)
-        }
-    }
-
-    private func compositionChrome(_ composition: DockComposition) -> some View {
-        GeometryReader { geometry in
-            let layout = compositionLayout(composition, in: CGRect(origin: .zero, size: geometry.size))
-            ZStack(alignment: .topLeading) {
-                ForEach(layout.members) { section in
-                    let title = section.id.label(project: project)
-                    Button {
-                        guard isValidMenuTarget(.composition(composition.id)) else { return }
-                        _ = manager.setDockMemberCollapsed(section.id, in: composition.id,
-                                                          collapsed: !section.collapsed, project: project)
-                    } label: {
-                        HStack(spacing: metrics.itemSpacing) {
-                            Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
-                                .font(.system(size: 8 * metrics.scale, weight: .semibold))
-                            Label(title, systemImage: section.id.symbol)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.system(size: 11.5 * metrics.scale, weight: .medium))
-                        .foregroundStyle(project.dock.isMemberActive(section.id) ? Color.primary : .secondary)
-                        .padding(.horizontal, 10 * metrics.scale)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
+    private func compositionChrome(_ composition: DockComposition, layout: DockCompositionLayout) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(layout.members) { section in
+                let title = section.id.label(project: project)
+                Button {
+                    guard isValidMenuTarget(.composition(composition.id)) else { return }
+                    _ = manager.setDockMemberCollapsed(section.id, in: composition.id,
+                                                      collapsed: !section.collapsed, project: project)
+                } label: {
+                    HStack(spacing: metrics.itemSpacing) {
+                        Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 8 * metrics.scale, weight: .semibold))
+                        Label(title, systemImage: section.id.symbol)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .accessibilityLabel(title)
-                    .accessibilityValue(section.collapsed
-                        ? String(localized: "Collapsed", table: "Sidebar")
-                        : String(localized: "Expanded", table: "Sidebar"))
-                    .accessibilityIdentifier("bailey.dock.composition.member.\(section.id.accessibilityName)")
-                    .contextMenu { detachButton(section.id, from: composition.id) }
-                    .frame(width: section.header.width, height: section.header.height)
-                    .position(x: section.header.midX, y: section.header.midY)
+                    .font(.system(size: 11.5 * metrics.scale, weight: .medium))
+                    .foregroundStyle(project.dock.isMemberActive(section.id) ? Color.primary : .secondary)
+                    .padding(.horizontal, 10 * metrics.scale)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
-                ForEach(layout.dividers.indices, id: \.self) { index in
-                    let frame = layout.dividers[index]
-                    Rectangle()
-                        .fill(Color(nsColor: Theme.divider))
-                        .frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY)
-                        .allowsHitTesting(false)
-                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .accessibilityLabel(title)
+                .accessibilityValue(section.collapsed
+                    ? String(localized: "Collapsed", table: "Sidebar")
+                    : String(localized: "Expanded", table: "Sidebar"))
+                .accessibilityIdentifier("bailey.dock.composition.member.\(section.id.accessibilityName)")
+                .contextMenu { detachButton(section.id, from: composition.id) }
+                .frame(width: section.header.width, height: section.header.height)
+                .position(x: section.header.midX, y: section.header.midY)
             }
-        }
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+}
 
     @ViewBuilder
     private var content: some View {
@@ -1569,7 +1851,9 @@ struct DockTabGroupView: View {
         case .files, .git:
             Color.clear
         case .composition(let id):
-            if let composition = group.composition(id: id) { compositionChrome(composition) }
+            if let composition = group.composition(id: id), let compositionLayout {
+                compositionChrome(composition, layout: compositionLayout)
+            }
         case .plugins:
             PluginCenterView(copyText: manager.application.copyText)
         case .tab(let id), .filePreview(let id):

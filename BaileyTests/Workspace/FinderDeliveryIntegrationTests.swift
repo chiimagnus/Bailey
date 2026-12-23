@@ -131,6 +131,41 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: pinned, encoding: .utf8), "content")
     }
 
+    func testFinderFileDroppedIntoComposedToolsOpensBesideTheComposition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let incoming = root.appendingPathComponent("outside-drop.txt")
+        try "normal file drop\n".write(to: incoming, atomically: true, encoding: .utf8)
+
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        XCTAssertTrue(project.dock.compose(.git, with: .files, axis: .vertical))
+        let composition = try XCTUnwrap(project.dock.composition(containing: .git))
+        let group = try XCTUnwrap(project.dock.group(containing: composition.item))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 840, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        manager.attach(to: window)
+
+        XCTAssertTrue(FinderWindowDrop.receive(
+            [NSItemProvider(object: incoming as NSURL)], preferred: manager,
+            destination: (projectID: project.id, groupID: group.id)
+        ))
+        try await wait { project.tabs.count == 1 }
+        let tab = try XCTUnwrap(project.tabs.first)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected a normal Files tab") }
+        XCTAssertEqual(file.path, incoming.path)
+        XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.id, group.id)
+        XCTAssertEqual(project.dock.composition(containing: .git), composition)
+        XCTAssertEqual(project.dock.composition(containing: .files), composition)
+        XCTAssertNil(project.dock.composition(containing: .tab(tab.id)))
+        XCTAssertEqual(try String(contentsOf: incoming, encoding: .utf8), "normal file drop\n")
+    }
+
     func testFinderDropIntoAnotherTabStripKeepsNewTabsInTheActualTargetGroup() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

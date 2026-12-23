@@ -1547,6 +1547,74 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
     }
 
+    func testRealEmbeddedGitReflowsAndReusesItsNativeGraph() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-GitCompositionWidth-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try initializeGitFixture(in: directory, name: "Dock Width", email: "dock-width@invalid")
+        let committed = GitCommandExecution.run(["commit", "--allow-empty", "-qm", "Dock width"], in: directory.path)
+        XCTAssertEqual(committed.status, 0, committed.stderr)
+
+        let manager = WorkspaceApplication().makeWindow()
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let dock = project.dock
+        dock.select(.git)
+        XCTAssertTrue(dock.compose(.files, with: .git, axis: .horizontal))
+        let composition = try XCTUnwrap(dock.composition(containing: .git))
+        let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
+        XCTAssertTrue(project.movePanels(composition.item, into: empty.id))
+        XCTAssertTrue(dock.setCompositionFraction(0.63, for: composition.id))
+        XCTAssertEqual(dock.root.groups.count, 1)
+
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1000, height: 640),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        let model = manager.git
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: model))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        manager.syncGitStatus(model)
+
+        func liveGraph(width range: ClosedRange<CGFloat>) async throws -> NSScrollView {
+            let deadline = Date().addingTimeInterval(12)
+            while Date() < deadline {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if let graph = graphViewport(in: host), graph.isDescendant(of: host),
+                   range.contains(graph.convert(graph.bounds, to: host).width) { return graph }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            XCTFail("Git Graph must render inside its live allocated width \(range)")
+            throw WorkspaceError.timedOut
+        }
+
+        let graph = try await liveGraph(width: 580...645)
+        let fraction = try XCTUnwrap(dock.composition(containing: .git)).fraction
+        let originalWidth = graph.bounds.width
+        window.setContentSize(NSSize(width: 240, height: 640))
+        let stacked = try await liveGraph(width: 210...241)
+        XCTAssertTrue(stacked === graph)
+        XCTAssertEqual(dock.composition(containing: .git)?.axis, .horizontal)
+        XCTAssertEqual(dock.composition(containing: .git)?.fraction, fraction)
+
+        window.setContentSize(NSSize(width: 1000, height: 640))
+        let restored = try await liveGraph(width: (originalWidth - 2)...(originalWidth + 2))
+        XCTAssertTrue(restored === graph, "Reflow must not rebuild the native Graph")
+        XCTAssertTrue(manager.setDockMemberCollapsed(.files, in: composition.id, collapsed: true, project: project))
+        let expanded = try await liveGraph(width: 960...1001)
+        XCTAssertTrue(expanded === graph, "Folding a neighboring panel gives the same Graph the full body")
+        XCTAssertTrue(manager.setDockMemberCollapsed(.files, in: composition.id, collapsed: false, project: project))
+        let reopened = try await liveGraph(width: (originalWidth - 2)...(originalWidth + 2))
+        XCTAssertTrue(reopened === graph)
+        XCTAssertEqual(dock.composition(containing: .git)?.fraction, fraction)
+    }
+
     func testRealDockConstrainsGitScrollWidthToItsAllocatedPane() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-GitDockWidth-" + UUID().uuidString)

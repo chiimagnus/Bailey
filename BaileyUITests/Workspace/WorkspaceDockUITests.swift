@@ -65,6 +65,53 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
     }
 
+    func testDraggingToVisibleCompositionMarkerAndResizingItsNativeDivider() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let original = try fixture.file("dock-drag.txt", text: "kept by docking\n")
+        try fixture.initializeGit()
+        let initialHead = try fixture.git(["rev-parse", "HEAD"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        XCTAssertTrue(git.waitForExistence(timeout: 15))
+        let frame = window.frame
+        let boundary = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.map(\.frame.midX).max())
+        XCTAssertGreaterThan(frame.maxX - boundary, 140)
+        // Aim slightly left of the Git body's center: its temporary vertical
+        // marker is here while the exact center remains ordinary tab merging.
+        let marker = window.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: (boundary + frame.maxX) / 2 - frame.minX - 24,
+                     dy: (git.frame.maxY + frame.maxY) / 2 - frame.minY))
+        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window)
+            .click(forDuration: 0.25, thenDragTo: marker)
+
+        let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
+        let divider = WorkspaceUITestSupport.element("bailey.dock.composition.divider", in: app)
+        let gitFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.git", in: app)
+        let filesFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.files", in: app)
+        XCTAssertTrue(outer.waitForExistence(timeout: 12))
+        XCTAssertTrue(divider.waitForExistence(timeout: 12))
+        XCTAssertFalse(files.exists || git.exists)
+        XCTAssertTrue(gitFold.isHittable && filesFold.isHittable)
+        let before = divider.frame.midY
+        let filesBefore = filesFold.frame.midY
+        let drag = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        drag.click(forDuration: 0.25, thenDragTo: drag.withOffset(CGVector(dx: 0, dy: 45)))
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            divider.frame.midY > before + 22 && filesFold.frame.midY > filesBefore + 22
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
+        XCTAssertEqual(window.frame, frame, "Resizing a composition must not move or resize its window")
+        XCTAssertTrue(outer.exists && gitFold.isHittable && filesFold.isHittable)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), initialHead)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "kept by docking\n")
+    }
+
     private func visibleDockTabPoint(_ tab: XCUIElement, id: String, in window: XCUIElement) throws -> XCUICoordinate {
         let strip = window.scrollViews.containing(.button, identifier: id).firstMatch
         let frame = tab.frame
