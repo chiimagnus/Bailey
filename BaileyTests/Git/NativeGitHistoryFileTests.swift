@@ -2401,10 +2401,103 @@ final class NativeGitHistoryFileTests: XCTestCase {
                 continue
             }
             XCTAssertEqual(diff.source, kind)
-            try await wait { !diff.isLoading }
+            diff.refreshOnAppear()
+            try await wait { diff.hasLoadedContent || diff.error != nil }
             XCTAssertNil(diff.error)
+            XCTAssertTrue(diff.hasLoadedContent)
             XCTAssertFalse(diff.isEditableNow)
         }
+    }
+
+    func testRestoredDiffsReadTheirGitSourcesOnlyWhenDisplayed() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("restore.txt")
+        let committed = "committed text\n"
+        let staged = "staged text\n"
+        let worktree = "worktree text\n"
+        let refreshedWorktree = "worktree text after the Git action\n"
+        try Data(committed.utf8).write(to: file)
+        try git(["add", file.lastPathComponent], in: root)
+        try git(["commit", "-qm", "original"], in: root)
+        let revision = try git(["rev-parse", "HEAD"], in: root)
+        try Data(staged.utf8).write(to: file)
+        try git(["add", file.lastPathComponent], in: root)
+        try Data(worktree.utf8).write(to: file)
+
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let sources: [DiffTab.Source] = [.worktree, .staged, .revision(hash: revision),
+                                         .revision(hash: String(repeating: "0", count: revision.count))]
+        let tabs = project.restoreTabs(from: sources.map { source in
+            .init(content: .diff(repoRoot: root.path, path: file.lastPathComponent, source: source,
+                                 untracked: false, origPath: nil))
+        })
+        let diffs = try tabs.map { tab in
+            guard case .diff(let diff) = tab.content else { throw WorkspaceError.notFound }
+            return diff
+        }
+        project.selectTab(try XCTUnwrap(tabs.first).id)
+        for diff in diffs {
+            XCTAssertFalse(diff.isLoading, "Restoring or restoring selection alone must not start a Git read")
+            XCTAssertFalse(diff.hasLoadedContent)
+            XCTAssertNil(diff.nativeSurface)
+        }
+        let other = root.appendingPathComponent("other.txt")
+        try Data("other staged text\n".utf8).write(to: other)
+        try git(["add", other.lastPathComponent], in: root)
+        workspaceApplication.reloadAfterGitAction(repository: root.path, scope: "local", indexOnly: true)
+        XCTAssertTrue(diffs.allSatisfy { !$0.isLoading && !$0.hasLoadedContent },
+                      "Repository changes must not start unread restored Diff tabs")
+
+        let window = NSWindow(contentRect: .init(x: -1000, y: -1000, width: 800, height: 340),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        func display(_ diff: DiffTab) -> NSHostingView<DiffViewerView> {
+            let host = NSHostingView(rootView: DiffViewerView(diff: diff))
+            window.contentView = host
+            window.orderBack(nil)
+            host.layoutSubtreeIfNeeded()
+            return host
+        }
+        for (index, text) in [worktree, staged, committed].enumerated() {
+            project.selectTab(tabs[index].id)
+            let diff = diffs[index]
+            let host = display(diff)
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return diff.hasLoadedContent && !diff.isLoading && diff.nativeSurface?.window === window
+            }
+            XCTAssertNil(diff.error)
+            XCTAssertEqual(diff.newContent, text)
+            XCTAssertEqual(diff.isEditableNow, index == 0)
+            if index == 0 {
+                let surface = try XCTUnwrap(diff.nativeSurface)
+                try Data(refreshedWorktree.utf8).write(to: file)
+                workspaceApplication.reloadAfterGitAction(repository: root.path, scope: "local")
+                try await wait { !diff.isLoading && diff.newContent == refreshedWorktree }
+                XCTAssertTrue(diff.nativeSurface === surface)
+            }
+            for background in diffs.dropFirst(index + 1) {
+                XCTAssertFalse(background.isLoading)
+                XCTAssertFalse(background.hasLoadedContent, "Unshown tabs keep their description, not Git content")
+                XCTAssertNil(background.error)
+            }
+        }
+
+        let missing = try XCTUnwrap(diffs.last)
+        project.selectTab(try XCTUnwrap(tabs.last).id)
+        let host = display(missing)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return !missing.isLoading && missing.error != nil
+        }
+        XCTAssertFalse(missing.hasLoadedContent)
+        XCTAssertNil(missing.nativeSurface)
+        XCTAssertEqual(try Data(contentsOf: file), Data(refreshedWorktree.utf8))
     }
 
     func testExpandingCommitLoadsBinaryMetadataOnceAndPreservesGitRenamePaths() async throws {

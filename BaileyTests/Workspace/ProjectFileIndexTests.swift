@@ -237,10 +237,14 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
                      file("notes/Café.md"), file("备注/工作区.swift")] + duplicates
         let basename = await CommandPaletteView.rankFiles(in: mixed, pattern: "needle")
         XCTAssertEqual(basename.map(\.relativePath), (1...50).map { "Layer\($0)/needle.swift" })
+        let otherOrder = await CommandPaletteView.rankFiles(in: Array(mixed.reversed()), pattern: "needle")
+        XCTAssertEqual(otherOrder.map(\.relativePath), basename.map(\.relativePath))
 
-        let withFallback = [file("needle-directory/other.swift"), file("notes/needle.swift")]
+        let pathOnly = file("needle-directory/other.swift")
+        let basenamePaths = (1...49).map { "Layer\($0)/needle.swift" }
+        let withFallback = basenamePaths.reversed().map { file($0) } + [pathOnly]
         let ranked = await CommandPaletteView.rankFiles(in: withFallback, pattern: "NEEDLE")
-        XCTAssertEqual(ranked.map(\.relativePath), ["notes/needle.swift", "needle-directory/other.swift"])
+        XCTAssertEqual(ranked.map(\.relativePath), basenamePaths + [pathOnly.relativePath])
         let path = await CommandPaletteView.rankFiles(in: mixed, pattern: "module-b/File.swift")
         XCTAssertEqual(path.map(\.relativePath), ["module-b/File.swift"])
         let unicode = await CommandPaletteView.rankFiles(in: mixed, pattern: "工作区")
@@ -354,8 +358,10 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
                 XCTAssertNil(found, query)
             }
         }
-        XCTAssertEqual(ProjectFileIndex.load(in: root.path, excluding: rules).map(\.relativePath),
-                       index.map(\.relativePath), "Exact lookup cannot mutate the search index or Git")
+        let afterLookup = ProjectFileIndex.load(in: root.path, excluding: rules)
+        XCTAssertEqual(afterLookup.count, index.count)
+        XCTAssertEqual(Set(afterLookup.map(\.relativePath)), Set(index.map(\.relativePath)),
+                       "Exact lookup cannot mutate the search index or Git")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("injected").path))
     }
 
@@ -509,7 +515,8 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
             in: root.path, backend: LocalWorkspaceBackend.shared
         )
         XCTAssertFalse(result.limited)
-        XCTAssertEqual(result.files.map(\.relativePath), ["src/code.swift", "top.txt"])
+        XCTAssertEqual(result.files.count, 2)
+        XCTAssertEqual(Set(result.files.map(\.relativePath)), ["src/code.swift", "top.txt"])
     }
 
     func testRemoteRootAndHomeAreNotIndexed() async throws {
@@ -633,6 +640,29 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
         XCTAssertTrue(result.files.isEmpty)
     }
 
+    func testPlainIndexPreservesSymlinkedRootAndDoesNotFollowChildSymlinks() throws {
+        let directory = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("Real project")
+        let alias = directory.appendingPathComponent("Project alias")
+        let relative = "Bundle.app/Contents/子目录 #?%/谱\n%2F.swift"
+        try write("data", relative, in: root)
+        try write("outside", "neighbor/outside.swift", in: directory)
+        let manager = FileManager.default
+        try manager.createSymbolicLink(at: alias, withDestinationURL: root)
+        try manager.createSymbolicLink(at: root.appendingPathComponent("linked directory"),
+                                       withDestinationURL: directory.appendingPathComponent("neighbor"))
+        try manager.createSymbolicLink(at: root.appendingPathComponent("linked file"),
+                                       withDestinationURL: root.appendingPathComponent(relative))
+        try manager.createSymbolicLink(at: root.appendingPathComponent("missing"),
+                                       withDestinationURL: root.appendingPathComponent("not there"))
+
+        let files = ProjectFileIndex.load(in: alias.path)
+        XCTAssertEqual(files.map(\.relativePath), [relative])
+        XCTAssertEqual(files.first?.name, "谱\n%2F.swift")
+        XCTAssertEqual(files.first?.absolutePath, alias.appendingPathComponent(relative).path)
+    }
+
     func testPlainDirectoryFallbackSkipsVCSMetadataAndHonorsCancellation() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -641,8 +671,10 @@ final class ProjectFileIndexModelTests: ProjectFileIndexFixture {
         try write("internal", ".git/objects/private", in: root)
 
         let files = ProjectFileIndex.load(in: root.path)
-        XCTAssertEqual(files.map(\.relativePath), ["b.swift", "nested/a.swift"])
-        XCTAssertEqual(files.first?.absolutePath, root.appendingPathComponent("b.swift").path)
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(Set(files.map(\.relativePath)), ["b.swift", "nested/a.swift"])
+        XCTAssertEqual(files.first { $0.relativePath == "b.swift" }?.absolutePath,
+                       root.appendingPathComponent("b.swift").path)
 
         let cancelled = await Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }

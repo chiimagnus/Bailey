@@ -104,7 +104,8 @@ struct FileTreeViewport<Content: View>: View {
     private struct Geometry: Equatable {
         var visibleRect: CGRect = .zero
         var contentHeight: CGFloat = 0
-        var renderedRows = 0..<32
+        var visibleRows = 0..<0
+        var rowsPerPage = 0
     }
 
     private struct Reveal {
@@ -126,14 +127,14 @@ struct FileTreeViewport<Content: View>: View {
         .scrollPosition($position)
         .onScrollGeometryChange(for: Geometry.self, of: {
             let rect = $0.visibleRect
-            let buffer = max(4, Int(ceil(rect.height / rowHeight / 2)))
-            let start = max(0, Int(floor((rect.minY - topPadding) / rowHeight)) - buffer)
-            let end = max(start, Int(ceil((rect.maxY - topPadding) / rowHeight)) + buffer)
-            return Geometry(visibleRect: rect, contentHeight: $0.contentSize.height, renderedRows: start..<end)
+            let start = max(0, Int(floor((rect.minY - topPadding) / rowHeight)))
+            let end = max(start, Int(ceil((rect.maxY - topPadding) / rowHeight)))
+            return Geometry(visibleRect: rect, contentHeight: $0.contentSize.height,
+                            visibleRows: start..<end, rowsPerPage: Int(ceil(rect.height / rowHeight)))
         }) { _, geometry in
             measurement.geometry = geometry
             if height != geometry.visibleRect.height { height = geometry.visibleRect.height }
-            if renderedRows != geometry.renderedRows { renderedRows = geometry.renderedRows }
+            prepareRows(for: geometry)
             if let request = measurement.pending,
                request.minimumContentHeight == minimumContentHeight,
                isLaidOut(for: request) {
@@ -144,6 +145,17 @@ struct FileTreeViewport<Content: View>: View {
         .onChange(of: minimumContentHeight) { _, minimum in
             if measurement.pending?.minimumContentHeight != minimum { measurement.pending = nil }
         }
+    }
+
+    private func prepareRows(for geometry: Geometry) {
+        let visible = geometry.visibleRows
+        let buffer = max(4, (geometry.rowsPerPage + 1) / 2)
+        let refillMargin = buffer - max(2, buffer / 4)
+        let maximumPreparedRows = geometry.rowsPerPage + 2 * buffer + 1
+        guard renderedRows.lowerBound > max(0, visible.lowerBound - refillMargin)
+            || renderedRows.upperBound < visible.upperBound + refillMargin
+            || renderedRows.count > maximumPreparedRows else { return }
+        renderedRows = max(0, visible.lowerBound - buffer)..<(visible.upperBound + buffer)
     }
 
     private func isLaidOut(for request: Reveal) -> Bool {

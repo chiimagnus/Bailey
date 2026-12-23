@@ -46,93 +46,84 @@ final class ThemeChanges {
 /// `NSColor` properties derive window chrome from the same palette and adapt
 /// to the system appearance.
 enum Theme {
-    nonisolated static let defaultDarkThemeName = "GitHub Dark Default"
-    nonisolated static let defaultLightThemeName = "GitHub Light Default"
+    nonisolated static let defaultDarkThemeName = defaultDarkDefinition.name
+    nonisolated static let defaultLightThemeName = defaultLightDefinition.name
 
     @MainActor static let changes = ThemeChanges()
 
-    /// Use the catalog's own palette and name for the shipping defaults.
-    nonisolated static let defaultDarkDefinition = catalogDefault(named: defaultDarkThemeName, dark: true)
-    nonisolated static let defaultLightDefinition = catalogDefault(named: defaultLightThemeName, dark: false)
+    /// Use the catalog's existing definitions without initializing every palette.
+    nonisolated static let defaultDarkDefinition = GhosttyThemeDefinition.gitHub_Dark_Default
+    nonisolated static let defaultLightDefinition = GhosttyThemeDefinition.gitHub_Light_Default
 
-    /// Shared app and terminal palettes. Each appearance has 29 catalog themes
-    /// plus Bailey's default, keeping each picker capped at 30 choices.
-    private nonisolated static let commonDarkCatalogThemeNames: Set<String> = [
-        "Adwaita Dark",
-        "Afterglow",
-        "Atom One Dark",
-        "Ayu",
-        "Ayu Mirage",
-        "Catppuccin Frappe",
-        "Catppuccin Macchiato",
-        "Catppuccin Mocha",
-        "Dark+",
-        "Dracula",
-        "Everforest Dark Hard",
-        "Flexoki Dark",
-        "GitHub Dark",
-        "GitHub Dark Dimmed",
-        "Gruvbox Dark",
-        "Gruvbox Material",
-        "iTerm2 Solarized Dark",
-        "Kanagawa Dragon",
-        "Kanagawa Wave",
-        "Material Dark",
-        "Monokai Pro",
-        "Night Owl",
-        "Nord",
-        "Nvim Dark",
-        "Rose Pine",
-        "Rose Pine Moon",
-        "TokyoNight",
-        "TokyoNight Storm",
-        "Vesper",
+    /// The default comes first; the other choices retain catalog order.
+    nonisolated static let commonDarkThemes: [GhosttyThemeDefinition] = [
+        defaultDarkDefinition,
+        .adwaita_Dark,
+        .afterglow,
+        .atom_One_Dark,
+        .ayu,
+        .ayu_Mirage,
+        .catppuccin_Frappe,
+        .catppuccin_Macchiato,
+        .catppuccin_Mocha,
+        .darkPlus,
+        .dracula,
+        .everforest_Dark_Hard,
+        .flexoki_Dark,
+        .gitHub_Dark,
+        .gitHub_Dark_Dimmed,
+        .gruvbox_Dark,
+        .gruvbox_Material,
+        .iTerm2_Solarized_Dark,
+        .kanagawa_Dragon,
+        .kanagawa_Wave,
+        .material_Dark,
+        .monokai_Pro,
+        .night_Owl,
+        .nord,
+        .nvim_Dark,
+        .rose_Pine,
+        .rose_Pine_Moon,
+        .tokyoNight,
+        .tokyoNight_Storm,
+        .vesper,
     ]
-
-    private nonisolated static let commonLightCatalogThemeNames: Set<String> = [
-        "Adwaita",
-        "Alabaster",
-        "Apple System Colors Light",
-        "Atom One Light",
-        "Ayu Light",
-        "Bluloco Light",
-        "Catppuccin Latte",
-        "Dawnfox",
-        "Dayfox",
-        "Everforest Light Med",
-        "Flexoki Light",
-        "GitHub",
-        "GitHub Light High Contrast",
-        "GitLab Light",
-        "Gruvbox Light",
-        "Gruvbox Material Light",
-        "Iceberg Light",
-        "iTerm2 Solarized Light",
-        "Kanagawa Lotus",
-        "Light Owl",
-        "Material",
-        "Modus Operandi",
-        "Monokai Pro Light",
-        "Nord Light",
-        "Nvim Light",
-        "One Half Light",
-        "Rose Pine Dawn",
-        "TokyoNight Day",
-        "Tomorrow",
+    nonisolated static let commonLightThemes: [GhosttyThemeDefinition] = [
+        defaultLightDefinition,
+        .adwaita,
+        .alabaster,
+        .apple_System_Colors_Light,
+        .atom_One_Light,
+        .ayu_Light,
+        .bluloco_Light,
+        .catppuccin_Latte,
+        .dawnfox,
+        .dayfox,
+        .everforest_Light_Med,
+        .flexoki_Light,
+        .gitHub,
+        .gitHub_Light_High_Contrast,
+        .gitLab_Light,
+        .gruvbox_Light,
+        .gruvbox_Material_Light,
+        .iceberg_Light,
+        .iTerm2_Solarized_Light,
+        .kanagawa_Lotus,
+        .light_Owl,
+        .material,
+        .modus_Operandi,
+        .monokai_Pro_Light,
+        .nord_Light,
+        .nvim_Light,
+        .one_Half_Light,
+        .rose_Pine_Dawn,
+        .tokyoNight_Day,
+        .tomorrow,
     ]
-
-    /// The GitHub default comes first and appears only once.
-    nonisolated static let commonDarkThemes: [GhosttyThemeDefinition] =
-        [defaultDarkDefinition] + GhosttyThemeCatalog.allThemes.filter {
-            $0.isDark && commonDarkCatalogThemeNames.contains($0.name)
-        }
-
-    nonisolated static let commonLightThemes: [GhosttyThemeDefinition] =
-        [defaultLightDefinition] + GhosttyThemeCatalog.allThemes.filter {
-            !$0.isDark && commonLightCatalogThemeNames.contains($0.name)
-        }
 
     nonisolated static func isCommonTheme(named name: String, dark: Bool) -> Bool {
+        if name == defaultDarkThemeName { return dark }
+        if name == defaultLightThemeName { return !dark }
         let themes = dark ? commonDarkThemes : commonLightThemes
         return themes.contains { $0.name == name }
     }
@@ -147,7 +138,9 @@ enum Theme {
     nonisolated static func definition(named name: String) -> GhosttyThemeDefinition? {
         if name == defaultLightThemeName { return defaultLightDefinition }
         if name == defaultDarkThemeName { return defaultDarkDefinition }
-        return GhosttyThemeCatalog.theme(named: name)
+        return commonDarkThemes.first { $0.name == name }
+            ?? commonLightThemes.first { $0.name == name }
+            ?? GhosttyThemeCatalog.theme(named: name)
     }
 
     /// Re-resolves the selected themes by name. Called by `AppSettings` on
@@ -194,15 +187,6 @@ enum Theme {
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return resolve(terminal(dark: isDark))
         }
-    }
-
-    /// Last-resort definition should a default name ever leave the catalog.
-    private nonisolated static func catalogDefault(named name: String, dark: Bool) -> GhosttyThemeDefinition {
-        GhosttyThemeCatalog.theme(named: name) ?? GhosttyThemeDefinition(
-            name: name,
-            background: dark ? "0d1117" : "ffffff",
-            foreground: dark ? "e6edf3" : "1f2328"
-        )
     }
 }
 

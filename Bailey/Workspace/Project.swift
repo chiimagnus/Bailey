@@ -1239,7 +1239,8 @@ final class Project: nonisolated Identifiable {
                 localFile: snapshot.localFile,
                 restoredHistory: snapshot.historyKey.flatMap { key in
                     histories[key].map { (key: key, content: $0) }
-                }
+                },
+                deferDiffRead: true
             ))
         }
         tabs.append(contentsOf: restored)
@@ -1249,7 +1250,8 @@ final class Project: nonisolated Identifiable {
     private func makeContent(
         from snap: SessionSnapshot.ProjectSnapshot.ContentSnapshot,
         localFile: Bool,
-        restoredHistory: (key: String, content: String)?
+        restoredHistory: (key: String, content: String)?,
+        deferDiffRead: Bool = false
     ) -> PaneContent {
         switch snap {
         case .session(let workingDirectory):
@@ -1268,7 +1270,8 @@ final class Project: nonisolated Identifiable {
             return .diff(DiffTab(
                 repoRoot: repoRoot, path: path, source: source,
                 untracked: untracked, origPath: origPath,
-                backend: workspaceBackend, workspaceIdentity: workspaceIdentity
+                backend: workspaceBackend, workspaceIdentity: workspaceIdentity,
+                deferInitialRead: deferDiffRead
             ))
         }
     }

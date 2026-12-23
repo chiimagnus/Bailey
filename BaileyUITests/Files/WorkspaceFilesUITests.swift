@@ -2221,6 +2221,58 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: files[0]), Data("real page row 0\n".utf8))
     }
 
+    func testRepeatedSmallWheelScrollsAdvanceAndReturnThroughFilesWithoutOpeningRows() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let files = try (0..<120).map {
+            try fixture.file(String(format: "project/row-%03d.txt", $0), text: "wheel fixture \($0)\n")
+        }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: files[0].deletingLastPathComponent(),
+                                                    clipboardIsReadOnly: true)
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let window = app.windows.firstMatch
+        let panel = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
+        let first = WorkspaceUITestSupport.fileRow(files[0], in: window)
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        let visibleFiles = window.descendants(matching: .any)
+            .matching(identifier: "bailey.tree.file")
+        let indicesByPath = Dictionary(uniqueKeysWithValues: files.enumerated().map {
+            ($0.element.standardizedFileURL.path, $0.offset)
+        })
+        func firstHittableIndex() -> Int? {
+            visibleFiles.allElementsBoundByIndex.compactMap { row -> Int? in
+                guard row.isHittable, let path = row.label.components(separatedBy: ", ").last else { return nil }
+                return indicesByPath[path]
+            }.min()
+        }
+
+        XCTAssertTrue(first.isHittable)
+        var previousFirstIndex = try XCTUnwrap(firstHittableIndex())
+        for _ in 1...8 {
+            panel.scroll(byDeltaX: 0, deltaY: -180)
+            let previous = previousFirstIndex
+            let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                firstHittableIndex().map { $0 > previous } ?? false
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 3), .completed,
+                           "Each small wheel input must advance the real file tree")
+            previousFirstIndex = try XCTUnwrap(firstHittableIndex())
+        }
+
+        for _ in 1...8 {
+            panel.scroll(byDeltaX: 0, deltaY: 180)
+        }
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            first.exists && first.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed,
+                       "Reverse scrolling must return to the original row")
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 0,
+                       "Scrolling the Files tree must not open editor tabs")
+        XCTAssertEqual(try String(contentsOf: files[0], encoding: .utf8), "wheel fixture 0\n")
+    }
+
     func testModifierMultiSelectionDoesNotOpenOrCollapseFiles() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let alpha = try fixture.file("a.swift", text: "a\n")

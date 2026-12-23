@@ -8,6 +8,20 @@ import WebKit
 import XCTest
 @testable import Bailey
 
+@MainActor
+private final class TerminalOcclusionTestWindow: NSWindow {
+    var exposesTerminal = true {
+        didSet {
+            guard exposesTerminal != oldValue else { return }
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
+        }
+    }
+
+    override var occlusionState: NSWindow.OcclusionState {
+        exposesTerminal ? .visible : []
+    }
+}
+
 /// Minimal component compositions for lifecycle assertions. No full Dock or
 /// ContentView is assembled inside the host Test Target.
 private struct NativeRetainedFiles: View {
@@ -2966,6 +2980,72 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                        "A foreground ssh is remote input regardless of whether it replaced the root shell")
         XCTAssertNil(terminal.terminalLinkTarget(for: sentinel.path))
         XCTAssertNil(terminal.terminalLinkTarget(for: sentinel.absoluteString))
+    }
+
+    func testOccludedWindowCompactsSelectedTerminalWithoutChangingItsShellOrGrid() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let terminal = TerminalSession(initialDirectory: directory.path, launchCommand: "exec /bin/sh -i")
+        defer { terminal.terminate() }
+        let surface = terminal.surface
+        let host = NSHostingView(rootView: TerminalHostView(session: terminal, isFocused: false))
+        let rect = NSRect(x: -1000, y: -1000, width: 520, height: 340)
+        let window = TerminalOcclusionTestWindow(contentRect: rect, styleMask: [.titled],
+                                                backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return terminal.shellPid != nil && surface.bounds.width > 400 && surface.layer?.contentsScale != nil
+        }
+        let pid = try XCTUnwrap(terminal.shellPid)
+        let size = surface.bounds.size
+        let scale = try XCTUnwrap(surface.layer?.contentsScale)
+        XCTAssertGreaterThanOrEqual(scale, 1)
+        XCTAssertFalse(window.isKeyWindow, "A non-key window can still be visible")
+
+        func shellState(_ phase: String) async throws -> [Int] {
+            let output = directory.appendingPathComponent(phase)
+            surface.sendText("printf '%s %s\\n' \"$$\" \"$(/bin/stty size)\" > '\(output.path)'\r")
+            try await settle {
+                guard let value = try? String(contentsOf: output, encoding: .utf8) else { return false }
+                return value.hasSuffix("\n")
+            }
+            return try String(contentsOf: output, encoding: .utf8).split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        }
+
+        let visibleShell = try await shellState("before-occlusion")
+        XCTAssertEqual(visibleShell.count, 3, "The real child reports PID, rows, and columns")
+        XCTAssertEqual(visibleShell.first, Int(pid))
+        XCTAssertTrue(visibleShell.dropFirst().allSatisfy { $0 > 0 })
+
+        window.exposesTerminal = false
+        XCTAssertLessThan(try XCTUnwrap(surface.layer?.contentsScale), scale)
+        XCTAssertEqual(surface.bounds.size, size)
+        let occludedShell = try await shellState("while-occluded")
+        XCTAssertEqual(occludedShell, visibleShell, "Compaction must not reset the Shell or resize its PTY")
+
+        // An unrelated window's visibility must not reactivate this renderer.
+        let other = TerminalOcclusionTestWindow(contentRect: rect, styleMask: [.titled],
+                                               backing: .buffered, defer: false)
+        other.exposesTerminal = false
+        other.exposesTerminal = true
+        XCTAssertLessThan(try XCTUnwrap(surface.layer?.contentsScale), scale)
+
+        window.exposesTerminal = true
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return surface.layer?.contentsScale == scale
+        }
+        XCTAssertTrue(terminal.surface === surface)
+        XCTAssertEqual(terminal.shellPid, pid)
+        XCTAssertEqual(surface.bounds.size, size)
+        let restoredShell = try await shellState("after-occlusion")
+        XCTAssertEqual(restoredShell, visibleShell)
     }
 
     func testTerminalKeepsSameShellAcrossParkingAndRemount() async throws {

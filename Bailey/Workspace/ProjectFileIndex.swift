@@ -113,7 +113,7 @@ nonisolated enum ProjectFileIndex {
             limited = restored.limited
         }
         guard !Task.isCancelled else { throw CancellationError() }
-        return RemoteResult(files: sorted(files), limited: limited)
+        return RemoteResult(files: files, limited: limited)
     }
 
     /// Exact relative lookup is independent of exclusions, as in VS Code Quick Open.
@@ -306,7 +306,7 @@ nonisolated enum ProjectFileIndex {
             if limited { break }
         }
         if !queue.isEmpty { limited = true }
-        return RemoteResult(files: sorted(files), limited: limited)
+        return RemoteResult(files: files, limited: limited)
     }
 
     static func gitDirectory(in root: String) -> String? {
@@ -318,13 +318,13 @@ nonisolated enum ProjectFileIndex {
 
     static func load(in root: String, excluding rules: FilesExcludeGlob = .defaults) -> [File] {
         guard let paths = gitProjectFilePaths(in: root) else {
-            return sorted(enumeratedProjectFiles(in: root, excluding: rules))
+            return enumeratedProjectFiles(in: root, excluding: rules)
         }
         let files = projectFiles(for: paths, in: root, excluding: rules)
-        guard rules.hasExceptions, !Task.isCancelled else { return sorted(files) }
+        guard rules.hasExceptions, !Task.isCancelled else { return files }
         // Git does not report ignored files. Only the exception route walks
         // outside the Git candidate set; the ordinary index stays Git-backed.
-        return sorted(merging(files, with: enumeratedProjectFiles(in: root, excluding: rules, exceptionsOnly: true)))
+        return merging(files, with: enumeratedProjectFiles(in: root, excluding: rules, exceptionsOnly: true))
     }
 
     /// Include tracked and non-ignored untracked files, even when one
@@ -364,18 +364,22 @@ nonisolated enum ProjectFileIndex {
         }
     }
 
-    /// Enumerating relative paths avoids the /var versus /private/var alias
-    /// mismatch that would otherwise silently discard every plain-directory file.
+    /// Prefetch file kinds during enumeration instead of re-querying every path.
     private static func enumeratedProjectFiles(
         in root: String, excluding rules: FilesExcludeGlob, exceptionsOnly: Bool = false
     ) -> [File] {
-        guard let enumerator = FileManager.default.enumerator(atPath: root) else { return [] }
+        // Resolve a symlink at the project root, but keep returned paths relative
+        // to the original spelling and let the walker skip symlink descendants.
+        let directoryURL = URL(fileURLWithPath: root, isDirectory: true).resolvingSymlinksInPath()
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: directoryURL, includingPropertiesForKeys: Array(keys), options: .producesRelativePathURLs
+        ) else { return [] }
         var files: [File] = []
-        while let relative = enumerator.nextObject() as? String {
+        while let file = enumerator.nextObject() as? URL {
             if Task.isCancelled { break }
-            let absolute = (root as NSString).appendingPathComponent(relative)
-            guard let values = try? URL(fileURLWithPath: absolute)
-                .resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey]) else { continue }
+            guard let values = try? file.resourceValues(forKeys: keys) else { continue }
+            let relative = file.relativePath
             let directory = values.isDirectory == true
             guard shouldVisit(relative, directory: directory, rules: rules,
                               exceptionsOnly: exceptionsOnly, ignoreCase: true) else {
@@ -383,8 +387,8 @@ nonisolated enum ProjectFileIndex {
                 continue
             }
             guard values.isRegularFile == true else { continue }
-            files.append(File(name: (relative as NSString).lastPathComponent,
-                              relativePath: relative, absolutePath: absolute))
+            files.append(File(name: file.lastPathComponent, relativePath: relative,
+                              absolutePath: (root as NSString).appendingPathComponent(relative)))
         }
         return files
     }
@@ -401,7 +405,4 @@ nonisolated enum ProjectFileIndex {
         return files + restored.filter { !known.contains($0.relativePath) }
     }
 
-    private static func sorted(_ files: [File]) -> [File] {
-        files.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
-    }
 }

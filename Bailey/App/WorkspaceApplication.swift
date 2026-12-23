@@ -388,7 +388,7 @@ final class WorkspaceApplication {
             case .file(let file) where !indexOnly: file.reloadFromDiskIfClean()
             case .diff(let diff):
                 let revision = diff.versionPreviewRevision
-                diff.reload()
+                diff.reloadAfterWorkspaceChange()
                 if diff.versionPreviewRevision != revision { invalidatedDiffs.insert(diff.id) }
             default: break
             }
