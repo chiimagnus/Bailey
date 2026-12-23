@@ -353,7 +353,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(switcher.terminalPreviews.isEmpty, "Cancel releases the gesture's preview content")
         XCTAssertEqual(project.selectedTabID, browser.id)
         let marker = directory.appendingPathComponent("same-pty")
-        newer.surface.sendText("printf '%s' $$ > '\(marker.path)'; printf '\\033[34mPREVIEW_FRESH\\033[0m\\n'\r")
+        newer.surface.paste(text: "printf '%s' $$ > '\(marker.path)'; printf '\\033[34mPREVIEW_FRESH\\033[0m\\n'\r")
         try await settle { FileManager.default.fileExists(atPath: marker.path) }
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), String(newerPID))
         XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
@@ -2821,15 +2821,15 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                                                        actualRange: nil))
         }
         let before = caretRect()
-        surface.sendText("\n")
+        surface.paste(text: "\n")
         try await settle { caretRect().minX > before.minX + 1 }
         let caret = caretRect()
         XCTAssertEqual(caret.midY, before.midY, accuracy: 1)
         let cellWidth = (caret.minX - before.minX) / 4
         XCTAssertGreaterThan(cellWidth, 0)
         XCTAssertGreaterThan(caret.height, 0)
-        // Ghostty reports the bottom of the caret cell as its IME anchor.
-        let rowCenter = caret.maxY + caret.height / 2
+        // The native IME rectangle now encloses the cursor's cell.
+        let rowCenter = caret.midY
         let start = CGPoint(x: before.minX - 0.4 * cellWidth, y: rowCenter)
         let end = CGPoint(x: caret.minX - 0.6 * cellWidth, y: rowCenter)
         func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
@@ -2841,9 +2841,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         surface.mouseDown(with: try mouse(.leftMouseDown, at: start))
         surface.mouseDragged(with: try mouse(.leftMouseDragged, at: end))
         surface.mouseUp(with: try mouse(.leftMouseUp, at: end))
-        try await settle { surface.hasSelection }
+        try await settle { surface.selectionMenuPoint(at: .zero) != nil }
         XCTAssertTrue(window.firstResponder === surface)
-        XCTAssertTrue(surface.hasSelection)
+        XCTAssertNotNil(surface.selectionMenuPoint(at: .zero))
         find.present()
         try await settle { find.query == "beta" }
         XCTAssertTrue(find.isPresented)
@@ -2955,8 +2955,8 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         // An SSH client that bypasses Bailey's helper keeps location == .local.
         // ProxyCommand sleeps over local pipes only: no network, credentials,
         // user SSH config, authorized hosts, or shared ControlMaster is touched.
-        terminal.surface.sendText(
-            (replacesRootShell ? "exec " : "")
+        terminal.surface.paste(
+            text: (replacesRootShell ? "exec " : "")
                 + "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 "
                 + "-o 'ProxyCommand=/bin/sleep 30' fixture.invalid\r"
         )
@@ -3004,46 +3004,14 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let pid = try XCTUnwrap(terminal.shellPid)
         let title = "cold-hidden-terminal-title"
         let fill = String(repeating: String(repeating: " ", count: 36) + "\\r\\n", count: 15)
-        surface.sendText("printf '%b' '\\033[2J\\033[H\\033[48;2;24;180;35m\(fill)\\033[0m\\033]2;\(title)\\007'\r")
+        surface.paste(text: "printf '%b' '\\033[2J\\033[H\\033[48;2;24;180;35m\(fill)\\033[0m\\033]2;\(title)\\007'\r")
         try await settle { terminal.title == title }
         XCTAssertNil(surface.layer?.contents, "A surface first mounted behind an occluded window has nothing to replace")
 
         window.exposesTerminal = true
-        func hasCurrentPixels(redDominant: Bool = false) -> Bool {
-            guard let layer = surface.layer, let contents = layer.contents,
-                  CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
-            else { return false }
-            let pixels = contents as! IOSurface
-            let width = IOSurfaceGetWidth(pixels)
-            let height = IOSurfaceGetHeight(pixels)
-            let scale = layer.contentsScale
-            guard scale >= 1,
-                  abs(width - Int(layer.bounds.width * scale)) <= 1,
-                  abs(height - Int(layer.bounds.height * scale)) <= 1,
-                  width > Int(155 * scale), height > Int(125 * scale),
-                  IOSurfaceGetBytesPerElement(pixels) == 4,
-                  IOSurfaceLock(pixels, .readOnly, nil) == 0
-            else { return false }
-            defer { IOSurfaceUnlock(pixels, .readOnly, nil) }
-            let row = IOSurfaceGetBytesPerRow(pixels)
-            let bytes = IOSurfaceGetBaseAddress(pixels).assumingMemoryBound(to: UInt8.self)
-            let strideLength = Int(19 * scale)
-            var colored = 0
-            for y in stride(from: Int(20 * scale), to: Int(125 * scale), by: strideLength) {
-                for x in stride(from: Int(20 * scale), to: Int(155 * scale), by: strideLength) {
-                    let offset = y * row + x * 4
-                    let (blue, green, red) = (Int(bytes[offset]), Int(bytes[offset + 1]), Int(bytes[offset + 2]))
-                    if redDominant ? (red > 110 && red > green + 42 && red > blue + 36)
-                        : (green > 110 && green > red + 42 && green > blue + 36) {
-                        colored += 1
-                    }
-                }
-            }
-            return colored > 20
-        }
         try await settle {
             host.layoutSubtreeIfNeeded()
-            return hasCurrentPixels()
+            return terminalFrameContains(surface)
         }
         let container = try XCTUnwrap(surface.superview as? TerminalContainerView)
         for _ in 0..<12 {
@@ -3053,18 +3021,51 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let originalWidth = surface.bounds.width
         window.setContentSize(NSSize(width: 570, height: 370))
         let resizedTitle = "terminal-after-repeated-visible-layout"
-        surface.sendText("printf '%b' '\\033[2J\\033[H\\033[48;2;190;31;40m\(fill)\\033[0m\\033]2;\(resizedTitle)\\007'\r")
+        surface.paste(text: "printf '%b' '\\033[2J\\033[H\\033[48;2;190;31;40m\(fill)\\033[0m\\033]2;\(resizedTitle)\\007'\r")
         try await settle {
             host.layoutSubtreeIfNeeded()
             return terminal.title == resizedTitle && surface.bounds.width > originalWidth
-                && hasCurrentPixels(redDominant: true)
+                && terminalFrameContains(surface, redDominant: true)
         }
         XCTAssertEqual(terminal.shellPid, pid)
         XCTAssertTrue(terminal.surface === surface)
         XCTAssertFalse(window.isKeyWindow)
     }
 
-    func testOccludedWindowCompactsSelectedTerminalWithoutChangingItsShellOrGrid() async throws {
+    private func terminalFrameContains(_ surface: BaileyTerminalView, redDominant: Bool = false) -> Bool {
+        guard let layer = surface.layer, let contents = layer.contents,
+              CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
+        else { return false }
+        let pixels = contents as! IOSurface
+        let width = IOSurfaceGetWidth(pixels)
+        let height = IOSurfaceGetHeight(pixels)
+        let scale = layer.contentsScale
+        guard scale >= 1,
+              abs(width - Int(layer.bounds.width * scale)) <= 1,
+              abs(height - Int(layer.bounds.height * scale)) <= 1,
+              width > Int(155 * scale), height > Int(125 * scale),
+              IOSurfaceGetBytesPerElement(pixels) == 4,
+              IOSurfaceLock(pixels, .readOnly, nil) == 0
+        else { return false }
+        defer { IOSurfaceUnlock(pixels, .readOnly, nil) }
+        let row = IOSurfaceGetBytesPerRow(pixels)
+        let bytes = IOSurfaceGetBaseAddress(pixels).assumingMemoryBound(to: UInt8.self)
+        let strideLength = Int(19 * scale)
+        var colored = 0
+        for y in stride(from: Int(20 * scale), to: Int(125 * scale), by: strideLength) {
+            for x in stride(from: Int(20 * scale), to: Int(155 * scale), by: strideLength) {
+                let offset = y * row + x * 4
+                let (blue, green, red) = (Int(bytes[offset]), Int(bytes[offset + 1]), Int(bytes[offset + 2]))
+                if redDominant ? (red > 110 && red > green + 42 && red > blue + 36)
+                    : (green > 110 && green > red + 42 && green > blue + 36) {
+                    colored += 1
+                }
+            }
+        }
+        return colored > 20
+    }
+
+    func testOccludedWindowKeepsTerminalAndShowsLatestOutputOnReturn() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -3092,7 +3093,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
 
         func shellState(_ phase: String) async throws -> [Int] {
             let output = directory.appendingPathComponent(phase)
-            surface.sendText("printf '%s %s\\n' \"$$\" \"$(/bin/stty size)\" > '\(output.path)'\r")
+            surface.paste(text: "printf '%s %s\\n' \"$$\" \"$(/bin/stty size)\" > '\(output.path)'\r")
             try await settle {
                 guard let value = try? String(contentsOf: output, encoding: .utf8) else { return false }
                 return value.hasSuffix("\n")
@@ -3105,8 +3106,16 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertEqual(visibleShell.first, Int(pid))
         XCTAssertTrue(visibleShell.dropFirst().allSatisfy { $0 > 0 })
 
+        let fill = String(repeating: String(repeating: " ", count: 36) + "\\r\\n", count: 15)
+        func paint(_ color: String, title: String) {
+            surface.paste(text: "printf '%b' '\\033[2J\\033[H\\033[48;2;\(color)m\(fill)\\033[0m\\033]2;\(title)\\007'\r")
+        }
+
+        paint("190;31;40", title: "warm-before-window-hide")
+        try await settle {
+            terminal.title == "warm-before-window-hide" && terminalFrameContains(surface, redDominant: true)
+        }
         window.exposesTerminal = false
-        XCTAssertLessThan(try XCTUnwrap(surface.layer?.contentsScale), scale)
         XCTAssertEqual(surface.bounds.size, size)
         let occludedShell = try await shellState("while-occluded")
         XCTAssertEqual(occludedShell, visibleShell, "Compaction must not reset the Shell or resize its PTY")
@@ -3116,18 +3125,119 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                                                backing: .buffered, defer: false)
         other.exposesTerminal = false
         other.exposesTerminal = true
-        XCTAssertLessThan(try XCTUnwrap(surface.layer?.contentsScale), scale)
+        paint("24;180;35", title: "fresh-output-while-window-hidden")
+        try await settle { terminal.title == "fresh-output-while-window-hidden" }
+        try await Task.sleep(for: .milliseconds(90))
+        XCTAssertFalse(terminalFrameContains(surface), "Another window must not present this hidden PTY")
 
         window.exposesTerminal = true
         try await settle {
             host.layoutSubtreeIfNeeded()
-            return surface.layer?.contentsScale == scale
+            return surface.layer?.contentsScale == scale && terminalFrameContains(surface)
         }
         XCTAssertTrue(terminal.surface === surface)
         XCTAssertEqual(terminal.shellPid, pid)
         XCTAssertEqual(surface.bounds.size, size)
         let restoredShell = try await shellState("after-occlusion")
         XCTAssertEqual(restoredShell, visibleShell)
+    }
+
+    func testNativeTerminalImageOnlyPasteSendsControlV() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ready = directory.appendingPathComponent("image-paste-ready")
+        let received = directory.appendingPathComponent("image-paste-byte")
+        let command = "stty raw -echo; : > '\(ready.path)'; /usr/bin/od -An -tu1 -N1 > '\(received.path)'; exec /bin/sh -i"
+        let terminal = TerminalSession(initialDirectory: directory.path, launchCommand: command)
+        defer { terminal.terminate() }
+        let window = TerminalOcclusionTestWindow(contentRect: NSRect(x: -1200, y: -1200, width: 600, height: 400),
+                                                 styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: PanelContentView(
+            tab: PaneTab(content: .session(terminal)), isFocused: false, onFocused: {},
+            onNewBrowserTab: { _ in }, onNewFileTab: { _ in }
+        ))
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        try await settle { FileManager.default.fileExists(atPath: ready.path) }
+        let image = NSImage(size: NSSize(width: 3, height: 4), flipped: false) { rect in
+            NSColor.systemRed.setFill()
+            rect.fill()
+            return true
+        }
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertFalse(terminal.surface.pasteTerminalClipboard(from: board))
+        board.clearContents()
+        let item = NSPasteboardItem()
+        XCTAssertTrue(item.setData(tiff, forType: .tiff))
+        XCTAssertTrue(board.writeObjects([item]))
+        XCTAssertTrue(terminal.surface.pasteTerminalClipboard(from: board))
+        try await settle {
+            ((try? Data(contentsOf: received).isEmpty) == false)
+        }
+        XCTAssertEqual(try String(contentsOf: received, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "22")
+    }
+
+    func testNativeTerminalPasteKeepsFileAndTextBytesAndConfirmsMultilineInput() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ready = directory.appendingPathComponent("terminal-paste-ready")
+        let received = directory.appendingPathComponent("terminal-paste-bytes")
+        let file = directory.appendingPathComponent("文件 Bob's notes.txt")
+        try Data().write(to: file)
+        let originalText = "Literal paste text"
+        let quotedPath = "\(directory.path)/文件 Bob'\\''s notes.txt"
+        let combined = Data(("'\(quotedPath)'" + originalText).utf8)
+        let command = "stty raw -echo; : > '\(ready.path)'; /usr/bin/head -c \(combined.count) > '\(received.path)'; exec /bin/sh -i"
+        let terminal = TerminalSession(initialDirectory: directory.path, launchCommand: command)
+        let dialogs = WorkspaceDialogs()
+        defer { dialogs.cancelAll(); terminal.terminate() }
+        let window = TerminalOcclusionTestWindow(contentRect: NSRect(x: -1200, y: -1200, width: 600, height: 400),
+                                                 styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        mountWorkspaceDialogs(dialogs, in: window, content: TerminalHostView(session: terminal, isFocused: false))
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await settle { FileManager.default.fileExists(atPath: ready.path) }
+        let image = NSImage(size: NSSize(width: 3, height: 4), flipped: false) { rect in
+            NSColor.systemRed.setFill()
+            rect.fill()
+            return true
+        }
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        board.clearContents()
+        board.setString("first harmless line\nsecond harmless line", forType: .string)
+        XCTAssertTrue(terminal.surface.pasteTerminalClipboard(from: board))
+        try await chooseWorkspaceDialog(.cancel, in: window)
+        XCTAssertTrue((try? Data(contentsOf: received).isEmpty) == true)
+
+        let finder = NSPasteboardItem()
+        XCTAssertTrue(finder.setString(file.absoluteString, forType: .fileURL))
+        XCTAssertTrue(finder.setString("not the path", forType: .string))
+        XCTAssertTrue(finder.setData(tiff, forType: .tiff))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([finder]))
+        XCTAssertTrue(terminal.surface.pasteTerminalClipboard(from: board))
+
+        let text = NSPasteboardItem()
+        XCTAssertTrue(text.setString(originalText, forType: .string))
+        XCTAssertTrue(text.setString("https://example.invalid/other-representation", forType: .URL))
+        XCTAssertTrue(text.setData(tiff, forType: .tiff))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([text]))
+        XCTAssertTrue(terminal.surface.pasteTerminalClipboard(from: board))
+        try await settle { (try? Data(contentsOf: received).count) == combined.count }
+        XCTAssertEqual(try Data(contentsOf: received), combined)
     }
 
     func testTerminalKeepsSameShellAcrossParkingAndRemount() async throws {
@@ -3158,7 +3268,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         try await settle { terminal.shellPid != nil }
 
         let beforeURL = directory.appendingPathComponent("pid-before")
-        terminal.surface.sendText("printf '%s' $$ > '\(beforeURL.path)'\r")
+        terminal.surface.paste(text: "printf '%s' $$ > '\(beforeURL.path)'\r")
         try await settle { FileManager.default.fileExists(atPath: beforeURL.path) }
         let before = try String(contentsOf: beforeURL, encoding: .utf8)
         let surface = terminal.surface
@@ -3169,7 +3279,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         mounted = nil
         parking.layoutSubtreeIfNeeded()
         let parkedURL = directory.appendingPathComponent("pid-parked")
-        terminal.surface.sendText("printf '%s' $$ > '\(parkedURL.path)'\r")
+        terminal.surface.paste(text: "printf '%s' $$ > '\(parkedURL.path)'\r")
         try await settle { FileManager.default.fileExists(atPath: parkedURL.path) }
         XCTAssertEqual(try String(contentsOf: parkedURL, encoding: .utf8), before)
 
@@ -3177,7 +3287,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         window.contentView = mounted
         mounted?.layoutSubtreeIfNeeded()
         let afterURL = directory.appendingPathComponent("pid-after")
-        terminal.surface.sendText("printf '%s' $$ > '\(afterURL.path)'\r")
+        terminal.surface.paste(text: "printf '%s' $$ > '\(afterURL.path)'\r")
         try await settle { FileManager.default.fileExists(atPath: afterURL.path) }
         XCTAssertEqual(try String(contentsOf: afterURL, encoding: .utf8), before)
         XCTAssertTrue(terminal.surface === surface)

@@ -238,7 +238,7 @@ extension BaileyTerminalView: TerminalSurfaceScrollbarDelegate {
 }
 
 extension BaileyTerminalView: TerminalSurfaceSearchDelegate {
-    func terminalDidStartSearch(needle: String) {
+    func terminalDidStartSearch(needle: String?) {
         ownerSession?.find.started(needle: needle)
     }
 
@@ -259,19 +259,18 @@ extension BaileyTerminalView: TerminalSurfaceClipboardConfirmationDelegate {
     func terminalDidRequestClipboardConfirmation(
         _ request: TerminalClipboardConfirmationRequest
     ) {
-        guard let ownerSession else { request.deny(); return }
+        guard let ownerSession else { request.respond(allow: false); return }
         let kind: TerminalClipboardRequest.Kind
         switch request.kind {
-        case .unsafePaste: kind = .unsafePaste
+        case .paste: kind = .unsafePaste
         case .osc52Read: kind = .programRead
+        case .osc52Write:
+            request.respond(allow: false)
+            return
         }
         ownerSession.terminalDidRequestClipboardConfirmation(
             TerminalClipboardRequest(kind: kind, contents: request.contents) { approved in
-                if approved {
-                    request.approve()
-                } else {
-                    request.deny()
-                }
+                request.respond(allow: approved)
             }
         )
     }

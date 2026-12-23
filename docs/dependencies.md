@@ -21,8 +21,8 @@
 
 ### Ghostty
 
-Xcode Package Dependencies 固定使用 `egoist-labs/libghostty-spm` 1.3.6；
-Swift 源码及 `GhosttyKit.xcframework` 的校验和由上游包清单管理。
+Xcode 固定使用 [libghostty-spm](https://github.com/Lakr233/libghostty-spm) 的上游发行包；
+版本见锁文件，Swift 源码及 XCFramework 校验和随上游清单。
 仓库不再维护 Ghostty submodule、本地二进制包装包或下载脚本。
 
 首次解析须能访问 GitHub 发布资源；仅为 Shell 设置的代理不一定作用于 Xcode 的二进制下载。

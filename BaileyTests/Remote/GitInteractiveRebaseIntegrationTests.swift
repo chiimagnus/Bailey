@@ -113,7 +113,7 @@ final class GitInteractiveRebaseIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), directory.path + "\nPTY\n")
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), previousHead, "The real sequence editor must still be waiting")
-        terminal.surface.sendText("\r")
+        terminal.surface.paste(text: "\r")
         try await wait {
             let head = GitCommandExecution.run(["rev-parse", "HEAD^"], in: directory.path).stdout
             return head.trimmingCharacters(in: .whitespacesAndNewlines) == side
@@ -263,7 +263,7 @@ final class GitInteractiveRebaseIntegrationTests: XCTestCase {
             try await wait { terminal.remoteConnection != nil }
             XCTAssertNotEqual(terminal.remoteConnection?.controlSocket.path, socket)
             phase = "send editor input and verify rebase"
-            terminal.surface.sendText("\r")
+            terminal.surface.paste(text: "\r")
             try await wait { try await git(["rev-parse", "HEAD^"]) == side }
             let mainBytes = try await git(["show", "HEAD:main.txt"])
             let sideBytes = try await git(["show", "HEAD:side.txt"])
