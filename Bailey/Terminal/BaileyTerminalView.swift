@@ -34,6 +34,9 @@ final class BaileyTerminalView: AppTerminalView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // The attached host grants drawing after layout. Start occluded so a
+        // cold surface does not draw frames just to compact them immediately.
+        super.setSurfaceVisible(isSurfaceVisible)
         installProgressBar()
         registerForDraggedTypes([.fileURL])
     }

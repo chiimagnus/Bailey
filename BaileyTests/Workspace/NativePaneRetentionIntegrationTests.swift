@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 import AVKit
+import IOSurface
 import Observation
 import SwiftUI
 import WebKit
@@ -2980,6 +2981,68 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                        "A foreground ssh is remote input regardless of whether it replaced the root shell")
         XCTAssertNil(terminal.terminalLinkTarget(for: sentinel.path))
         XCTAssertNil(terminal.terminalLinkTarget(for: sentinel.absoluteString))
+    }
+
+    func testTerminalStartsAHiddenShellWithoutDrawingAndShowsItsCurrentFrame() async throws {
+        let terminal = TerminalSession(launchCommand: "exec /bin/sh -i")
+        defer { terminal.terminate() }
+        let surface = terminal.surface
+        let host = NSHostingView(rootView: TerminalHostView(session: terminal, isFocused: false))
+        let rect = NSRect(x: -1000, y: -1000, width: 520, height: 340)
+        let window = TerminalOcclusionTestWindow(contentRect: rect, styleMask: [.titled],
+                                                backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.exposesTerminal = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return terminal.shellPid != nil && surface.bounds.width > 400
+        }
+        let pid = try XCTUnwrap(terminal.shellPid)
+        let title = "cold-hidden-terminal-title"
+        let fill = String(repeating: String(repeating: " ", count: 36) + "\\r\\n", count: 15)
+        surface.sendText("printf '%b' '\\033[2J\\033[H\\033[48;2;24;180;35m\(fill)\\033[0m\\033]2;\(title)\\007'\r")
+        try await settle { terminal.title == title }
+        XCTAssertNil(surface.layer?.contents, "A surface first mounted behind an occluded window has nothing to replace")
+
+        window.exposesTerminal = true
+        func hasCurrentPixels() -> Bool {
+            guard let layer = surface.layer, let contents = layer.contents,
+                  CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID()
+            else { return false }
+            let pixels = contents as! IOSurface
+            let width = IOSurfaceGetWidth(pixels)
+            let height = IOSurfaceGetHeight(pixels)
+            let scale = layer.contentsScale
+            guard scale >= 1, width >= Int(surface.bounds.width), height >= Int(surface.bounds.height),
+                  width > Int(155 * scale), height > Int(125 * scale),
+                  IOSurfaceGetBytesPerElement(pixels) == 4,
+                  IOSurfaceLock(pixels, .readOnly, nil) == 0
+            else { return false }
+            defer { IOSurfaceUnlock(pixels, .readOnly, nil) }
+            let row = IOSurfaceGetBytesPerRow(pixels)
+            let bytes = IOSurfaceGetBaseAddress(pixels).assumingMemoryBound(to: UInt8.self)
+            let strideLength = Int(19 * scale)
+            var colored = 0
+            for y in stride(from: Int(20 * scale), to: Int(125 * scale), by: strideLength) {
+                for x in stride(from: Int(20 * scale), to: Int(155 * scale), by: strideLength) {
+                    let offset = y * row + x * 4
+                    let (blue, green, red) = (Int(bytes[offset]), Int(bytes[offset + 1]), Int(bytes[offset + 2]))
+                    if green > 110 && green > red + 42 && green > blue + 36 { colored += 1 }
+                }
+            }
+            return colored > 20
+        }
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return hasCurrentPixels()
+        }
+        XCTAssertEqual(terminal.shellPid, pid)
+        XCTAssertTrue(terminal.surface === surface)
+        XCTAssertFalse(window.isKeyWindow)
     }
 
     func testOccludedWindowCompactsSelectedTerminalWithoutChangingItsShellOrGrid() async throws {
