@@ -2312,10 +2312,8 @@ final class FileTab: nonisolated Identifiable {
     @concurrent private static func prepareNativeGeometry(_ text: String) async
         -> (paragraphs: [SourceContentStorage.Paragraph], index: SourceContentStorage.InitialIndex)? {
         guard !Task.isCancelled else { return nil }
-        let source = text as NSString
-        let paragraphs = SourceContentStorage.longParagraphs(in: source, from: 0, to: source.length)
-        guard !Task.isCancelled else { return nil }
-        return (paragraphs, SourceContentStorage.InitialIndex(source))
+        let prepared = SourceContentStorage.initialGeometry(in: text as NSString)
+        return Task.isCancelled ? nil : prepared
     }
 
     private func cancelReload() {

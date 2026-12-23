@@ -70,11 +70,21 @@ nonisolated struct NativeTextLineIndex {
     var hasNativeOnlySeparators: Bool { nativeOnlySeparatorCount > 0 }
 
     init(_ text: NSString, breakMode: BreakMode = .native) {
+        self.init(text, breakMode: breakMode, paragraphEnded: { _, _ in })
+    }
+
+    static func forSource(_ text: NSString, paragraphEnded: (Int, Int) -> Void) -> Self {
+        // The initial source geometry shares the same UTF-16 read as its line index.
+        Self(text, breakMode: .native, paragraphEnded: paragraphEnded)
+    }
+
+    private init(_ text: NSString, breakMode: BreakMode, paragraphEnded: (Int, Int) -> Void) {
         self.breakMode = breakMode
         length = text.length
         var builder = RowBlocks.Builder()
         var flags = 0
-        Self.scan(in: text, from: 0, to: length, includesEnd: true, breakMode: breakMode) { size, native in
+        Self.scan(in: text, from: 0, to: length, includesEnd: true, breakMode: breakMode,
+                  paragraphEnded: paragraphEnded) { size, native in
             builder.append(size, nativeOnly: native)
             if native { flags += 1 }
         }
@@ -518,6 +528,7 @@ nonisolated struct NativeTextLineIndex {
 
     private static func scan(in text: NSString, from start: Int, to end: Int,
                              includesEnd: Bool, breakMode: BreakMode,
+                             paragraphEnded: (Int, Int) -> Void = { _, _ in },
                              _ append: (Int, Bool) -> Void) {
         let length = text.length
         var previous = start
@@ -537,10 +548,11 @@ nonisolated struct NativeTextLineIndex {
             if chunk > 0 {
                 withUnsafeTemporaryAllocation(of: unichar.self, capacity: chunk) { buffer in
                     var pendingCR = false
-                    func record(_ following: Int, nativeOnly: Bool) {
+                    func record(_ following: Int, nativeOnly: Bool, paragraphTerminator: Int) {
                         if following < end || (includesEnd && following == length) {
                             append(following - previous, nativeOnly)
                             previous = following
+                            if paragraphTerminator != 0 { paragraphEnded(following - paragraphTerminator, following) }
                         }
                     }
                     for offset in stride(from: start, to: end, by: chunk) {
@@ -572,24 +584,26 @@ nonisolated struct NativeTextLineIndex {
                                 if pendingCR {
                                     pendingCR = false
                                     if unit == 10 {
-                                        record(at + 1, nativeOnly: false)
+                                        record(at + 1, nativeOnly: false, paragraphTerminator: 2)
                                         continue
                                     }
-                                    record(at, nativeOnly: true)
+                                    record(at, nativeOnly: true, paragraphTerminator: 1)
                                 }
                                 switch unit {
-                                case 10: record(at + 1, nativeOnly: false)
+                                case 10: record(at + 1, nativeOnly: false, paragraphTerminator: 1)
                                 case 13: pendingCR = true
-                                case 0x85, 0x2028, 0x2029: record(at + 1, nativeOnly: true)
+                                case 0x85, 0x2028: record(at + 1, nativeOnly: true, paragraphTerminator: 0)
+                                case 0x2029: record(at + 1, nativeOnly: true, paragraphTerminator: 1)
                                 default: break
                                 }
                             }
                         }
                     }
-                    if pendingCR { record(end, nativeOnly: true) }
+                    if pendingCR { record(end, nativeOnly: true, paragraphTerminator: 1) }
                 }
             }
         }
         emit(end)
+        paragraphEnded(end, end)
     }
 }
