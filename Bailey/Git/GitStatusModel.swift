@@ -891,7 +891,6 @@ final class GitStatusModel {
             }
         }
     }
-    @ObservationIgnored private var entryMembership: [ChangeSection: Set<Entry>] = [:]
 
     struct ChangeItem {
         let kind: ChangeSection
@@ -954,7 +953,7 @@ final class GitStatusModel {
             let tree: TreeDisplayModel.PathTree
             let positions: [String: Int]
             let pathFlags: [String: ChangePathFlags]
-            var membership: Set<Entry>
+            private let additionalPositions: [String: [Int]]
 
             init(_ entries: [Entry], section: ChangeSection) {
                 self.entries = entries
@@ -962,10 +961,24 @@ final class GitStatusModel {
                     entries.map { GitStatusModel.changeDisplayRow($0, section: section) },
                     section: section.rawValue
                 )
-                positions = Dictionary(entries.enumerated().map { ($0.element.path, $0.offset) },
-                                       uniquingKeysWith: { first, _ in first })
+                var firstPositions: [String: Int] = [:]
+                firstPositions.reserveCapacity(entries.count)
+                var additional: [String: [Int]] = [:]
+                for (position, entry) in entries.enumerated() {
+                    if let first = firstPositions.updateValue(position, forKey: entry.path) {
+                        firstPositions[entry.path] = first
+                        additional[entry.path, default: []].append(position)
+                    }
+                }
+                positions = firstPositions
+                additionalPositions = additional
                 pathFlags = Self.summarizePaths(entries)
-                membership = Set(entries)
+            }
+
+            func contains(_ entry: Entry) -> Bool {
+                guard let first = positions[entry.path] else { return false }
+                return entries[first] == entry
+                    || additionalPositions[entry.path]?.contains { entries[$0] == entry } == true
             }
 
             // Aggregate path capabilities once instead of scanning the changes for every row.
@@ -989,6 +1002,7 @@ final class GitStatusModel {
         }
 
         private var origin: EntryOrigin
+        private var verified = true
         var sections: [ChangeSection: Section]
         let decorations: [String: FileDecoration]
         let directoryDecorations: [String: FileDecoration]
@@ -1034,13 +1048,17 @@ final class GitStatusModel {
             })
         }
 
-        // Cache restoration needs fresh action identities, but not a new
-        // hierarchy or write-authorizing membership until Git verifies it.
+        func contains(_ entry: Entry, in section: ChangeSection) -> Bool {
+            verified && sections[section]?.contains(entry) == true
+        }
+
+        // Cached rows can be shown before Git verifies them for writes.
         func rebound(to generation: UInt, verified: Bool) -> Self {
-            if generation == origin.generation { return self }
+            var result = self
+            result.verified = verified
+            guard generation != origin.generation else { return result }
             let rebased = EntryOrigin(root: origin.root, generation: generation,
                                       branch: origin.branch, head: origin.head)
-            var result = self
             result.origin = rebased
             for section in ChangeSection.allCases {
                 guard var group = result.sections[section] else { continue }
@@ -1049,7 +1067,6 @@ final class GitStatusModel {
                     entry.origin = rebased
                     return entry
                 }
-                group.membership = verified ? Set(group.entries) : []
                 result.sections[section] = group
             }
             return result
@@ -1057,6 +1074,10 @@ final class GitStatusModel {
     }
 
     @ObservationIgnored private var statusPresentation: StatusPresentation?
+
+    private func hasEntry(_ entry: Entry, in section: ChangeSection) -> Bool {
+        statusPresentation?.contains(entry, in: section) == true
+    }
 
     private struct ChangeSectionSource {
         let entries: [Entry]
@@ -2542,8 +2563,7 @@ final class GitStatusModel {
     func prepareLocalDiscard(_ entries: [Entry]) -> [PendingDiscard] {
         guard backend is LocalWorkspaceBackend, isRepo, canUseCurrentStatus else { return [] }
         let context = discardContext
-        let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && hasEntry($0, in: .unstaged) }) else {
             return []
         }
         do {
@@ -2566,8 +2586,7 @@ final class GitStatusModel {
             throw DiscardReviewError.stale
         }
         let context = discardContext
-        let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && hasEntry($0, in: .unstaged) }) else {
             throw DiscardReviewError.stale
         }
         var reviews: [PendingDiscard] = []
@@ -2588,7 +2607,7 @@ final class GitStatusModel {
 
     private func isReviewedDiscardCurrent(_ review: PendingDiscard) -> Bool {
         isRepo && canUseCurrentStatus && !isBusy && discardContext == review.context
-            && isCurrent(review.entry) && entryMembership[.unstaged]?.contains(review.entry) == true
+            && isCurrent(review.entry) && hasEntry(review.entry, in: .unstaged)
     }
 
     private func executeReviewedDiscard(
@@ -2682,10 +2701,8 @@ final class GitStatusModel {
     func stageEntries(_ entries: [Entry]) {
         let valid: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
-            let changed = self.entryMembership[.unstaged] ?? []
-            let merge = self.entryMembership[.merge] ?? []
             return entries.allSatisfy { self.isCurrent($0)
-                && (changed.contains($0) || merge.contains($0)) }
+                && (self.hasEntry($0, in: .unstaged) || self.hasEntry($0, in: .merge)) }
         }
         guard !entries.isEmpty, entries.allSatisfy(validate), valid() else { return }
         let paths = entries.flatMap { entry in
@@ -2703,8 +2720,7 @@ final class GitStatusModel {
     func unstageEntries(_ entries: [Entry]) {
         let valid: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
-            let current = self.entryMembership[.staged] ?? []
-            return entries.allSatisfy { self.isCurrent($0) && current.contains($0) }
+            return entries.allSatisfy { self.isCurrent($0) && self.hasEntry($0, in: .staged) }
         }
         guard !entries.isEmpty, entries.allSatisfy(validate), valid() else { return }
         let paths = entries.flatMap { entry in
@@ -2759,7 +2775,7 @@ final class GitStatusModel {
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
         let entry = review.entry
-        guard entry.supportsExplicitDiscard, entryMembership[.unstaged]?.contains(entry) == true,
+        guard entry.supportsExplicitDiscard, hasEntry(entry, in: .unstaged),
               validate(entry), (isCurrentTarget?() ?? true) else {
             completion?(false)
             return
@@ -2821,8 +2837,7 @@ final class GitStatusModel {
         let entries = reviews.map(\.entry)
         let fingerprints = Dictionary(reviews.flatMap { $0.fingerprints.map { ($0.key, $0.value) } },
                                       uniquingKeysWith: { first, _ in first })
-        let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }),
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && hasEntry($0, in: .unstaged) }),
               (isCurrentTarget?() ?? true) else {
             cancelStaleDiscard()
             completion?(false)
@@ -4752,7 +4767,6 @@ final class GitStatusModel {
         mergeEntries = []
         stagedEntries = []
         changedEntries = []
-        entryMembership.removeAll()
         statusPresentation = nil
         changeSourceCache = nil
         changeDisplayCache = nil
@@ -4951,7 +4965,6 @@ final class GitStatusModel {
         if mergeEntries != conflicts { mergeEntries = conflicts; rowsChanged = true }
         if stagedEntries != staged { stagedEntries = staged; rowsChanged = true }
         if changedEntries != changedFiles { changedEntries = changedFiles; rowsChanged = true }
-        entryMembership = presentation.sections.mapValues(\.membership)
         statusPresentation = presentation
         if rowsChanged { changeEntriesRevision &+= 1 }
         if rowsChanged, !changeLineStatistics.isEmpty { changeLineStatistics = [:] }

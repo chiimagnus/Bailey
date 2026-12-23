@@ -88,6 +88,43 @@ class GitStatusFixture: XCTestCase {
 final class GitStatusModelTests: GitStatusFixture {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testStatusMembershipKeepsSamePathAlternativesAndRequiresVerification() throws {
+        let tracked = "\u{e9}.txt"
+        let untracked = "e\u{301}.txt"
+        let oid = String(repeating: "b", count: 40)
+        XCTAssertEqual(tracked, untracked) // Distinct Git bytes, one Swift path key.
+        XCTAssertNotEqual(Array(tracked.utf8), Array(untracked.utf8))
+        var status = GitStatusModel.parseStatus(
+            "1 .M N... 100644 100644 100644 \(oid) \(oid) \(tracked)\0? \(untracked)\0"
+        )
+        status.topLevel = "/tmp/bailey-verified-fixture"
+        status.branch = "main"
+        status.headOID = oid
+        let original = GitStatusModel.StatusPresentation(status, generation: 22)
+        let section = try XCTUnwrap(original.sections[.unstaged])
+        XCTAssertEqual(section.positions[tracked], 0)
+        XCTAssertEqual(section.positions[untracked], 0, "Visible lookup keeps the first row")
+        let rows = section.entries
+        XCTAssertEqual(rows.map(\.staged), [".", "?"])
+        XCTAssertEqual(Set(rows).count, 2)
+        for row in rows {
+            XCTAssertTrue(original.contains(row, in: .unstaged))
+            XCTAssertFalse(original.contains(row, in: .staged))
+            var wrong = row
+            wrong.origPath = "previous.txt"
+            XCTAssertFalse(original.contains(wrong, in: .unstaged))
+        }
+        let cached = original.rebound(to: 22, verified: false)
+        XCTAssertEqual(cached.sections[.unstaged]?.entries, rows)
+        for row in rows { XCTAssertFalse(cached.contains(row, in: .unstaged)) }
+        let accepted = cached.rebound(to: 22, verified: true)
+        for row in rows { XCTAssertTrue(accepted.contains(row, in: .unstaged)) }
+        let retargeted = original.rebound(to: 23, verified: true)
+        for row in rows { XCTAssertFalse(retargeted.contains(row, in: .unstaged)) }
+        let retargetedRows = try XCTUnwrap(retargeted.sections[.unstaged]?.entries)
+        for row in retargetedRows { XCTAssertTrue(retargeted.contains(row, in: .unstaged)) }
+    }
+
     func testPorcelainStatusKeepsExactPathsAndRenameRecordBoundaries() throws {
         let original = "旧 名字\nwith\tspaces.swift"
         let destination = "e\u{301}-😀 queue.swift"
@@ -196,6 +233,20 @@ final class GitStatusModelTests: GitStatusFixture {
         try assertRefuses(previousHead) // Same branch, a new commit.
         let currentEntry = try XCTUnwrap(current.changedEntries.first)
         XCTAssertTrue(current.isCurrent(currentEntry))
+        let index = root.appendingPathComponent(".git/index")
+        let indexBeforeInvalidRows = try Data(contentsOf: index)
+        var wrongOriginal = currentEntry
+        wrongOriginal.origPath = "another-visible-path.txt"
+        var wrongStatus = currentEntry
+        wrongStatus.isConflict.toggle()
+        for mismatched in [wrongOriginal, wrongStatus] {
+            XCTAssertTrue(current.isCurrent(mismatched), "Origin checks alone must not authorize a different row")
+            XCTAssertTrue(current.prepareLocalDiscard([mismatched]).isEmpty)
+            current.stageEntries([mismatched])
+            XCTAssertFalse(current.isBusy)
+            XCTAssertEqual(try Data(contentsOf: index), indexBeforeInvalidRows)
+            XCTAssertEqual(try Data(contentsOf: file), changed)
+        }
         current.stageEntries([currentEntry])
         try await wait { !current.isBusy && !current.isRefreshing && current.stagedEntries.map(\.path) == [path] }
         XCTAssertEqual(try git(["diff", "--cached", "--name-only"]), path)
