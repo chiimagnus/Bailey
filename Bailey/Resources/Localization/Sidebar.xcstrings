@@ -617,6 +617,16 @@
         }
       }
     },
+    "Collapse Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠项目"
+          }
+        }
+      }
+    },
     "Collapsed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1012,6 +1022,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "输入新分支的名称。"
+          }
+        }
+      }
+    },
+    "Expand Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开项目"
           }
         }
       }
