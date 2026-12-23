@@ -913,6 +913,7 @@ final class GitStatusModel {
         let rawValue: UInt8
         static let untracked = Self(rawValue: 1 << 0)
         static let undiscardable = Self(rawValue: 1 << 1)
+        static let hasDescendants = Self(rawValue: 1 << 2)
     }
 
     nonisolated struct StatusPresentation: Sendable {
@@ -948,6 +949,7 @@ final class GitStatusModel {
                         result[key, default: []].formUnion(flags)
                         guard let slash = path.lastIndex(of: "/") else { break }
                         path = path[..<slash]
+                        flags.insert(.hasDescendants)
                     }
                 }
                 return result
@@ -1871,7 +1873,17 @@ final class GitStatusModel {
         return keys
     }
 
-    private func folderSections(in worktree: WorktreeChanges, paths: Set<String>) -> [String: Set<ChangeSection>] {
+    private func folderSections(
+        in worktree: WorktreeChanges, paths: Set<String>, presentation: StatusPresentation? = nil
+    ) -> [String: Set<ChangeSection>] {
+        if let presentation {
+            return Dictionary(uniqueKeysWithValues: paths.compactMap { path in
+                let sections = Set(ChangeSection.allCases.filter {
+                    presentation.sections[$0]?.pathFlags[path]?.contains(.hasDescendants) == true
+                })
+                return sections.isEmpty ? nil : (path, sections)
+            })
+        }
         if paths.count == 1, let path = paths.first {
             let prefix = path + "/"
             let entries = worktree.entries.lazy.filter { $0.path.hasPrefix(prefix) }
@@ -1894,9 +1906,9 @@ final class GitStatusModel {
         return result
     }
 
-    private func reconcileWorktreeFolders(_ worktree: WorktreeChanges) {
+    private func reconcileWorktreeFolders(_ worktree: WorktreeChanges, presentation: StatusPresentation? = nil) {
         guard let folders = worktreeFoldersByMachine[workspaceScope]?[worktree.path], !folders.isEmpty else { return }
-        let sections = folderSections(in: worktree, paths: Set(folders.keys))
+        let sections = folderSections(in: worktree, paths: Set(folders.keys), presentation: presentation)
         var next = folders
         for (path, var state) in folders {
             state.reconcile(sections[path] ?? [])
@@ -1924,7 +1936,8 @@ final class GitStatusModel {
             let root = String(parts[0].dropFirst("worktree:".count))
             let path = String(parts[2])
             guard let worktree = currentWorktree?.path == root ? currentWorktree : otherWorktrees.first(where: { $0.path == root }),
-                  let visible = folderSections(in: worktree, paths: [path])[path],
+                  let visible = folderSections(in: worktree, paths: [path],
+                                               presentation: worktree.isCurrent ? statusPresentation : nil)[path],
                   visible.contains(section)
             else { return }
             var folders = worktreeFoldersByMachine[workspaceScope]?[root] ?? [:]
@@ -4851,7 +4864,7 @@ final class GitStatusModel {
             headOID: result.headOID, entries: result.entries, isCurrent: true
         )
         if verified {
-            reconcileWorktreeFolders(current)
+            reconcileWorktreeFolders(current, presentation: presentation)
             for worktree in result.worktrees ?? [] { reconcileWorktreeFolders(worktree) }
         }
         if currentWorktree != current { currentWorktree = current }

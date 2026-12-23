@@ -367,6 +367,55 @@ final class GitStatusModelTests: GitStatusFixture {
         XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
     }
 
+    func testChangeDisclosureDoesNotConfuseFileWithSamePathFolder() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-ChangeDisclosure-DF-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Disclosure D/F Test", email: "disclosure@invalid")
+        func git(_ arguments: [String]) throws {
+            let run = GitCommandExecution.run(arguments, in: root.path)
+            _ = try XCTUnwrap(run.status == 0 ? true : nil, run.stderr)
+        }
+        let path = root.appendingPathComponent("overlap")
+        try Data("old tracked file\n".utf8).write(to: path)
+        try git(["config", "status.renames", "false"])
+        try git(["add", "--", "overlap"])
+        try git(["commit", "-qm", "baseline"])
+        try FileManager.default.removeItem(at: path)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        let child = path.appendingPathComponent("𝄞 new.swift")
+        try Data("let replacement: Int = 42\n".utf8).write(to: child)
+        try git(["add", "-A"])
+
+        let model = GitStatusModel()
+        defer { model.sync(root: "") }
+        model.setLocalFileEventsForeground(false)
+        model.sync(root: root.path)
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+        let childPath = "overlap/" + child.lastPathComponent
+        XCTAssertEqual(Set(model.stagedEntries.map(\.path)), ["overlap", childPath])
+        let expanded = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertTrue(expanded.stagedRows.contains { $0.row.isDirectory && $0.row.path == "overlap" })
+        XCTAssertNotNil(expanded.file(path: childPath, sections: [.staged]))
+        model.toggleChangeFolder("overlap", section: .staged)
+        let folded = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertNil(folded.file(path: childPath, sections: [.staged]))
+        XCTAssertNotNil(folded.file(path: "overlap", sections: [.staged]))
+        XCTAssertTrue(model.worktreeFolderSnapshot?["local"]?[model.repoRoot]?["overlap"]?.folded.contains(.staged) == true)
+
+        // A later verified index leaves only the same-path leaf. Its exact key
+        // must not keep a stale directory disclosure from the preceding index.
+        try FileManager.default.removeItem(at: path)
+        try Data("edited tracked file\n".utf8).write(to: path)
+        try git(["add", "-A"])
+        model.refresh()
+        try await wait { !model.isRefreshing && model.stagedEntries.map(\.path) == ["overlap"] }
+        XCTAssertNil(model.worktreeFolderSnapshot?["local"]?[model.repoRoot]?["overlap"])
+        model.toggleChangeFolder("overlap", section: .staged)
+        XCTAssertNil(model.worktreeFolderSnapshot?["local"]?[model.repoRoot]?["overlap"])
+    }
+
     func testLargeChangeTreeIsBuiltOnlyWhenItsActualInputsChange() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Git-Scale-\(UUID().uuidString)")
@@ -400,8 +449,9 @@ final class GitStatusModelTests: GitStatusFixture {
         let end = try XCTUnwrap(initial.selections.last)
         let startKey = try XCTUnwrap(initial.selections.first)
         XCTAssertEqual(initial.selections.ordered([end, startKey]), [startKey, end])
-        XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], .untracked)
-        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], .untracked)
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], [.untracked, .hasDescendants])
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], [.untracked, .hasDescendants])
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-57/file-5700.txt"], .untracked)
         XCTAssertNil(initial.pathFlags[.unstaged]?["src/group-00"])
         let first = initial
 
