@@ -5610,20 +5610,31 @@ final class GitStatusModel {
     /// Parses NUL-delimited porcelain v2. Unlike Git's default quoted output,
     /// this preserves spaces, quotes, tabs, and newlines in file names.
     nonisolated static func parseStatus(_ output: String) -> StatusResult {
-        let records = output.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+        var unread = output.utf8[...]
+        func nextRecord() -> Substring? {
+            while unread.first == 0 { unread = unread.dropFirst() }
+            guard !unread.isEmpty else { return nil }
+            let start = unread.startIndex
+            guard let end = unread.firstIndex(of: 0) else {
+                unread = unread[unread.endIndex...]
+                return output[start...]
+            }
+            unread = unread[unread.index(after: end)...]
+            return output[start..<end]
+        }
         var result = StatusResult()
-        var index = 0
         // After `git rm --cached`, Git reports both staged deletion and
         // untracked content at the same path. Those belong to different
         // sections; keep each while deduplicating within its own section.
-        var parsedPaths: Set<String> = []
+        var trackedPaths: Set<String> = []
+        var untrackedPaths: Set<String> = []
         func addEntry(_ entry: Entry) {
-            let key = entry.path + "\0" + (entry.staged == "?" ? "untracked" : "tracked")
-            guard parsedPaths.insert(key).inserted else { return }
-            result.entries.append(entry)
+            let inserted = entry.staged == "?"
+                ? untrackedPaths.insert(entry.path).inserted
+                : trackedPaths.insert(entry.path).inserted
+            if inserted { result.entries.append(entry) }
         }
-        while index < records.count {
-            let record = records[index]
+        while let record = nextRecord() {
             if record.hasPrefix("# branch.oid ") {
                 let oid = String(record.dropFirst("# branch.oid ".count))
                 result.hasHead = oid != "(initial)"
@@ -5649,17 +5660,16 @@ final class GitStatusModel {
                 }
             } else if record.hasPrefix("2 ") {
                 let fields = record.split(separator: " ", maxSplits: 9)
-                if fields.count == 10, fields[1].count == 2, index + 1 < records.count {
+                if fields.count == 10, fields[1].count == 2, let originalPath = nextRecord() {
                     let xy = Array(fields[1])
                     // With -z, the destination is in this record and the
                     // original path is the following NUL-delimited token.
                     addEntry(
                         Entry(
                             path: String(fields[9]), staged: xy[0], unstaged: xy[1],
-                            origPath: records[index + 1]
+                            origPath: String(originalPath)
                         )
                     )
-                    index += 1
                 }
             } else if record.hasPrefix("u ") {
                 let fields = record.split(separator: " ", maxSplits: 10)
@@ -5679,7 +5689,6 @@ final class GitStatusModel {
             } else if record.hasPrefix("! ") {
                 result.ignoredPaths.insert(String(record.dropFirst(2)))
             }
-            index += 1
         }
         return result
     }

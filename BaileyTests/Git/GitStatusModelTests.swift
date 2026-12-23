@@ -88,6 +88,36 @@ class GitStatusFixture: XCTestCase {
 final class GitStatusModelTests: GitStatusFixture {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testPorcelainStatusKeepsExactPathsAndRenameRecordBoundaries() throws {
+        let original = "旧 名字\nwith\tspaces.swift"
+        let destination = "e\u{301}-😀 queue.swift"
+        let duplicate = "dual\nentry.swift"
+        let remaining = "still independent.txt"
+        let conflict = "has both sides.txt"
+        let ignored = "build/generated.txt"
+        let oid = String(repeating: "a", count: 40)
+        let result = GitStatusModel.parseStatus([
+            "# branch.oid \(oid)", "# branch.head (detached)", "# branch.upstream origin/next", "# branch.ab +3 -2",
+            "", "2 malformed", "? \(remaining)",
+            "2 R. N... 100644 100644 100644 \(oid) \(oid) R100 \(destination)", "", original,
+            "1 D. N... 100644 000000 000000 \(oid) \(oid) \(duplicate)", "? \(duplicate)", "? \(duplicate)",
+            "u UU N... 100644 100644 100644 100644 \(oid) \(oid) \(oid) \(conflict)", "! \(ignored)",
+        ].joined(separator: "\0"))
+        XCTAssertTrue(result.hasHead)
+        XCTAssertEqual(result.headOID, oid)
+        XCTAssertEqual(result.branch, "detached HEAD")
+        XCTAssertEqual(result.upstream, "origin/next")
+        XCTAssertEqual(result.ahead, 3)
+        XCTAssertEqual(result.behind, 2)
+        XCTAssertEqual(result.entries.map(\.path), [remaining, destination, duplicate, duplicate, conflict])
+        let rename = try XCTUnwrap(result.entries.first { $0.staged == "R" })
+        XCTAssertEqual(Array(rename.path.utf8), Array(destination.utf8))
+        XCTAssertEqual(Array(try XCTUnwrap(rename.origPath).utf8), Array(original.utf8))
+        XCTAssertEqual(result.entries.filter { $0.path == duplicate }.map(\.staged), ["D", "?"])
+        XCTAssertTrue(try XCTUnwrap(result.entries.last).isConflict)
+        XCTAssertEqual(result.ignoredPaths, [ignored])
+    }
+
     func testVerifiedGitEntriesKeepValueEqualityAndRejectStaleTargets() async throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-EntryOrigin-" + UUID().uuidString, isDirectory: true)
