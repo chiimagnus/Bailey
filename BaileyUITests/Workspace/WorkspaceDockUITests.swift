@@ -2412,7 +2412,7 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
     }
 
-    func testEmptyProjectShowsIdentityAfterClosingItsLastTabAndSwitchingProjects() throws {
+    func testLastWorkTabIsReplacedByAClosableBlankTabInItsOwnProject() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let alpha = try fixture.file("Alpha/first.txt", text: "alpha")
@@ -2421,29 +2421,24 @@ final class WorkspaceDockUITests: XCTestCase {
             configurationHome: fixture.root, project: alpha.deletingLastPathComponent(),
             clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
-        let title = window.staticTexts["bailey.emptyState.title"]
-        let add = window.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch
-        func expectEmpty(_ name: String) {
-            XCTAssertTrue(title.waitForExistence(timeout: 10), window.debugDescription)
-            XCTAssertEqual(title.label, name)
-            XCTAssertTrue(add.exists)
-            XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
-        }
+        let blank = window.descendants(matching: .any)["bailey.tab.blank"].firstMatch
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
         func open(_ file: URL) -> XCUIElement {
             let row = WorkspaceUITestSupport.fileRow(file, in: window)
             XCTAssertTrue(row.waitForExistence(timeout: 10))
             row.doubleClick()
             let tab = WorkspaceUITestSupport.fileTab(file, in: window)
             XCTAssertTrue(tab.waitForExistence(timeout: 10))
-            XCTAssertTrue(title.waitForNonExistence(timeout: 5))
             return tab
         }
-        expectEmpty("Alpha")
         let tab = open(alpha)
+        let originalDividerCount = dividers.count
         tab.click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
-        expectEmpty("Alpha")
+        XCTAssertTrue(blank.waitForExistence(timeout: 10), window.debugDescription)
+        XCTAssertEqual(blank.label, "Blank Tab")
+        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
         let added = expectation(description: "Add a second project")
@@ -2453,17 +2448,18 @@ final class WorkspaceDockUITests: XCTestCase {
                 added.fulfill()
             }
         XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
-        expectEmpty("Beta")
         let other = open(beta)
+        XCTAssertFalse(blank.exists)
         let alphaRoot = window.buttons.matching(identifier: "bailey.project.row")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha")).firstMatch
         alphaRoot.click()
-        expectEmpty("Alpha")
+        XCTAssertTrue(blank.waitForExistence(timeout: 10))
         XCTAssertFalse(other.exists)
-        add.click()
-        XCTAssertTrue(app.menuItems["New Terminal"].firstMatch.waitForExistence(timeout: 5),
-                      "The empty project must retain the New Tab menu")
-        app.typeKey(.escape, modifierFlags: [])
+        blank.click()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(blank.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.exists)
+        XCTAssertEqual(dividers.count, originalDividerCount)
         XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "alpha")
         XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "beta")
     }
@@ -3214,10 +3210,18 @@ final class WorkspaceDockUITests: XCTestCase {
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         XCTAssertEqual(dividers.count, 2)
-        // The empty-state action and the header button present the same choices.
-        let empty = window.buttons["bailey.emptyState.newTab"].firstMatch
-        XCTAssertTrue(empty.waitForExistence(timeout: 10))
-        empty.click()
+        let initialBoundaries = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
+        let initialWorkPane = initialBoundaries[0]..<initialBoundaries[1]
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: (initialWorkPane.lowerBound + initialWorkPane.upperBound) / 2 - window.frame.minX,
+            dy: window.frame.height * 0.65
+        )).hover()
+        let initialButton = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            WorkspaceUITestSupport.dockNewTabButton(in: window, within: initialWorkPane) != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [initialButton], timeout: 6), .completed)
+        let emptyGroupButton = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabButton(in: window, within: initialWorkPane))
+        emptyGroupButton.click()
         let popup = app.popovers.firstMatch
         XCTAssertTrue(popup.waitForExistence(timeout: 8))
         let terminalAction = popup.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal")).firstMatch

@@ -1260,7 +1260,7 @@ final class WorkspaceWindowModel {
         case .session(let session): session.find.present()
         case .diff(let diff) where !diff.showsVersionPreview: diff.nativeSurface?.presentFind()
         case .file, .diff: focusedRenderedFile?.textFind.present()
-        case .browser, .none: break
+        case .blank, .browser, .none: break
         }
     }
 
@@ -1277,7 +1277,7 @@ final class WorkspaceWindowModel {
         case .file, .diff:
             guard let file = focusedRenderedFile, case .text = file.content else { return false }
             return selectedProject?.dock.activeMember?.tabID != nil
-        case .browser, .none: return false
+        case .blank, .browser, .none: return false
         }
     }
 
@@ -1393,7 +1393,7 @@ final class WorkspaceWindowModel {
                 }
                 if let file = focusedRenderedFile, case .text = file.content { return .editor }
                 return nil
-            case .browser, .none: return nil
+            case .blank, .browser, .none: return nil
             }
         }
     }
@@ -1675,7 +1675,7 @@ final class WorkspaceWindowModel {
             switch target.content {
             case .file(let file): await file.save(as: encoding)
             case .diff(let diff): await diff.save(as: encoding)
-            case .session, .browser: break
+            case .blank, .session, .browser: break
             }
         }
     }
@@ -1688,7 +1688,7 @@ final class WorkspaceWindowModel {
             // A terminal, like Files or Git, leaves the recent document eligible.
             switch displayed.content {
             case .session: break
-            case .file, .diff, .browser: return (project, displayed)
+            case .blank, .file, .diff, .browser: return (project, displayed)
             }
         }
         guard let tab = project.recentTabTarget(matching: { tab in
@@ -2412,6 +2412,7 @@ final class WorkspaceWindowModel {
         guard let content = project.focusedContent else { return false }
         let root: NSView?
         switch content {
+        case .blank: return false
         case .session(let session):
             guard session.surface.superview is TerminalContainerView else { return false }
             root = session.surface

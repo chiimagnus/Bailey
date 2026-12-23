@@ -147,11 +147,12 @@ final class WindowCloseIntegrationTests: XCTestCase {
         var publishedTabs: [[UUID]] = []
         project.onSnapshotChange = { publishedTabs.append(project.tabs.map(\.id)) }
         manager.closePanel(composition.item, in: project)
-        try await wait { project.tabs.isEmpty && session.hasExited }
+        try await wait { project.tabs.map(\.content.isBlank) == [true] && session.hasExited }
         XCTAssertNil(project.dock.composition(containing: .tab(firstTab.id)))
         let finallySaved = await rejected.currentText()
         XCTAssertEqual(finallySaved, "retained unsaved edit")
-        XCTAssertEqual(publishedTabs, [[]], "Publish the final structure only after all members agree to close")
+        XCTAssertEqual(publishedTabs, [project.tabs.map(\.id)],
+                       "Publish the final structure only after all members agree to close")
     }
 
     func testDockCloseDiscardsOnlyTheCSVFailureDraftThatTheUserAccepted() async throws {
@@ -209,7 +210,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertTrue(project.tabs.contains { $0 === tab })
         XCTAssertFalse(browser.isRetired)
         try await chooseWorkspaceDialog(.destructive, in: window)
-        try await wait { project.tabs.isEmpty && browser.isRetired }
+        try await wait { project.tabs.map(\.content.isBlank) == [true] && browser.isRetired }
         XCTAssertEqual(try Data(contentsOf: url), bytes)
     }
 
@@ -900,7 +901,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         await backend.permitWrites()
         await secondBackend.permitWrites()
         project.closePanels(targets)
-        try await wait { project.tabs.isEmpty }
+        try await wait { project.tabs.map(\.content.isBlank) == [true] }
         let savedFirst = await backend.currentText()
         let savedSecond = await secondBackend.currentText()
         XCTAssertEqual(savedFirst, "unsaved 中文 😀")

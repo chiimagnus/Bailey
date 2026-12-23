@@ -290,7 +290,7 @@ final class WorkspaceApplication {
         case .file(let file): return (file.path, file.workspaceIdentity)
         case .diff(let diff) where diff.source == .worktree:
             return ((diff.repoRoot as NSString).appendingPathComponent(diff.path), diff.workspaceIdentity)
-        case .session, .browser, .diff: return nil
+        case .blank, .session, .browser, .diff: return nil
         }
     }
 
@@ -319,7 +319,7 @@ final class WorkspaceApplication {
                 guard diff.workspaceIdentity == workspace,
                       diff.repoRoot == repository,
                       diff.source == .worktree || diff.source == .staged else { return nil }
-            case .session, .browser:
+            case .blank, .session, .browser:
                 return nil
             }
             if let affectedPaths {
@@ -454,7 +454,7 @@ final class WorkspaceApplication {
             switch content {
             case .file(let file): ready = await file.beginFileMutation()
             case .diff(let diff): ready = await diff.beginFileMutation()
-            case .session, .browser: continue
+            case .blank, .session, .browser: continue
             }
             guard ready else {
                 held.forEach { releaseFileMutation($0) }
@@ -475,7 +475,7 @@ final class WorkspaceApplication {
         switch content {
         case .file(let file): file.endFileMutation()
         case .diff(let diff): diff.endFileMutation()
-        case .session, .browser: break
+        case .blank, .session, .browser: break
         }
     }
 
@@ -527,7 +527,7 @@ final class WorkspaceApplication {
                     switch tab.content {
                     case .file(let file): file.invalidateDeletedFile()
                     case .diff(let diff): diff.invalidateMovedFile()
-                    case .session, .browser: continue
+                    case .blank, .session, .browser: continue
                     }
                     if !tab.content.isDirty { project.close(tab) }
                 }
@@ -558,7 +558,7 @@ final class WorkspaceApplication {
                         return (file.workspaceIdentity ?? "local") == scope && contains(file.path)
                     case .diff(let diff):
                         return (diff.workspaceIdentity ?? "local") == scope && contains(diff.repoRoot)
-                    case .session, .browser: return false
+                    case .blank, .session, .browser: return false
                     }
                 }
             }

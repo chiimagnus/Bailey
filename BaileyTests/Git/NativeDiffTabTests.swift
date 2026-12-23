@@ -360,7 +360,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertFalse(browser.isRetired, "A late edit invalidates the first discard, not the entire group")
         await backend.finishWrite(failing: true)
         try await chooseWorkspaceDialog(.destructive, in: window)
-        try await wait { project.tabs.isEmpty }
+        try await wait { project.tabs.map(\.content.isBlank) == [true] }
         XCTAssertTrue(diff.isRetired)
         XCTAssertTrue(browser.isRetired)
     }
@@ -806,7 +806,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(project.tabs.count, 20)
         XCTAssertEqual(weakResources.count, 20)
         project.closePanels(project.tabs.map { .tab($0.id) })
-        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(project.tabs.map(\.content.isBlank), [true])
         for scrollView in scrollViews {
             XCTAssertNil(scrollView.documentView,
                          "Old cached NSScrollViews must not retain their retired content")
@@ -7027,7 +7027,8 @@ final class NativeDiffTabTests: XCTestCase {
                     let stored = await backend.stored()
                     XCTAssertEqual(stored, Data("baseline😀\r\n".utf8))
                 } else {
-                    try await wait { project.tabs.isEmpty }
+                    try await wait { !project.tabs.contains { $0 === tab } }
+                    XCTAssertEqual(project.tabs.map(\.content.isBlank), batch ? [true] : [])
                     XCTAssertNil(diff.saveError)
                     let stored = await backend.stored()
                     XCTAssertEqual(stored, TextFileEncoding.utf8BOM.encoded("baseline😀\r\n"))

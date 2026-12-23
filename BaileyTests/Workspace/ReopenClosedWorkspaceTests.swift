@@ -18,7 +18,9 @@ final class ReopenClosedWorkspaceTests: XCTestCase {
         project.openFile(url.path)
         let first = try XCTUnwrap(project.tabs.first)
         project.closePanels([.tab(first.id)])
-        XCTAssertTrue(project.tabs.isEmpty)
+        let blank = try XCTUnwrap(project.tabs.first)
+        XCTAssertTrue(blank.content.isBlank)
+        project.close(blank)
         XCTAssertTrue(window.canReopenLastClosed)
         XCTAssertFalse(other.reopenLastClosed())
         XCTAssertTrue(window.reopenLastClosed())
@@ -29,6 +31,7 @@ final class ReopenClosedWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.selectedTabID, reopened.id)
 
         project.closePanels([.tab(reopened.id)])
+        project.close(try XCTUnwrap(project.tabs.first(where: { $0.content.isBlank })))
         project.openFile(url.path)
         let alreadyOpen = try XCTUnwrap(project.tabs.first)
         XCTAssertTrue(window.reopenLastClosed())
@@ -55,6 +58,7 @@ final class ReopenClosedWorkspaceTests: XCTestCase {
         let initial = try XCTUnwrap(window.selectedProject)
         initial.openFile(older.path)
         initial.closePanels([.tab(try XCTUnwrap(initial.selectedTabID))])
+        initial.close(try XCTUnwrap(initial.tabs.first(where: { $0.content.isBlank })))
         initial.openFile(current.path)
         window.close(initial)
 

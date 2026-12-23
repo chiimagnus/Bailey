@@ -2013,6 +2013,70 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(a.dock.group(containing: .git)?.id, b.dock.group(containing: .git)?.id)
     }
 
+    func testClosingLastWorkTabCreatesAClosableBlankTabInTheSameGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/blank tab", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let group = try XCTUnwrap(project.dock.root.groups.first(where: { $0.items.isEmpty }))
+        project.newSession(inGroup: group.id)
+        let original = try XCTUnwrap(project.selectedTabID)
+        let layout = manager.dockLayout.root
+
+        manager.closeActivePanelOrWindow()
+
+        let replacement = try XCTUnwrap(project.dock.activeGroup?.selected?.tabID)
+        XCTAssertNotEqual(replacement, original)
+        XCTAssertEqual(project.tabs.map(\.id), [replacement])
+        XCTAssertTrue(project.tabs.first?.content.isBlank == true)
+        XCTAssertEqual(project.dock.group(containing: .tab(replacement))?.id, group.id)
+
+        manager.closeActivePanelOrWindow()
+
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertTrue(project.dock.root.group(id: group.id)?.items.isEmpty == true)
+        XCTAssertEqual(manager.dockLayout.root, layout)
+        XCTAssertTrue(manager.selectedProject === project)
+        XCTAssertTrue(manager.reopenLastClosed())
+        XCTAssertTrue(project.tabs.first?.content.isBlank == true)
+        let reopened = try XCTUnwrap(project.tabs.first)
+        project.newSession(inGroup: group.id)
+        let session = try XCTUnwrap(project.selectedTabID)
+        project.closePanels([.tab(reopened.id), .tab(session)])
+        XCTAssertTrue(project.tabs.isEmpty, "Closing a selection that includes its blank tab keeps the group empty")
+    }
+
+    func testClosingBackgroundWorkAddsBlankTabWithoutTakingFocusAndRestoresItsGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/blank background", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        project.newSession()
+        let retained = try XCTUnwrap(project.selectedTabID)
+        let active = try XCTUnwrap(project.dock.activeGroupID)
+        let moved = project.newSession(inGroup: active)
+        let victim = try XCTUnwrap(project.tabs.first { $0.content.id == moved.id })
+        XCTAssertTrue(project.movePanels(.tab(victim.id), into: active, edge: .bottom))
+        let background = try XCTUnwrap(project.dock.group(containing: .tab(victim.id))?.id)
+        project.selectTab(retained)
+
+        manager.closePanel(.tab(victim.id), in: project)
+
+        XCTAssertEqual(project.dock.activeGroupID, active)
+        XCTAssertEqual(project.selectedTabID, retained)
+        let blank = try XCTUnwrap(project.tabs.first(where: { $0.content.isBlank }))
+        XCTAssertEqual(project.dock.root.group(id: background)?.selected, .tab(blank.id))
+        let snapshot = manager.makeWindowSnapshot()
+        let restored = workspaceApplication.makeWindow()
+        defer { restored.windowClosed() }
+        XCTAssertTrue(restored.restore(from: snapshot.snapshot, histories: snapshot.histories))
+        let restoredProject = try XCTUnwrap(restored.selectedProject)
+        let restoredBlank = try XCTUnwrap(restoredProject.tabs.first(where: { $0.content.isBlank }))
+        XCTAssertEqual(restoredProject.dock.root.group(id: background)?.selected, .tab(restoredBlank.id))
+    }
+
     func testClosePanelInEmptyDockGroupDoesNotCloseProject() throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }

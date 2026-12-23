@@ -187,6 +187,16 @@
         }
       }
     },
+    "Blank Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空白标签页"
+          }
+        }
+      }
+    },
     "New Tab" : {
       "localizations" : {
         "zh-Hans" : {
@@ -294,16 +304,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制地址"
-          }
-        }
-      }
-    },
-    "Drag a Tab Here or Open a New Tab" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将标签页拖到这里，或打开新标签页"
           }
         }
       }

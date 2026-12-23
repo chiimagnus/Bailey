@@ -82,6 +82,14 @@ struct PaneTabItem: View {
     @ViewBuilder
     private func tabChrome(_ content: PaneContent) -> some View {
         switch content {
+        case .blank:
+            TabItemChrome(
+                systemImage: content.systemImage, title: content.title,
+                isDisplayed: isDisplayed, isSelected: isSelected,
+                isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
+                isContextTarget: isContextTarget, close: close, closeTitle: closeTitle,
+                accessibilityID: "bailey.tab.blank", select: select
+            )
         case .session(let session):
             TabItemChrome(
                 systemImage: "terminal", title: session.title,

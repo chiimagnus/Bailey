@@ -703,9 +703,12 @@ final class DockWorkspaceModel {
 
     func clearContextTarget() { contextTarget = nil }
 
+    typealias VacatedGroup = (id: UUID, makeTab: () -> UUID)
+
     @discardableResult
     private func update(_ edited: DockNode, from old: DockNode, activating groupID: UUID? = nil,
-                        changesLayout: Bool = false, selecting memberToReveal: DockItem? = nil) -> Bool {
+                        changesLayout: Bool = false, selecting memberToReveal: DockItem? = nil,
+                        filling vacancy: VacatedGroup? = nil) -> Bool {
         let borrowed = DockProjectLayout.borrowedTools(in: old).union(DockProjectLayout.borrowedTools(in: edited))
         let structure: DockNode
         if changesLayout {
@@ -715,9 +718,19 @@ final class DockWorkspaceModel {
         } else {
             structure = layout.root
         }
-        let groups = edited.groups.filter { structure.group(id: $0.id) != $0 }
-        let updated = borrowed.isEmpty ? edited
-            : DockProjectLayout.project(window: structure, overrides: groups, preferredGroupID: groupID ?? preferredGroupID)
+        var updated = edited
+        if !borrowed.isEmpty {
+            let groups = edited.groups.filter { structure.group(id: $0.id) != $0 }
+            updated = DockProjectLayout.project(window: structure, overrides: groups,
+                                                preferredGroupID: groupID ?? preferredGroupID)
+        }
+        if let vacancy, updated.group(id: vacancy.id)?.items.isEmpty == true {
+            let item = DockItem.tab(vacancy.makeTab())
+            updated = updated.editingGroup(vacancy.id) { group in
+                group.items = [item]
+                group.selected = item
+            }
+        }
         let previousGroupID = activeGroupID(in: old)
         let previous = member(in: previousGroupID.flatMap(old.group(id:)))
         if let groupID { revealGroup(groupID) }
@@ -729,7 +742,7 @@ final class DockWorkspaceModel {
         preferredGroupID = (groupID ?? previousGroupID).flatMap { updated.group(id: $0)?.id }
             ?? updated.groups.first?.id
         if layout.root != structure { layout.root = structure }
-        let projectedOverrides = borrowed.isEmpty ? groups : updated.groups.filter { structure.group(id: $0.id) != $0 }
+        let projectedOverrides = updated.groups.filter { structure.group(id: $0.id) != $0 }
         if contents != projectedOverrides { contents = projectedOverrides }
         let valid = collapsedSides.filter { updated.sideGroups($0.key) == $0.value }
         if valid != collapsedSides { collapsedSides = valid }
@@ -988,7 +1001,8 @@ final class DockWorkspaceModel {
 
     /// Keep new tabs near the selected tab, otherwise prefer an empty group.
     /// A browse replaces only the previous temporary slot, at its existing position.
-    func syncTabs(_ tabIDs: [UUID], near selectedTab: UUID?, browsing: BrowsingPlacement? = nil) {
+    func syncTabs(_ tabIDs: [UUID], near selectedTab: UUID?, browsing: BrowsingPlacement? = nil,
+                  filling vacancy: VacatedGroup? = nil) {
         let allowed = Set(tabIDs)
         var seen = Set<DockItem>()
         let current = root
@@ -1032,7 +1046,7 @@ final class DockWorkspaceModel {
             }
         }
         // Opening or closing project content does not create or remove window regions.
-        update(updated, from: current)
+        update(updated, from: current, filling: vacancy)
     }
 
     func move(_ item: DockItem, into destinationID: UUID, edge: DockEdge? = nil, index: Int? = nil,
@@ -1094,14 +1108,14 @@ final class DockWorkspaceModel {
         }, from: current, activating: groupID, changesLayout: item.contentTabID == nil)
     }
 
-    func removeWorkComposition(_ composition: DockComposition, in groupID: UUID) {
+    func removeWorkComposition(_ composition: DockComposition, in groupID: UUID, filling vacancy: VacatedGroup?) {
         let current = root
         let closedPreviews = Set(composition.members.compactMap { $0.tabID.map(DockItem.filePreview) })
         let updated = current.mappingGroups { group in
             if group.id == groupID { group.remove([composition.item]) }
             group.removeMembers(closedPreviews)
         }
-        update(updated, from: current)
+        update(updated, from: current, filling: vacancy)
     }
 
     func removeTool(_ item: DockItem) {

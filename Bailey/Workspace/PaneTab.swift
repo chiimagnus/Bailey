@@ -3,6 +3,7 @@ import Foundation
 nonisolated enum DocumentOpenIntent: Equatable { case browse, keep }
 
 enum PaneContent: nonisolated Identifiable {
+    case blank(UUID)
     case session(TerminalSession)
     case file(FileTab)
     case browser(BrowserTab)
@@ -10,6 +11,7 @@ enum PaneContent: nonisolated Identifiable {
 
     nonisolated var id: UUID {
         switch self {
+        case .blank(let id): id
         case .session(let session): session.id
         case .file(let file): file.id
         case .browser(let browser): browser.id
@@ -17,8 +19,14 @@ enum PaneContent: nonisolated Identifiable {
         }
     }
 
+    nonisolated var isBlank: Bool {
+        if case .blank = self { return true }
+        return false
+    }
+
     @MainActor var title: String {
         switch self {
+        case .blank: String(localized: "Blank Tab", table: "Interface")
         case .session(let session): session.title
         case .file(let file): file.tabTitle
         case .browser(let browser): browser.title
@@ -28,6 +36,7 @@ enum PaneContent: nonisolated Identifiable {
 
     @MainActor var systemImage: String {
         switch self {
+        case .blank: "rectangle"
         case .session: "terminal"
         case .file: "doc.text"
         case .browser: "globe"
@@ -39,7 +48,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.path
         case .diff(let diff): diff.path
-        case .session, .browser: nil
+        case .blank, .session, .browser: nil
         }
     }
 
@@ -47,7 +56,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.canReplaceBrowsingTab
         case .diff(let diff): diff.canReplaceBrowsingTab
-        case .session, .browser: false
+        case .blank, .session, .browser: false
         }
     }
 
@@ -56,7 +65,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.onBrowsingDocumentEdit = handler
         case .diff(let diff): diff.onBrowsingDocumentEdit = handler
-        case .session, .browser: return false
+        case .blank, .session, .browser: return false
         }
         return true
     }
@@ -65,7 +74,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.isDirty || file.hasPendingDelimitedEdit
         case .diff(let diff): diff.isDirty || diff.hasQueuedNativeEdit
-        case .session, .browser: false
+        case .blank, .session, .browser: false
         }
     }
 
@@ -78,7 +87,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): .file(file.draftRevision)
         case .diff(let diff): .diff(diff.draftRevision)
-        case .session, .browser: nil
+        case .blank, .session, .browser: nil
         }
     }
 
@@ -86,7 +95,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.hasMarkedSourceText || file.imageAnnotations?.textEdit != nil
         case .diff(let diff): diff.nativeSurface?.hasMarkedText == true
-        case .session, .browser: false
+        case .blank, .session, .browser: false
         }
     }
 
@@ -95,7 +104,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): return file.hasQueuedDelimitedInput
         case .diff(let diff): return diff.hasQueuedNativeEdit
-        case .session, .browser: return false
+        case .blank, .session, .browser: return false
         }
     }
 
@@ -107,7 +116,7 @@ enum PaneContent: nonisolated Identifiable {
         case .diff(let diff):
             if diff.hasQueuedNativeEdit, await diff.nativeSurface?.awaitAcceptedEdits() != true { return false }
             return !hasUncommittedInput
-        case .session, .browser: return true
+        case .blank, .session, .browser: return true
         }
     }
 
@@ -115,7 +124,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.isSaving
         case .diff(let diff): diff.isSaving
-        case .session, .browser: false
+        case .blank, .session, .browser: false
         }
     }
 
@@ -125,7 +134,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.saveError != nil
         case .diff(let diff): diff.saveError != nil
-        case .session, .browser: false
+        case .blank, .session, .browser: false
         }
     }
 
@@ -133,7 +142,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): await file.save()
         case .diff(let diff): await diff.save()
-        case .session, .browser: break
+        case .blank, .session, .browser: break
         }
     }
 
@@ -141,7 +150,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.deactivate()
         case .diff(let diff): diff.autoSaveOnFocusLoss()
-        case .session, .browser: break
+        case .blank, .session, .browser: break
         }
     }
 
@@ -149,7 +158,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.autoSaveOnFocusLoss()
         case .diff(let diff): diff.autoSaveOnFocusLoss()
-        case .session, .browser: break
+        case .blank, .session, .browser: break
         }
     }
 
@@ -157,7 +166,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.autoSaveSuspendedForClose
         case .diff(let diff): diff.autoSaveSuspendedForClose
-        case .session, .browser: false
+        case .blank, .session, .browser: false
         }
     }
 
@@ -165,7 +174,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.autoSaveSuspendedForClose = suspended
         case .diff(let diff): diff.autoSaveSuspendedForClose = suspended
-        case .session, .browser: break
+        case .blank, .session, .browser: break
         }
     }
 }

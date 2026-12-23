@@ -57,9 +57,10 @@ final class Project: nonisolated Identifiable {
         set { setTabs(newValue) }
     }
 
-    private func setTabs(_ updated: [PaneTab], browsing: DockWorkspaceModel.BrowsingPlacement? = nil) {
+    private func setTabs(_ updated: [PaneTab], browsing: DockWorkspaceModel.BrowsingPlacement? = nil,
+                         filling vacancy: DockWorkspaceModel.VacatedGroup? = nil) {
         storedTabs = updated
-        dock.syncTabs(updated.map(\.id), near: selectedTabID, browsing: browsing)
+        dock.syncTabs(updated.map(\.id), near: selectedTabID, browsing: browsing, filling: vacancy)
         onSnapshotChange?()
     }
     private(set) var selectedTabID: UUID? {
@@ -392,7 +393,7 @@ final class Project: nonisolated Identifiable {
             switch content {
             case .file(let file): file.reevaluateWorkspace(in: self)
             case .diff(let diff): diff.reevaluateWorkspace(in: self)
-            case .session, .browser: break
+            case .blank, .session, .browser: break
             }
         }
     }
@@ -1011,7 +1012,7 @@ final class Project: nonisolated Identifiable {
                 _ = await saveBeforeClosing(content, in: window,
                                             hadPendingSave: hadPendingSave, rememberingClose: rememberingClose)
             }
-        case .browser:
+        case .blank, .browser:
             removeTabWithContent(content.id, rememberingClose: rememberingClose)
         }
     }
@@ -1154,7 +1155,8 @@ final class Project: nonisolated Identifiable {
             self.selectedTabID = storedTabs.isEmpty ? nil : storedTabs[min(selectedIndex ?? 0, storedTabs.count - 1)].id
         }
         // Both authoritative collections are final before we notify or tear down native objects.
-        dock.removeWorkComposition(composition, in: target.groupID)
+        let vacancy = blankTabReplacement(in: target.groupID, afterClosing: targets.map(\.content))
+        dock.removeWorkComposition(composition, in: target.groupID, filling: vacancy)
         for tab in targets {
             retire(tab)
             if case .session(let session) = tab.content { session.terminate() }
@@ -1215,7 +1217,8 @@ final class Project: nonisolated Identifiable {
         let node = dock.root
         let window = closeSheetWindow
         var requested: [PanelCloseTarget] = []
-        for item in items {
+        let blankItems = Set(tabs.lazy.filter { $0.content.isBlank }.map { DockItem.tab($0.id) })
+        for item in items.filter({ !blankItems.contains($0) }) + items.filter(blankItems.contains) {
             if let id = item.compositionID, let group = node.group(containing: item),
                let composition = group.composition(id: id), composition.hasProjectMembers {
                 // Prompt in owner order; a companion never adds a second owner.
@@ -1335,6 +1338,7 @@ final class Project: nonisolated Identifiable {
     func register(_ tab: PaneTab) -> PaneTab {
         let notify: () -> Void = { [weak self] in self?.onSnapshotChange?() }
         switch tab.content {
+        case .blank: break
         case .session(let session):
             session.onSnapshotChange = notify
             session.onCommandFinished = { [weak self] in self?.commandCompletionSequence &+= 1 }
@@ -1351,6 +1355,9 @@ final class Project: nonisolated Identifiable {
         let content: Snapshot.ContentSnapshot
         let localFile: Bool
         switch tab.content {
+        case .blank:
+            content = .blank
+            localFile = false
         case .session(let session):
             content = .session(workingDirectory: session.currentDirectoryPath)
             localFile = false
@@ -1383,7 +1390,7 @@ final class Project: nonisolated Identifiable {
             existing = findFileTab(path: path, workspace: snapshot.localFile ? nil : workspaceIdentity)
         case .diff(let repoRoot, let path, let source, _, _):
             existing = findDiffTab(repoRoot: repoRoot, path: path, source: source, workspace: workspaceIdentity)
-        case .browser, .session:
+        case .blank, .browser, .session:
             existing = nil
         }
 
@@ -1434,6 +1441,7 @@ final class Project: nonisolated Identifiable {
         deferDiffRead: Bool = false
     ) -> PaneContent {
         switch snap {
+        case .blank: return .blank(UUID())
         case .session(let workingDirectory):
             return .session(makeSession(directory: workingDirectory, restoredHistory: restoredHistory))
         case .file(let path, let editorState):
@@ -1476,10 +1484,10 @@ final class Project: nonisolated Identifiable {
         guard let index = tabs.firstIndex(where: { $0.content.id == contentID }) else { return }
         let tab = tabs[index]
         let tabID = tab.id
+        let item = DockItem.tab(tabID)
+        let group = rememberingClose ? dock.group(containing: item) : nil
         let closed: ClosedTab?
         if rememberingClose, let snapshot = tabSnapshot(tab) {
-            let item = DockItem.tab(tabID)
-            let group = dock.group(containing: item)
             closed = ClosedTab(projectID: id, snapshot: snapshot, groupID: group?.id,
                                indexInGroup: group?.items.firstIndex(of: item))
         } else {
@@ -1488,19 +1496,34 @@ final class Project: nonisolated Identifiable {
         if terminateSession, case .session(let session) = tab.content { session.terminate() }
         retire(tab)
         recentTabIDs.removeAll { $0 == tabID }
-        tabs.remove(at: index)
+        var remaining = tabs
+        remaining.remove(at: index)
         if selectedTabID == tabID {
-            let neighbor = min(index, tabs.count - 1)
-            selectedTabID = neighbor >= 0 ? tabs[neighbor].id : nil
+            let neighbor = min(index, remaining.count - 1)
+            selectedTabID = neighbor >= 0 ? remaining[neighbor].id : nil
         }
+        setTabs(remaining, filling: blankTabReplacement(in: group?.id, afterClosing: [tab.content]))
         if let closed { onClosedTab?(closed) }
         // Emptying the project does not close it — the project row stays in the
         // sidebar until the user explicitly closes it.
     }
 
+    private func blankTabReplacement(in groupID: UUID?, afterClosing closed: [PaneContent])
+        -> DockWorkspaceModel.VacatedGroup? {
+        guard let groupID, closed.contains(where: { !$0.isBlank }) else { return nil }
+        let wasActive = dock.activeGroupID == groupID
+        return (groupID, { [self] in
+            let blank = makeTab(content: .blank(UUID()))
+            storedTabs.append(blank)
+            if wasActive { selectedTabID = blank.id }
+            return blank.id
+        })
+    }
+
     private func retire(_ tab: PaneTab) {
         tab.content.setBrowsingEditHandler(nil)
         switch tab.content {
+        case .blank: break
         case .session(let session):
             session.onSnapshotChange = nil
             session.onCommandFinished = nil

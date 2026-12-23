@@ -552,7 +552,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch.waitForExistence(timeout: 12))
 
         func sample() throws -> [NSColor] {
             let data = try XCTUnwrap(main.screenshot().image.tiffRepresentation)
@@ -599,7 +598,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
     func testEmptyDockGroupRepaintsWhenSwitchingFromBuiltInToCatalogPalette() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        _ = try fixture.file("workspace/example.swift", text: "let stable = true\n")
+        let file = try fixture.file("workspace/example.swift", text: "let stable = true\n")
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             theme = "light"
             theme-light = "GitHub Light Default"
@@ -611,7 +610,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch.waitForExistence(timeout: 12))
+        let row = WorkspaceUITestSupport.fileRow(file, in: main)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
 
         func capture(_ title: String) throws -> (projects: NSColor, emptyDock: NSColor, files: NSColor) {
             let shot = main.screenshot()
@@ -654,7 +654,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertLessThan(distance(after.emptyDock, after.files), 0.012,
                           "Empty Dock group must repaint with the selected catalog palette")
         XCTAssertLessThan(distance(after.projects, after.files), 0.012)
-        XCTAssertTrue(main.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch.exists)
+        XCTAssertTrue(row.exists)
     }
 
     func testNoProjectWindowRepaintsAfterBuiltInAndCatalogThemeChanges() throws {
