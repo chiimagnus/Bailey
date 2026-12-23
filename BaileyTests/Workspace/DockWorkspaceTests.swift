@@ -9,6 +9,137 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testCompositionMovesTwoToolsToOneOuterSlotWithoutMovingOtherTabs() throws {
+        let window = workspaceApplication.makeWindow()
+        defer { window.windowClosed() }
+        let project = Project(customDirectory: "/fixture/compose", layout: window.dockLayout)
+        window.projects = [project]
+        window.selectProject(id: project.id)
+        let dock = project.dock
+        let filesGroup = try XCTUnwrap(dock.group(containing: .files))
+        let gitGroup = try XCTUnwrap(dock.group(containing: .git))
+        let workGroup = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
+        project.newSession(inGroup: gitGroup.id)
+        let retained = try XCTUnwrap(project.selectedTab)
+
+        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: .git))
+        let outer = DockItem.composition(composition.id)
+        XCTAssertEqual(Set(composition.members), [.files, .git])
+        XCTAssertEqual(dock.group(containing: .files)?.id, filesGroup.id)
+        XCTAssertEqual(dock.group(containing: .git)?.id, filesGroup.id)
+        XCTAssertEqual(dock.group(containing: outer)?.items, [outer])
+        XCTAssertEqual(dock.group(containing: .tab(retained.id))?.id, gitGroup.id)
+        XCTAssertTrue(project.tabs.contains { $0 === retained })
+        XCTAssertNotNil(dock.root.group(id: workGroup.id))
+        XCTAssertEqual(dock.tabOrder, [retained.id], "Pure tools are not work-tab candidates")
+        XCTAssertFalse(window.dockLayout.availableTools.contains(.files))
+        XCTAssertFalse(window.dockLayout.availableTools.contains(.git))
+        XCTAssertFalse(dock.canCompose(.git, with: .files))
+        XCTAssertFalse(dock.canCompose(.git, with: .plugins))
+
+        XCTAssertTrue(dock.detach(.git, from: composition.id))
+        XCTAssertNil(dock.composition(containing: .files))
+        XCTAssertNil(dock.group(containing: outer))
+        XCTAssertNotEqual(dock.group(containing: .files)?.id, dock.group(containing: .git)?.id)
+        XCTAssertTrue(project.tabs.contains { $0 === retained })
+        XCTAssertEqual(dock.group(containing: .tab(retained.id))?.id, gitGroup.id)
+    }
+
+    func testCompositionSeparatesOuterSelectionFromMemberVisibilityAndCommands() throws {
+        let window = workspaceApplication.makeWindow()
+        defer { window.windowClosed() }
+        let project = Project(customDirectory: "/fixture/composition commands", layout: window.dockLayout)
+        window.projects = [project]
+        window.selectProject(id: project.id)
+        let dock = project.dock
+
+        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: .files))
+        let outer = DockItem.composition(composition.id)
+        window.showPanel(.files)
+        XCTAssertEqual(dock.activeGroup?.selected, outer)
+        XCTAssertEqual(dock.activeMember, .files)
+        XCTAssertTrue(dock.isMemberVisible(.files))
+        XCTAssertTrue(dock.isMemberVisible(.git))
+
+        XCTAssertTrue(dock.setMemberCollapsed(.git, in: composition.id, collapsed: true))
+        XCTAssertFalse(dock.isMemberVisible(.git))
+        XCTAssertEqual(dock.activeMember, .files, "Hiding another member keeps the active tool")
+        XCTAssertFalse(dock.setMemberCollapsed(.files, in: composition.id, collapsed: true),
+                       "The last visible member cannot be hidden")
+
+        window.showPanel(.git)
+        XCTAssertEqual(dock.activeGroup?.selected, outer)
+        XCTAssertEqual(dock.activeMember, .git)
+        XCTAssertTrue(dock.isMemberVisible(.git))
+        XCTAssertEqual(dock.composition(containing: .git)?.id, composition.id)
+
+        XCTAssertTrue(dock.setMemberCollapsed(.git, in: composition.id, collapsed: true))
+        XCTAssertEqual(dock.activeMember, .files)
+        XCTAssertTrue(dock.setMemberCollapsed(.git, in: composition.id, collapsed: false))
+        XCTAssertEqual(dock.activeMember, .files, "Expanding a member is not activation")
+
+        window.closePanel(.files, in: project)
+        XCTAssertEqual(dock.activeGroup?.selected, outer,
+                       "A stale standalone close target cannot close its new outer composition")
+        window.closeActivePanelOrWindow()
+        XCTAssertNil(dock.group(containing: outer))
+        XCTAssertNil(dock.group(containing: .files))
+        XCTAssertNil(dock.group(containing: .git))
+        XCTAssertTrue(window.selectedProject === project)
+        window.showPanel(.git)
+        XCTAssertEqual(dock.activeGroup?.selected, .git)
+        XCTAssertNil(dock.composition(containing: .git))
+    }
+
+    func testDisbandToolCompositionIsOneLayoutCommitAndLeavesProjectCollapseLocal() throws {
+        let layout = DockWindowLayout()
+        let first = DockWorkspaceModel(layout: layout)
+        let second = DockWorkspaceModel(layout: layout)
+        var commits = 0
+        first.onSnapshotChange = { commits += 1 }
+
+        XCTAssertTrue(first.compose(.files, with: .git, axis: .vertical))
+        let composition = try XCTUnwrap(first.composition(containing: .git))
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(second.composition(containing: .git)?.id, composition.id)
+        first.selectMember(.git)
+        XCTAssertTrue(first.setMemberCollapsed(.files, in: composition.id, collapsed: true))
+        XCTAssertTrue(first.isMemberCollapsed(.files, in: composition.id))
+        XCTAssertFalse(second.isMemberCollapsed(.files, in: composition.id))
+
+        XCTAssertTrue(first.disband(composition.id))
+        XCTAssertEqual(commits, 2, "Collapse and member activation are not layout commits")
+        XCTAssertNil(second.composition(containing: .git))
+        XCTAssertNotNil(first.group(containing: .git))
+        XCTAssertNotNil(first.group(containing: .files))
+        XCTAssertFalse(first.disband(composition.id))
+        XCTAssertEqual(commits, 2)
+    }
+
+    func testCompositionMemberFocusPreservesOuterSelectionAndMovingKeepsMembership() throws {
+        let dock = DockWorkspaceModel(layout: DockWindowLayout())
+        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: .git))
+        let outer = DockItem.composition(composition.id)
+        let origin = try XCTUnwrap(dock.group(containing: outer))
+        let destination = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
+        XCTAssertTrue(dock.place(.plugins, in: origin.id))
+        dock.select(outer, extending: .toggle)
+        XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
+        dock.selectMember(.git)
+        XCTAssertEqual(dock.activeMember, .git)
+        XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
+
+        XCTAssertTrue(dock.move(outer, into: destination.id, items: [outer]))
+        XCTAssertEqual(dock.group(containing: .files)?.id, destination.id)
+        XCTAssertEqual(dock.group(containing: .git)?.id, destination.id)
+        XCTAssertEqual(dock.group(containing: .plugins)?.id, origin.id)
+        XCTAssertEqual(dock.composition(containing: .git), composition)
+        XCTAssertEqual(dock.activeMember, .git)
+    }
+
     func testPluginCenterReusesMovedDockTabAndRestoresWithoutLeakingAcrossWindows() throws {
         let manager = workspaceApplication.makeWindow()
         let otherWindow = workspaceApplication.makeWindow()

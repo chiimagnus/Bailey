@@ -1,6 +1,11 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Detach %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拆出%@" } } } },
+    "Disband Panel Group" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拆散面板组合" } } } },
+    "Embed Vertically with %@" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "与%@上下嵌入" } } } },
+    "Files" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件" } } } },
+    "Panel Group" : { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "面板组合" } } } },
     "Poodle" : {
       "localizations" : {
         "zh-Hans" : {

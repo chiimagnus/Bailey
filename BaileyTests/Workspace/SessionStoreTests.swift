@@ -685,6 +685,30 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(restored.projects.isEmpty)
     }
 
+    func testWindowSnapshotRestoresToolCompositionWithoutTemporaryMemberVisibility() throws {
+        let owner = workspaceApplication.makeWindow()
+        let restored = workspaceApplication.makeWindow()
+        defer { owner.windowClosed(); restored.windowClosed() }
+        let project = Project(customDirectory: "/fixture/composed-tools", layout: owner.dockLayout)
+        owner.projects = [project]
+        owner.selectProject(id: project.id)
+        XCTAssertTrue(project.dock.compose(.git, with: .files, axis: .vertical))
+        let composition = try XCTUnwrap(project.dock.composition(containing: .git))
+        XCTAssertTrue(project.dock.setMemberCollapsed(.git, in: composition.id, collapsed: true))
+        XCTAssertNil(restored.dockLayout.root.group(containing: .composition(composition.id)))
+
+        let encoded = try JSONEncoder().encode(owner.makeWindowSnapshot().snapshot)
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: encoded)
+        XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
+        let dock = try XCTUnwrap(restored.selectedProject?.dock)
+        let actual = try XCTUnwrap(dock.composition(containing: .files))
+        XCTAssertEqual(actual, composition)
+        XCTAssertEqual(dock.group(containing: .git)?.items, [.composition(composition.id)])
+        XCTAssertTrue(dock.isMemberVisible(.git))
+        XCTAssertFalse(dock.isMemberCollapsed(.git, in: composition.id))
+        XCTAssertTrue(project.dock.isMemberCollapsed(.git, in: composition.id))
+    }
+
     func testWindowLayoutRestoresOnceAndPreservesEveryProjectTab() throws {
         let application = WorkspaceApplication()
         let window = application.makeWindow()

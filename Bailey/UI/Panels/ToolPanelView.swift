@@ -111,6 +111,7 @@ struct ToolPanelView: View {
                 project: manager.selectedProject,
                 sshHost: manager.selectedProject?.sshHost,
                 lineStatisticsEnabled: updatesGitPresentation,
+                isPresented: isVisible,
                 openFile: { manager.openFile($0) },
                 openDiff: { entry, staged in
                     manager.openDiff(
@@ -182,9 +183,8 @@ struct ProjectFilesTarget {
     var isPresented: Bool {
         guard !manager.isClosed, project.filesRootExpanded == true,
               manager.displayedProjects.contains(where: { $0 === project }),
-              let dock = manager.selectedProject?.dock,
-              let group = dock.group(containing: .files) else { return false }
-        return group.selected == .files && !dock.hiddenGroupIDs.contains(group.id)
+              let dock = manager.selectedProject?.dock else { return false }
+        return dock.isMemberVisible(.files)
     }
 
     private var hasCurrentTree: Bool {
@@ -257,9 +257,8 @@ struct ProjectFilesRows: View {
             sshHost: project.sshHost,
             openFile: target.openFile,
             canFocusKeyboard: {
-                guard manager.selectedProject === project, !manager.isCommandPaletteVisible,
-                      let files = project.dock.group(containing: .files) else { return false }
-                return project.dock.activeGroupID == files.id && files.selected == .files
+                manager.selectedProject === project && !manager.workspaceInputCovered
+                    && project.dock.isMemberActive(.files)
             },
             renameFile: { item, newName in
                 guard target.isCurrent else { return nil }

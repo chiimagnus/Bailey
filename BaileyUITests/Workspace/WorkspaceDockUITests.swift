@@ -3,6 +3,80 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testToolCompositionShortcutRestoresHiddenGitAndClosesOuterTab() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let original = try fixture.file("composition-original.txt", text: "original commit\n")
+        try fixture.initializeGit()
+        let latest = try fixture.file("composition-latest.txt", text: "second commit\n")
+        try fixture.git(["add", "--", latest.lastPathComponent])
+        try fixture.git(["commit", "-qm", "Composition latest"])
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        XCTAssertTrue(git.waitForExistence(timeout: 15))
+
+        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        let embed = app.menuItems["Embed Vertically with Git Manager"]
+        XCTAssertTrue(embed.waitForExistence(timeout: 8))
+        embed.click()
+        let outer = WorkspaceUITestSupport.element("bailey.dock.composition", in: app)
+        let filesFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.files", in: app)
+        let gitFold = WorkspaceUITestSupport.element("bailey.dock.composition.member.git", in: app)
+        XCTAssertTrue(outer.waitForExistence(timeout: 15))
+        XCTAssertTrue(files.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(git.exists, "An embedded tool has a disclosure, not another Dock tab")
+        XCTAssertTrue(filesFold.isHittable && gitFold.isHittable)
+
+        let latestCommit = app.buttons["Composition latest"]
+        XCTAssertTrue(latestCommit.waitForExistence(timeout: 20))
+        XCTAssertTrue(latestCommit.isHittable)
+        latestCommit.click()
+        latestCommit.click()
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        gitFold.click()
+        let folded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !latestCommit.exists || !latestCommit.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [folded], timeout: 8), .completed)
+
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            latestCommit.exists && latestCommit.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 12), .completed)
+        XCTAssertTrue(outer.isSelected)
+        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
+        app.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        let historical = window.descendants(matching: .any)
+            .matching(identifier: "bailey.git.history.file")
+            .matching(NSPredicate(format: "label ENDSWITH %@", ", " + original.lastPathComponent)).firstMatch
+        XCTAssertTrue(historical.waitForExistence(timeout: 12),
+                      "The shortcut must restore actual graph keyboard input without an extra click")
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(outer.waitForNonExistence(timeout: 12))
+        XCTAssertFalse(filesFold.exists || gitFold.exists)
+        XCTAssertTrue(window.exists)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
+    }
+
+    private func visibleDockTabPoint(_ tab: XCUIElement, id: String, in window: XCUIElement) throws -> XCUICoordinate {
+        let strip = window.scrollViews.containing(.button, identifier: id).firstMatch
+        let frame = tab.frame
+        let visible = strip.exists ? frame.intersection(strip.frame) : .null
+        let point: XCUICoordinate? = if visible.width > 12, !visible.isNull, frame.width > 0 {
+            tab.coordinate(withNormalizedOffset: CGVector(dx: (visible.midX - frame.minX) / frame.width, dy: 0.5))
+        } else {
+            nil
+        }
+        return try XCTUnwrap(point, "The Dock tab must have a usable hit region in its own strip")
+    }
+
     func testFullScreenReclaimsTrafficLightSpaceAndRestoresItOnExit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -1803,12 +1877,9 @@ final class WorkspaceDockUITests: XCTestCase {
                       "The active Git target must be inside the visible tab-strip viewport")
         git.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertTrue(git.isSelected, "Real Git tab click must select and activate Git")
-        strip.swipeRight()
-        XCTAssertTrue(files.isHittable, "The Files tab must be reachable by horizontal scrolling")
-        XCTAssertTrue(strip.frame.contains(CGPoint(x: files.frame.midX, y: files.frame.midY)),
-                      "The right-clicked Files tab must be inside the actual tab-strip viewport")
         let before = try contextOutlinePixels(of: files)
-        files.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
+        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).rightClick()
+        XCTAssertTrue(app.menuItems["Close Tab"].waitForExistence(timeout: 8))
         XCTAssertNotEqual(try contextOutlinePixels(of: files), before,
                           "The inactive Files panel must become the visible native context target")
         app.typeKey("w", modifierFlags: .command)
@@ -3139,8 +3210,10 @@ final class WorkspaceDockUITests: XCTestCase {
         let file = try fixture.file("project/b-focused.swift", text: "do not change this file\n")
         let projectRoot = fixture.root.appendingPathComponent("project", isDirectory: true)
         let app = try WorkspaceUITestSupport.launch(in: self, project: projectRoot)
-        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.doubleClick()
@@ -3149,15 +3222,15 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "do not change this file\n")
         editor.click()
 
-        let blankFilesArea = window.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: window.frame.width * 0.92, dy: window.frame.height * 0.80))
-        blankFilesArea.click()
+        let filesBody = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
+        XCTAssertTrue(filesBody.exists)
+        filesBody.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).click()
         app.typeKey("z", modifierFlags: [])
         XCTAssertEqual(editor.value as? String, "do not change this file\n",
                        "After clicking an empty tool pane, typing must not reach the old editor")
 
-        WorkspaceUITestSupport.element("bailey.dock.git", in: app).click()
-        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        try visibleDockTabPoint(git, id: "bailey.dock.git", in: window).click()
+        try visibleDockTabPoint(files, id: "bailey.dock.files", in: window).click()
         app.typeKey(XCUIKeyboardKey.upArrow, modifierFlags: [])
         app.typeKey(" ", modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(first, in: window)

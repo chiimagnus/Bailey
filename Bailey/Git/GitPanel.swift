@@ -39,6 +39,7 @@ struct GitPanel: View {
     let project: Project?
     let sshHost: String?
     var lineStatisticsEnabled = true
+    var isPresented = true
     let openFile: (String) -> Void
     let openDiff: (_ entry: GitStatusModel.Entry, _ staged: Bool) -> Void
     let openCommitDiff: (
@@ -59,11 +60,11 @@ struct GitPanel: View {
     @State private var changesControlsHeight: CGFloat = 0
     @State private var changesViewportFraction: CGFloat?
     @GestureState private var graphResizeTranslation: CGFloat?
-    @State private var remoteURLs: [String: String] = [:]
-    private var remoteLookupID: String {
-        [model.currentScope, model.repoRoot, model.remotes.joined(separator: ","),
-         String(model.canUseCurrentReferences)].joined(separator: "\u{0}")
+    @State private var remoteDetails: (target: GitStatusModel.RemoteURLTarget, urls: [String: String])?
+    private var remoteURLs: [String: String] {
+        remoteDetails.flatMap { $0.target == model.remoteURLTarget ? $0.urls : nil } ?? [:]
     }
+
     private var expandedCommitIDsBinding: Binding<Set<String>> {
         Binding(
             get: { model.expandedCommitIDs },
@@ -151,9 +152,8 @@ struct GitPanel: View {
     private var graphCollapsed: Bool { project?.gitGraphCollapsed ?? false }
 
     private var isGitActive: Bool {
-        guard let project, manager.selectedProject === project,
-              let group = project.dock.group(containing: .git) else { return false }
-        return project.dock.activeGroupID == group.id && group.selected == .git
+        guard let project, manager.selectedProject === project else { return false }
+        return project.dock.isMemberActive(.git)
     }
 
     private func selection(for row: VisibleChange) -> ChangeSelection {
@@ -242,6 +242,14 @@ struct GitPanel: View {
         .onChange(of: manager.selectedProject?.id) {
             clearGitPresentation()
         }
+        .onChange(of: manager.dockToolFocusRequest, initial: true) { _, request in
+            guard let request, request.item == .git, request.projectID == project?.id else { return }
+            focusGitChanges()
+        }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { _ in
+            guard let project, manager.hasDockToolFocusRequest(.git, in: project) else { return }
+            focusGitChanges()
+        }
         .onDisappear(perform: clearGitPresentation)
         .onChange(of: model.isBusy) {
             if !model.isBusy { operationTrigger = nil }
@@ -249,9 +257,14 @@ struct GitPanel: View {
         .task(id: statisticsRequest) {
             if let statisticsRequest { await model.loadChangeLineCounts(request: statisticsRequest) }
         }
-        .task(id: remoteLookupID) {
-            remoteURLs = [:]
-            remoteURLs = await model.remoteURLs()
+        .onChange(of: model.remoteURLTarget) { _, target in
+            // References that become unverified may later return with the same remote names.
+            if remoteDetails?.target != target { remoteDetails = nil }
+        }
+        .task(id: isPresented && !graphCollapsed ? model.remoteURLTarget : nil) {
+            guard isPresented, !graphCollapsed, let target = model.remoteURLTarget,
+                  remoteDetails?.target != target, let urls = await model.remoteURLs(for: target) else { return }
+            remoteDetails = (target, urls)
         }
         .tint(themeAccent)
     }
@@ -1865,11 +1878,12 @@ struct GitPanel: View {
                                          if scrollFocus.reading?.region == .graph { scrollFocus.reset() }
                                          lastKeyboardRegion = .changes
                                          if let tree = keyboardOwner.view, let project {
+                                             manager.activateDockTool(.git, in: project)
                                              manager.registerTreeResponder(tree, for: .git, in: project)
                                          }
                                      }
                                  },
-                                 onAttachedToWindow: focusGitChanges,
+                                 onAttachedToWindow: { focusGitChanges() },
                                  onEditCommand: { action in
                                      switch action {
                                      case .selectAll:
@@ -1894,13 +1908,12 @@ struct GitPanel: View {
                 focusGitChanges()
                 revealActiveChange()
             }
-            .onChange(of: project?.dock.activeGroup?.selected) { _, _ in
+            .onChange(of: project?.dock.activeMember) { _, _ in
                 revealActiveChange()
             }
             .onChange(of: isGitActive) { _, active in
-                if active {
+                if active, project?.dock.composition(containing: .git) == nil {
                     focusGitChanges()
-                    revealActiveChange()
                 }
             }
             .onChange(of: hasCurrentPanelTarget) { _, current in
@@ -2010,7 +2023,7 @@ struct GitPanel: View {
                         },
                         viewMode: settings.gitViewMode,
                         fontScale: panelFontScale,
-                        hasMoreCommits: model.hasMoreRecentCommits,
+                        hasMoreCommits: isPresented && model.hasMoreRecentCommits,
                         loadMore: model.loadMoreCommits,
                         openDiff: { commit, file in
                             guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return }
@@ -2083,35 +2096,37 @@ struct GitPanel: View {
                             presentBranchAction(ref, commit: commit, action: .createWorktree)
                         },
                         keyboardOwner: graphKeyboardOwner,
+                        isPresented: isPresented,
                         loadCommitMessage: { commit in
                             await model.readCommitMessage(for: commit, target: graphTarget)
                         },
                         isKeyboardActive: isGitActive && hasCurrentPanelTarget,
                         isPointerReading: { scrollFocus.reading?.region == .graph },
                         isCurrentTarget: { hasCurrentPanelTarget && model.canBrowse(graphTarget) },
+                        requestKeyboardForPointer: {
+                            guard hasCurrentPanelTarget, let project else { return false }
+                            manager.activateDockTool(.git, in: project)
+                            return isGitActive
+                        },
                         onKeyboardFocused: {
                             if scrollFocus.reading?.region == .changes { scrollFocus.reset() }
                             lastKeyboardRegion = .graph
                             if let tree = graphKeyboardOwner.view, let project {
+                                manager.activateDockTool(.git, in: project)
                                 manager.registerTreeResponder(tree, for: .git, in: project)
                             }
                         },
-                        onKeyboardAttached: focusGitChanges
+                        onKeyboardAttached: { focusGitChanges() }
                     )
                         .frame(maxWidth: .infinity)
-                        .onAppear {
-                            if hasCurrentPanelTarget, model.canBrowse(graphTarget) {
+                        .onChange(of: isPresented && model.canUseCurrentHistory, initial: true) { _, ready in
+                            if ready, hasCurrentPanelTarget, model.canBrowse(graphTarget) {
                                 model.loadExpandedHistoryFiles()
                             }
                         }
                         .onDisappear {
                             if hasCurrentPanelTarget, model.canBrowse(graphTarget) {
                                 model.releaseHistoryDetails()
-                            }
-                        }
-                        .onChange(of: model.canUseCurrentHistory) { _, verified in
-                            if verified, hasCurrentPanelTarget, model.canBrowse(graphTarget) {
-                                model.loadExpandedHistoryFiles()
                             }
                         }
                 }
@@ -2125,7 +2140,8 @@ struct GitPanel: View {
     }
 
     private func focusGitChanges() {
-        guard isGitActive, hasCurrentPanelTarget, !changesCollapsed || !graphCollapsed else { return }
+        guard isGitActive, hasCurrentPanelTarget, let project,
+              !changesCollapsed || !graphCollapsed else { return }
         let visible = changesDisplay.selections
         if !changesCollapsed, !visible.isEmpty, selectedChange.map({ visible.contains($0) }) != true {
             selectedChange = visible.first
@@ -2134,22 +2150,18 @@ struct GitPanel: View {
             changesCollapsed || scrollFocus.reading?.region == .graph
                 || (scrollFocus.reading == nil && (lastKeyboardRegion == .graph || visible.isEmpty))
         )
-        let owner = prefersGraph && graphKeyboardOwner.view?.window != nil
+        let owner = prefersGraph && graphKeyboardOwner.view?.visibleRect.isEmpty == false
             ? graphKeyboardOwner : keyboardOwner
         guard owner !== keyboardOwner || !changesCollapsed else { return }
-        if let tree = owner.view, let project {
-            manager.registerTreeResponder(tree, for: .git, in: project)
+        guard let tree = owner.view, let window = tree.window,
+              !tree.visibleRect.isEmpty else { return }
+        manager.registerTreeResponder(tree, for: .git, in: project)
+        guard manager.canFocusDockTool(.git, in: project, window: window) else { return }
+        if manager.hasDockToolFocusRequest(.git, in: project) {
+            manager.fulfillDockToolFocus(tree, for: .git, in: project)
+        } else if (window.firstResponder as? NSTextView)?.isFieldEditor != true {
+            owner.focus()
         }
-        guard !manager.isCommandPaletteVisible,
-              let window = owner.view?.window,
-              window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil else {
-            return
-        }
-        // An active native input always owns its field editor.
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
-            return
-        }
-        owner.focus()
     }
 
     /// Dock activation changes the selected SCM resource, not its native keyboard owner.
@@ -2157,7 +2169,7 @@ struct GitPanel: View {
     /// must not masquerade as an active editor change.
     private func revealActiveChange() {
         guard hasCurrentPanelTarget, let project,
-              project.dock.group(containing: .git)?.selected == .git
+              project.dock.isMemberVisible(.git)
         else { return }
         let content = isGitActive ? project.selectedTab?.content : project.focusedContent
         let changes = changesDisplay
@@ -2197,6 +2209,7 @@ struct GitPanel: View {
     /// Modifier click changes only Selection; browsing and folder expansion stay explicit.
     @discardableResult
     private func selectGitChangeForPointer(_ key: ChangeSelection) -> Bool {
+        if let project { manager.activateDockTool(.git, in: project) }
         let flags = TreePointerSelection.modifiers(event: NSApp.currentEvent, window: keyboardOwner.view?.window)
         let extending = flags.contains(.shift)
         let toggling = flags.contains(.command) && !extending

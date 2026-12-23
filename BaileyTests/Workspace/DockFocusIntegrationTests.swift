@@ -6,6 +6,49 @@ import XCTest
 
 @MainActor
 final class DockFocusIntegrationTests: XCTestCase {
+    func testCompositionAllowsOnlyTheActiveVisibleMemberToRestoreTreeInput() throws {
+        let manager = WorkspaceApplication().makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/composition focus", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        let composition = try XCTUnwrap(dock.composition(containing: .files))
+        let bounds = NSRect(x: 0, y: 0, width: 640, height: 420)
+        let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSView(frame: bounds)
+        let filesTree = TreeKeyboardView(frame: .init(x: 8, y: 240, width: 300, height: 140))
+        let gitTree = TreeKeyboardView(frame: .init(x: 8, y: 18, width: 300, height: 140))
+        host.addSubview(filesTree)
+        host.addSubview(gitTree)
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        manager.registerTreeResponder(filesTree, for: .files, in: project)
+        manager.registerTreeResponder(gitTree, for: .git, in: project)
+
+        manager.showPanel(.files)
+        XCTAssertTrue(manager.registeredToolResponder(in: window) === filesTree)
+        XCTAssertTrue(manager.ownsActiveResponder(filesTree))
+        XCTAssertFalse(manager.ownsActiveResponder(gitTree))
+
+        XCTAssertTrue(dock.setMemberCollapsed(.git, in: composition.id, collapsed: true))
+        XCTAssertTrue(manager.registeredToolResponder(in: window) === filesTree)
+        manager.showPanel(.git)
+        XCTAssertTrue(dock.isMemberVisible(.git))
+        XCTAssertTrue(manager.registeredToolResponder(in: window) === gitTree)
+        XCTAssertFalse(manager.ownsActiveResponder(filesTree))
+
+        gitTree.isHidden = true
+        XCTAssertNil(manager.registeredToolResponder(in: window))
+        XCTAssertFalse(manager.ownsActiveResponder(gitTree))
+        XCTAssertTrue(dock.setMemberCollapsed(.git, in: composition.id, collapsed: true))
+        XCTAssertTrue(manager.registeredToolResponder(in: window) === filesTree)
+    }
+
     func testOnlyActiveMountedEditorOwnsNativeResponder() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

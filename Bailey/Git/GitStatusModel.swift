@@ -1551,13 +1551,24 @@ final class GitStatusModel {
         return urls
     }
 
-    func remoteURLs() async -> [String: String] {
-        let target = actionTarget()
-        guard canBrowse(target), canUseCurrentReferences else { return [:] }
-        let result = await GitCommandExecution.run(
-            ["remote", "-v"], in: repoRoot, backend: backend
-        )
-        guard canBrowse(target), result.status == 0 else { return [:] }
+    nonisolated struct RemoteURLTarget: Hashable, Sendable {
+        fileprivate let generation: UInt
+        fileprivate let connectionRevision: UInt64
+        fileprivate let repository: String
+        fileprivate let storageIdentity: String?
+        fileprivate let remotes: [String]
+    }
+
+    var remoteURLTarget: RemoteURLTarget? {
+        guard isRepo, canUseCurrentReferences, !remotes.isEmpty else { return nil }
+        return RemoteURLTarget(generation: contextGeneration, connectionRevision: connectionRevision,
+                               repository: repoRoot, storageIdentity: gitCommonDirectoryIdentity, remotes: remotes)
+    }
+
+    func remoteURLs(for target: RemoteURLTarget) async -> [String: String]? {
+        guard remoteURLTarget == target else { return nil }
+        let result = await GitCommandExecution.run(["remote", "-v"], in: target.repository, backend: backend)
+        guard !Task.isCancelled, remoteURLTarget == target, result.status == 0 else { return nil }
         return Self.parseRemoteURLs(result.stdout)
     }
 

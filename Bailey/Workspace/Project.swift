@@ -184,7 +184,7 @@ final class Project: nonisolated Identifiable {
     }
 
     var focusedTab: PaneTab? {
-        guard let id = dock.activeGroup?.selected?.contentTabID else { return nil }
+        guard let id = dock.activeMember?.contentTabID else { return nil }
         return tabs.first { $0.id == id }
     }
 
@@ -1125,7 +1125,8 @@ final class Project: nonisolated Identifiable {
     func selectPanel(_ item: DockItem) {
         switch item {
         case .tab(let id): selectTab(id)
-        case .files, .git, .plugins, .filePreview: dock.select(item)
+        case .files, .git: dock.selectMember(item)
+        case .plugins, .filePreview, .composition: dock.select(item)
         }
     }
 
@@ -1136,7 +1137,7 @@ final class Project: nonisolated Identifiable {
     private func shiftPanel(by offset: Int) {
         let ids = dock.tabOrder
         guard !ids.isEmpty else { return }
-        guard let selectedID = dock.activeGroup?.selected?.contentTabID,
+        guard let selectedID = dock.activeMember?.contentTabID,
               let current = ids.firstIndex(of: selectedID) else {
             selectTab(offset > 0 ? ids[0] : ids[ids.count - 1])
             return

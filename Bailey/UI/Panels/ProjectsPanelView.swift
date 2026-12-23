@@ -120,10 +120,7 @@ struct ProjectFilesPanel: View {
     }
 
     private var isListActive: Bool {
-        guard let project = manager.selectedProject,
-              let group = project.dock.group(containing: .files) else { return false }
-        return project.dock.activeGroupID == group.id && group.selected == .files
-            && !project.dock.hiddenGroupIDs.contains(group.id)
+        manager.selectedProject?.dock.isMemberActive(.files) == true
             && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
             && controlActiveState == .key && !manager.workspaceInputCovered
             && manager.attachedWindow?.attachedSheet == nil
@@ -224,8 +221,13 @@ struct ProjectFilesPanel: View {
                 .background {
                     TreeKeyboardHost(owner: keyboardOwner,
                         onKeyDown: { handleKey($0, page: max(1, Int(viewport.height / rowHeight))) },
-                        onFocusChanged: { keyboardFocused = $0 },
-                        onAttachedToWindow: focusExplorer,
+                        onFocusChanged: { focused in
+                            keyboardFocused = focused
+                            if focused, let project = manager.selectedProject {
+                                manager.activateDockTool(.files, in: project)
+                            }
+                        },
+                        onAttachedToWindow: { focusExplorer() },
                         onEditCommand: performEdit, canEditCommand: canPerformEdit)
                     .focusedValue(\.baileyPathActions, focusedPathActions)
                     .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && listActive ? keyboardOwner : nil)
@@ -270,7 +272,18 @@ struct ProjectFilesPanel: View {
             focusExplorer()
         }
         .onChange(of: listActive) { _, active in
-            if active { focusExplorer() }
+            if active, manager.selectedProject?.dock.composition(containing: .files) == nil {
+                focusExplorer()
+            }
+        }
+        .onChange(of: manager.dockToolFocusRequest, initial: true) { _, request in
+            guard let request, request.item == .files, request.projectID == manager.selectedProject?.id else { return }
+            focusExplorer()
+        }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { _ in
+            guard let project = manager.selectedProject, manager.hasDockToolFocusRequest(.files, in: project)
+            else { return }
+            focusExplorer()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             if (notification.object as? NSWindow) === keyboardOwner.view?.window { focusExplorer() }
@@ -348,10 +361,14 @@ struct ProjectFilesPanel: View {
 
     private func focusExplorer() {
         registerResponder()
-        guard isListActive, let window = keyboardOwner.view?.window, window.isKeyWindow else { return }
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
+        guard let project = manager.selectedProject, let view = keyboardOwner.view, let window = view.window,
+              manager.canFocusDockTool(.files, in: project, window: window),
+              !view.visibleRect.isEmpty else { return }
+        let requested = manager.hasDockToolFocusRequest(.files, in: project)
+        if !requested, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
         if cursorProject == nil || (!keyboardFocused && cursorProject !== manager.selectedProject) { restoreCursor() }
-        keyboardOwner.focus()
+        if requested { manager.fulfillDockToolFocus(view, for: .files, in: project) }
+        else { keyboardOwner.focus() }
     }
 
     private func focusFile(_ project: Project) {
@@ -359,6 +376,7 @@ struct ProjectFilesPanel: View {
         contextProjectID = nil
         rootSelection.clear()
         cursor = .file(project)
+        manager.activateDockTool(.files, in: project)
         focusExplorer()
     }
 
@@ -369,6 +387,7 @@ struct ProjectFilesPanel: View {
 
     private func toggleRoot(_ project: Project) {
         contextProjectID = nil
+        manager.activateDockTool(.files, in: project)
         let modifiers = TreePointerSelection.modifiers(event: NSApp.currentEvent, window: keyboardOwner.view?.window)
         let ids = manager.displayedProjects.map(\.id)
         let extending = modifiers.contains(.shift)

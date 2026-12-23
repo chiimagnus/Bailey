@@ -11,11 +11,12 @@ final class GitPanelVisibilityTests: XCTestCase {
         [root] + root.subviews.flatMap { nativeViews(in: $0) }
     }
 
-    // Graph's keyboard host is inside its document; Changes is outside its
-    // ScrollView. In the full-Dock fixtures Git is on the right of Files.
     private func graphViewport(in root: NSView) -> NSScrollView? {
-        nativeViews(in: root).compactMap { ($0 as? TreeKeyboardView)?.enclosingScrollView }
-            .max { $0.convert($0.bounds, to: root).minX < $1.convert($1.bounds, to: root).minX }
+        nativeViews(in: root).compactMap { view in
+            guard let keyboard = view as? TreeKeyboardView,
+                  keyboard.accessibilityIdentifier() == "bailey.git.graph.keyboard" else { return nil }
+            return keyboard.enclosingScrollView
+        }.first
     }
 
     private func changesViewport(in root: NSView, above graph: NSScrollView) -> NSScrollView? {
@@ -1337,6 +1338,14 @@ final class GitPanelVisibilityTests: XCTestCase {
     }
 
     func testFoldedGitPanelRetainsNativeGraphWithoutStartingSSHPolls() async throws {
+        try await verifyFoldedGitPanel(embedded: false)
+    }
+
+    func testEmbeddedGitMountsOnlyWhenShownAndRetainsItsGraphWhileFolded() async throws {
+        try await verifyFoldedGitPanel(embedded: true)
+    }
+
+    private func verifyFoldedGitPanel(embedded: Bool) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-FoldSSHPoll-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1355,8 +1364,32 @@ final class GitPanelVisibilityTests: XCTestCase {
         manager.projects = [project]
         manager.selectedProjectID = project.id
         project.dock.select(.git)
-        let group = try XCTUnwrap(project.dock.group(containing: .git))
-        XCTAssertTrue(project.dock.root.sideGroups(.right).contains(group.id))
+        let dock = project.dock
+        if embedded { XCTAssertTrue(dock.compose(.files, with: .git, axis: .vertical)) }
+        let group = try XCTUnwrap(dock.group(containing: .git))
+        let composition = dock.composition(containing: .git)
+        if embedded {
+            XCTAssertNotNil(composition)
+            let remote = GitCommandExecution.run(["remote", "add", "fixture-origin", root.appendingPathComponent("origin.git").path],
+                                                  in: root.path)
+            XCTAssertEqual(remote.status, 0, remote.stderr)
+            project.gitGraphCollapsed = true
+            project.openFile(file.path, inGroup: group.id)
+            let fileTab = try XCTUnwrap(project.selectedTab)
+            XCTAssertEqual(dock.root.group(id: group.id)?.selected, .tab(fileTab.id))
+            XCTAssertFalse(dock.isMemberVisible(.git))
+        } else {
+            XCTAssertTrue(dock.root.sideGroups(.right).contains(group.id))
+        }
+        func setFolded(_ folded: Bool) {
+            if let composition {
+                XCTAssertTrue(manager.setDockMemberCollapsed(.git, in: composition.id,
+                                                              collapsed: folded, project: project))
+            } else {
+                dock.toggleSide(.right)
+            }
+            XCTAssertEqual(!dock.isMemberVisible(.git), folded)
+        }
 
         let backend = DiscardRemoteWorkspaceFixture()
         let model = manager.git
@@ -1371,9 +1404,9 @@ final class GitPanelVisibilityTests: XCTestCase {
         window.contentView = host
         manager.attach(to: window)
         window.orderBack(nil)
-        func waitFor(_ description: String, until ready: () -> Bool) async throws {
+        func waitFor(_ description: String, until ready: () async -> Bool) async throws {
             let deadline = Date().addingTimeInterval(12)
-            while !ready() {
+            while !(await ready()) {
                 guard Date() < deadline else {
                     XCTFail(description)
                     throw WorkspaceError.timedOut
@@ -1385,12 +1418,42 @@ final class GitPanelVisibilityTests: XCTestCase {
         func coreReads() async -> Int {
             await backend.commands.filter { $0.contains("'--show-toplevel'") }.count
         }
+        func remoteURLReads() async -> Int {
+            await backend.commands.filter { $0.hasPrefix("git remote -v ") }.count
+        }
+        if embedded {
+            try await waitFor("The repository must be verified before revealing its hidden Git pane") {
+                layout()
+                return model.canUseCurrentHistory && !model.isRefreshing && model.remotes == ["fixture-origin"]
+            }
+            XCTAssertNil(graphViewport(in: host), "A never-shown embedded tool must not mount its Graph")
+            let readsBefore = await remoteURLReads()
+            XCTAssertEqual(readsBefore, 0)
+            manager.showPanel(.git)
+        }
+        if embedded {
+            try await waitFor("The tab reveals Git without opening its collapsed Graph") {
+                layout()
+                return dock.isMemberVisible(.git) && host.subviews.count > 0
+            }
+            // Allow scheduled view tasks to run in the hosted AppKit view.
+            await Task.yield()
+            XCTAssertNil(graphViewport(in: host))
+            let whileGraphClosed = await remoteURLReads()
+            XCTAssertEqual(whileGraphClosed, 0)
+            project.gitGraphCollapsed = false
+        }
         try await waitFor("The real Dock must mount the verified Git Graph") {
             layout()
             return model.canUseCurrentHistory && !model.isRefreshing && graphViewport(in: host) != nil
         }
         let graph = try XCTUnwrap(graphViewport(in: host))
         XCTAssertTrue(graph.convert(graph.bounds, to: host).intersects(host.bounds))
+        if embedded {
+            try await waitFor("A visible Git Graph reads the URLs for its verified remote names") {
+                await remoteURLReads() == 1
+            }
+        }
         // Only this isolated test process becomes logically active; do not make
         // its offscreen test window key or activate the running user app.
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -1400,10 +1463,27 @@ final class GitPanelVisibilityTests: XCTestCase {
             model.changedEntries.map(\.path) == ["source.swift"] && !model.isRefreshing
                 && model.changeLineCounts(in: .unstaged) != nil
         }
-        project.dock.toggleSide(.right)
+        if embedded {
+            // Run a full visible poll before folding so the initial local URL
+            // lookup can publish. Folding an in-flight read should cancel it.
+            setFolded(true)
+            try await waitFor("Toggling the composition parks the existing Graph") {
+                layout()
+                return !graph.convert(graph.bounds, to: host).intersects(host.bounds)
+            }
+            setFolded(false)
+            try await waitFor("The existing Graph returns before repository state changes") {
+                layout()
+                return graphViewport(in: host) === graph
+                    && graph.convert(graph.bounds, to: host).intersects(host.bounds)
+            }
+            let readsAfterFold = await remoteURLReads()
+            XCTAssertEqual(readsAfterFold, 1, "Presentation alone must not repeat a verified URL lookup")
+        }
+        setFolded(true)
         try await waitFor("Folding must park the original native Graph outside the pane") {
             layout()
-            return project.dock.hiddenGroupIDs.contains(group.id) && graph.isDescendant(of: host)
+            return !dock.isMemberVisible(.git) && graph.isDescendant(of: host)
                 && !graph.convert(graph.bounds, to: host).intersects(host.bounds)
         }
         let queriesBeforeFold = await coreReads()
@@ -1427,13 +1507,43 @@ final class GitPanelVisibilityTests: XCTestCase {
         let committed = GitCommandExecution.run(["commit", "-qm", "external while folded"], in: root.path)
         XCTAssertEqual(committed.status, 0, committed.stderr)
 
-        project.dock.toggleSide(.right)
+        setFolded(false)
         try await waitFor("Unfolding must read external state on the resumed SSH schedule") {
             layout()
             return graphViewport(in: host) === graph
                 && graph.convert(graph.bounds, to: host).intersects(host.bounds)
                 && model.stagedEntries.isEmpty
                 && model.recentCommits.first?.subject == "external while folded" && !model.isRefreshing
+        }
+        if embedded {
+            project.gitGraphCollapsed = true
+            await backend.setRefSnapshotUnavailable(true)
+            model.refresh()
+            try await waitFor("A failed reference refresh makes the current URLs unavailable") {
+                layout()
+                return model.canUseCurrentStatus && !model.canUseCurrentReferences
+                    && model.detailError != nil && !model.isRefreshing
+            }
+            let changedURL = root.appendingPathComponent("reverified-origin.git").path
+            let changed = GitCommandExecution.run(["remote", "set-url", "fixture-origin", changedURL], in: root.path)
+            XCTAssertEqual(changed.status, 0, changed.stderr)
+            let readsWhileUnverified = await remoteURLReads()
+            await backend.setRefSnapshotUnavailable(false)
+            model.refresh()
+            try await waitFor("References can recover while the Graph is collapsed") {
+                layout()
+                return model.canUseCurrentReferences && model.remotes == ["fixture-origin"] && !model.isRefreshing
+            }
+            let readsBeforeReopen = await remoteURLReads()
+            XCTAssertEqual(readsBeforeReopen, readsWhileUnverified)
+            project.gitGraphCollapsed = false
+            try await waitFor("Reverified remote names must reload rather than reuse untrusted URLs") {
+                layout()
+                return await remoteURLReads() == readsBeforeReopen + 1
+            }
+        } else {
+            let reads = await remoteURLReads()
+            XCTAssertEqual(reads, 0, "Without configured remotes the Graph has no URLs to read")
         }
     }
 

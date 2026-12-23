@@ -383,13 +383,13 @@ final class MainMenuPresentation {
     func beginTracking(project: Project?, projects: [Project], windowID: UUID? = nil) {
         tracked = (PanelMenuEntry.entries(for: project, captureDisplay: true),
                    ProjectMenuEntry.entries(for: projects, captureDisplay: true),
-                   project?.dock.activeGroup?.selected, project?.id, windowID)
+                   project?.dock.activeMember, project?.id, windowID)
         trackingEpoch &+= 1
     }
 
     func activePanel(for project: Project?) -> DockItem? {
         if let tracked { return tracked.activePanel }
-        return project?.dock.activeGroup?.selected
+        return project?.dock.activeMember
     }
 
     func activeProjectID(for manager: WorkspaceWindowModel?) -> UUID? {
