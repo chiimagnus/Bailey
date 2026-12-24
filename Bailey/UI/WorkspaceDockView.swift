@@ -28,15 +28,6 @@ struct DockLayout {
         append(node, in: bounds, original: bounds, resizing: resizing, hidden: hiddenGroupIDs)
     }
 
-    var emptyProjectPaneID: UUID? {
-        let candidates = panes.filter { pane in
-            pane.group.isVacant || pane.group.selected == .git || pane.group.selected == .files
-        }
-        return (candidates.first { $0.group.isVacant }
-            ?? candidates.first { !$0.group.contains(.files) }
-            ?? candidates.first)?.id
-    }
-
     private static func partition(_ bounds: CGRect, horizontal: Bool, firstLength: CGFloat)
         -> (first: CGRect, divider: CGRect, second: CGRect) {
         let edge: CGRectEdge = horizontal ? .minXEdge : .minYEdge
@@ -591,7 +582,6 @@ private struct DockTreeView: View {
             let tools = toolPlacements(in: layout, dock: project.dock, compositions: compositions)
             let hostedTabs = actuallyDisplayedTabs(in: visiblePanes, compositions: compositions)
             ZStack(alignment: .topLeading) {
-                let emptyBodyID = manager.selectedProject == nil ? layout.emptyProjectPaneID : nil
                 // Keep folded tool views mounted, outside the visible partition,
                 // so their native tree, scroll and local editing state survive.
                 ForEach(layout.allPanes) { pane in
@@ -631,17 +621,6 @@ private struct DockTreeView: View {
                         .disabled(!tool.isVisible)
                         .allowsHitTesting(tool.isVisible)
                         .accessibilityHidden(!tool.isVisible)
-                }
-                if let pane = visiblePanes.first(where: { $0.id == emptyBodyID }),
-                   pane.frame.height > metrics.headerHeight,
-                   pane.group.selected != .files || manager.projects.isEmpty {
-                    let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
-                    Button(String(localized: "Add Projects…", table: "Interface"), action: manager.chooseFolders)
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("bailey.emptyState.addFolder")
-                        .padding(.horizontal, 16)
-                        .frame(width: body.width, height: body.height)
-                        .position(x: body.midX, y: body.midY)
                 }
                 ForEach(visiblePanes) { pane in
                     if let placement = compositions[pane.id] {
@@ -984,6 +963,7 @@ struct DockTabGroupView: View {
     @State private var showsNewTabPicker = false
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
+    @State private var hoveredStartAction: ShortcutCommand?
     @FocusState private var focusedHeaderAction: HeaderAction?
     @State private var tabKeyboard = TreeKeyboardOwner()
     @State private var tabCursor: DockItem?
@@ -1161,15 +1141,15 @@ struct DockTabGroupView: View {
         }
     }
 
-    private var canUseNewTabPicker: Bool {
-        manager.acceptsDockDestination((workspaceID: project.id, groupID: group.id))
-    }
+    private var destination: (workspaceID: UUID, groupID: UUID) { (project.id, group.id) }
+
+    private var canUseNewTabPicker: Bool { manager.acceptsDockDestination(destination) }
 
     private var newTabPicker: some View {
         VStack(spacing: 2) {
             newTabChoice(String(localized: "Open File…", table: "Interface"),
                          symbol: "doc", command: .openFile) {
-                manager.chooseFiles(inGroup: (workspaceID: project.id, groupID: group.id))
+                manager.chooseFiles(inGroup: destination)
             }
             if manager.selectedProject != nil {
                 newItemButton(isDirectory: false)
@@ -1749,9 +1729,9 @@ struct DockTabGroupView: View {
             }
         case .tab(let id):
             if showsWorkBody { panelContent(.tab(id), tabID: id) }
-        case .workspaceBlank:
+        case .workspaceBlank(let id):
             if showsWorkBody {
-                Color.clear
+                startPage(for: .workspaceBlank(id))
                     .contentShape(Rectangle())
                     .onDrop(of: [UTType.fileURL.identifier], delegate: finderDrop)
             }
@@ -1761,8 +1741,96 @@ struct DockTabGroupView: View {
         }
     }
 
+    private func startPage(for item: DockItem) -> some View {
+        let currentProject = project as? Project
+        let space = currentProject == nil && AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil
+        let host = currentProject?.sshHost
+        let context = host.map { "SSH · \($0)" }
+            ?? currentProject.map { ($0.customDirectory as NSString).abbreviatingWithTildeInPath }
+            ?? space?.displayName
+            ?? String(localized: "Workspace", table: "Interface")
+        let symbol = host != nil ? "desktopcomputer" : (currentProject != nil ? "folder" : "square.3.layers.3d")
+        let scale = metrics.scale
+        func action(_ command: ShortcutCommand, _ symbol: String, _ id: String, title: String? = nil,
+                    run: @escaping () -> Void) -> some View {
+            let title = title ?? String(localized: command.title)
+            let shortcut = AppSettings.shared.shortcutBinding(for: command)
+            return Button {
+                guard let window = manager.attachedWindow,
+                      manager.activateDockBody(item, in: group.id, project: project, window: window) else { return }
+                run()
+            } label: {
+                HStack {
+                    Label(title, systemImage: symbol)
+                    Spacer(minLength: 0)
+                    if let shortcut {
+                        HStack(spacing: 2) {
+                            ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
+                                ConfirmationKeycap(text: key)
+                            }
+                        }
+                        .layoutPriority(-1)
+                    }
+                }
+                .padding(.horizontal, 8 * scale)
+                .padding(.vertical, 11 * scale)
+                .background(Color.primary.opacity(hoveredStartAction == command ? 0.06 : 0),
+                            in: .rect(cornerRadius: 7 * scale))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .onHover { hovering in
+                if hovering || hoveredStartAction == command { hoveredStartAction = hovering ? command : nil }
+            }
+            .accessibilityValue(Text(verbatim: shortcut?.displayText ?? ""))
+            .accessibilityIdentifier(id)
+        }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7 * scale) {
+                    if let space {
+                        SpaceGlyph(icon: space.icon, size: 12 * scale).accessibilityHidden(true)
+                    } else {
+                        Image(systemName: symbol).accessibilityHidden(true)
+                    }
+                    Text(verbatim: context)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityIdentifier("bailey.blankTab.context")
+                }
+                .font(.system(size: 12 * scale))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 13 * scale)
+                Text(currentProject?.name ?? String(localized: "Start New Work", table: "Interface"))
+                    .font(.system(size: 29 * scale, weight: .semibold))
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("bailey.blankTab.title")
+                    .padding(.bottom, 24 * scale)
+                if currentProject == nil {
+                    action(.addProjects, "folder", "bailey.emptyState.addFolder", run: manager.chooseFolders)
+                }
+                action(.newTerminal, "terminal", "bailey.blankTab.newTerminal") { manager.newSession(inGroup: group.id) }
+                if currentProject != nil {
+                    action(.openFile, "doc", "bailey.blankTab.openFile") { manager.chooseFiles(inGroup: destination) }
+                }
+                action(.newBrowserTab, "globe", "bailey.blankTab.openBrowser",
+                       title: String(localized: "Open Browser", table: "Interface")) {
+                    manager.newBrowserTab(inGroup: group.id)
+                }
+            }
+            .font(.system(size: 13 * scale))
+            .frame(maxWidth: 340 * scale, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+    }
+
     private var finderDrop: FinderWindowDrop {
-        FinderWindowDrop(manager: manager, destination: (workspaceID: project.id, groupID: group.id))
+        FinderWindowDrop(manager: manager, destination: destination)
     }
 
     private func showsContent(_ item: DockItem) -> Bool {

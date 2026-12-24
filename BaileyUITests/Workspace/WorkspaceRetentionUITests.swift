@@ -625,7 +625,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             let scale = CGFloat(bitmap.pixelsWide) / main.frame.width
             func color(_ x: Int) throws -> NSColor {
                 let pixel = try XCTUnwrap(bitmap.colorAt(
-                    x: Int(CGFloat(x) * scale), y: Int(250 * scale)
+                    x: Int(CGFloat(x) * scale), y: Int(160 * scale)
                 ))
                 return try XCTUnwrap(pixel.usingColorSpace(.deviceRGB))
             }
@@ -682,7 +682,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             ))
             let scale = CGFloat(bitmap.pixelsWide) / main.frame.width
             let pixel = try XCTUnwrap(bitmap.colorAt(
-                x: Int(340 * scale), y: Int(250 * scale)
+                x: Int(340 * scale), y: Int(160 * scale)
             ))
             return try XCTUnwrap(pixel.usingColorSpace(.deviceRGB))
         }
@@ -1280,7 +1280,10 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let window = app.windows.firstMatch
         let add = window.buttons["bailey.emptyState.addFolder"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
-        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Start New Work")
+        XCTAssertEqual(add.value as? String, "⇧⌘A")
+        XCTAssertEqual(window.buttons["bailey.blankTab.newTerminal"].value as? String, "⌘T")
+        XCTAssertFalse(window.buttons["bailey.blankTab.openFile"].exists)
         XCTAssertFalse(window.staticTexts["Drop a folder here to add it as a project."].exists)
         XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: window).exists)
         XCTAssertFalse(window.buttons["bailey.project.row"].firstMatch.exists)
@@ -1342,7 +1345,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         newEntry.click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
-        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Start New Work")
         let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
         app.typeKey("1", modifierFlags: .control)

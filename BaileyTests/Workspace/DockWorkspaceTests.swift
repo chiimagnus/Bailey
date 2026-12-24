@@ -2827,20 +2827,6 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(collapsed.panes[1].frame, CGRect(x: 414, y: 27, width: 600, height: 801))
     }
 
-    func testEmptyWorkspaceHasOneEntryInMergedSplitAndUnoccupiedLayouts() {
-        let merged = DockGroup(items: [.files])
-        let files = DockGroup(items: [.git])
-        let empty = DockGroup(items: [])
-        for width in [200.0, 1600.0] {
-            let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
-            XCTAssertEqual(DockLayout(.group(merged), in: bounds).emptyProjectPaneID, merged.id)
-            let split = DockSplit(axis: .horizontal, fraction: 0.5, first: .group(merged), second: .group(files))
-            XCTAssertEqual(DockLayout(.split(split), in: bounds).emptyProjectPaneID, files.id)
-            let nested = DockSplit(axis: .vertical, fraction: 0.5, first: .split(split), second: .group(empty))
-            XCTAssertEqual(DockLayout(.split(nested), in: bounds).emptyProjectPaneID, empty.id)
-        }
-    }
-
     func testSideRegionsFollowAllTabsAndContinuousEdges() {
         let files = DockGroup(items: [.files])
         let git = DockGroup(items: [.git])

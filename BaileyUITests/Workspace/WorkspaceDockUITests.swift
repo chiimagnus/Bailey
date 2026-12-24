@@ -2673,7 +2673,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
         XCTAssertTrue(blank.waitForExistence(timeout: 10), window.debugDescription)
         XCTAssertEqual(blank.label, "Blank Tab")
-        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Alpha")
         XCTAssertFalse(window.buttons["bailey.blankTab.newTab"].exists)
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
