@@ -287,6 +287,46 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "kept by docking\n")
     }
 
+    func testSettingsCanStackWithAnEditorAndReopenItsCollapsedMember() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("settings-stack.txt", text: "Editor stays in the stack\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.doubleClick()
+        let fileTab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(fileTab.waitForExistence(timeout: 10))
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        let settingsTab = window.buttons["bailey.dock.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(settingsTab.exists)
+        try WorkspaceUITestSupport.visibleDockTabPoint(fileTab, id: "bailey.tab.file", in: window).click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5), "The editor must be the displayed target before dragging")
+        try WorkspaceUITestSupport.dragTabToStack(settingsTab, on: fileTab, in: window)
+
+        let member = window.buttons["bailey.dock.composition.member.settings"]
+        XCTAssertTrue(member.waitForExistence(timeout: 10), window.debugDescription)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertFalse(settingsTab.exists)
+        member.click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(member.value as? String, "Collapsed")
+
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertEqual(member.value as? String, "Expanded")
+        XCTAssertFalse(settingsTab.exists, "Opening Settings must reuse the leaf inside the stack")
+        XCTAssertTrue(window.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "Editor stays in the stack")
+        ).firstMatch.exists)
+        XCTAssertEqual(app.windows.count, 1)
+    }
+
     func testFullScreenReclaimsTrafficLightSpaceAndRestoresItOnExit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -629,7 +669,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertFalse(close.exists)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 8))
         let general = settings.outlines.staticTexts["General"].firstMatch
         XCTAssertTrue(general.waitForExistence(timeout: 5))
@@ -1529,7 +1569,7 @@ final class WorkspaceDockUITests: XCTestCase {
 
         trackCloseSlot(click: false)
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
@@ -1900,7 +1940,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertLessThan(difference(light.files, light.top), 0.035)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(darkTab.waitForExistence(timeout: 12))
@@ -2742,14 +2782,14 @@ final class WorkspaceDockUITests: XCTestCase {
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         let name = settings.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         name.click()
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Dog Park")
         app.typeKey(.return, modifierFlags: [])
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
         app.activate()
 
@@ -3467,6 +3507,16 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("n", modifierFlags: [.command, .shift])
         let other = app.windows.matching(NSPredicate(format: "title != %@", "Accent workspace")).firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 12))
+        app.typeKey(",", modifierFlags: .command)
+        let otherSettings = other.buttons["bailey.dock.settings"]
+        XCTAssertTrue(otherSettings.waitForExistence(timeout: 10))
+        let originalWindow = app.windows["Accent workspace"]
+        XCTAssertFalse(originalWindow.buttons["bailey.dock.settings"].exists)
+        XCTAssertEqual(app.windows.count, 2)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(otherSettings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(other.exists, "Closing the empty workspace's Settings tab must not close its window")
+
         app.menuBarItems["Window"].click()
         let original = app.menuItems["Accent workspace"]
         XCTAssertTrue(original.waitForExistence(timeout: 8))
@@ -3474,12 +3524,12 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(app.windows.firstMatch.title, "Accent workspace")
         expect(csvTab, inactive: [files, projects], "Restored via native Window menu without clicking a tab")
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.buttons[XCUIIdentifierCloseWindow].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
         XCTAssertEqual(app.windows.firstMatch.title, "Accent workspace",
-                       "Settings must return to the workspace before checking its Dock accent")
+                       "Closing Settings must leave the same workspace focused")
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.8)).hover()
         expect(csvTab, inactive: [files, projects], "Restored from Settings without clicking a tab")
         XCTAssertEqual(try String(contentsOf: csv, encoding: .utf8), "Name,Value\nAlpha,25\nBeta,30\n")

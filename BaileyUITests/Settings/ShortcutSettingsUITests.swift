@@ -72,7 +72,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue((issue.value as? String ?? issue.label).contains("at least one modifier"))
         XCTAssertEqual(try Data(contentsOf: config), initial)
         app.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(window.exists, "Recording must take precedence over Close Window.")
+        XCTAssertTrue(window.exists, "Recording must take precedence over Close Tab.")
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(recording.exists)
         XCTAssertTrue((issue.value as? String ?? issue.label).contains("already used by macOS"))
@@ -128,7 +128,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(nextTab.waitForNonExistence(timeout: 5))
 
         app.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(window.waitForNonExistence(timeout: 5), "After recording ends, Close Window works normally.")
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5), "After recording ends, Close Tab works normally.")
     }
 
     func testToolbarKeySearchIsExactAndReadOnlyAndPreservesCommandText() throws {
@@ -139,7 +139,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let window = openShortcuts(in: app)
         let terminal = shortcut("new-terminal", in: window)
         let reopen = shortcut("restore-closed-item", in: window)
-        let query = window.toolbars.firstMatch.searchFields.firstMatch
+        let query = window.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
         let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
@@ -170,7 +170,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         assertValue("Press Shortcut", of: keySearch)
         app.typeKey("w", modifierFlags: .command)
         assertValue("⌘W", of: keySearch)
-        XCTAssertTrue(window.exists, "Searching for Close Window must not close Settings.")
+        XCTAssertTrue(window.exists, "Searching for Close Tab must not close Settings.")
         XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
         keySearch.click()
         XCTAssertTrue(terminal.waitForExistence(timeout: 5))
@@ -207,7 +207,6 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(commit.waitForExistence(timeout: 5))
         XCTAssertFalse(shortcut("diff-layout", in: window).exists)
 
-        // Narrow toolbars can overflow the key-search button while text entry is expanded.
         searchShortcuts("File Manager", in: window)
         XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
         XCTAssertFalse(commit.exists)
@@ -692,7 +691,8 @@ final class ShortcutSettingsUITests: XCTestCase {
     func testNativeSearchControlsStayVisibleAtTheTrailingDisplayEdge() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
-        let window = openShortcuts(in: app)
+        let settings = openShortcuts(in: app)
+        let window = app.windows.firstMatch
         let display = CGDisplayBounds(CGMainDisplayID())
         let original = window.frame
         XCTAssertTrue(display.contains(original), "The fixture must start on the primary display.")
@@ -702,8 +702,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         let moved = window.frame
         XCTAssertEqual(moved.maxX, display.maxX - 12, accuracy: 22)
 
-        let textSearch = window.toolbars.firstMatch.searchFields.firstMatch
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let textSearch = settings.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
+        let keySearch = settings.buttons["bailey.settings.shortcuts.keySearch"]
         for control in [textSearch, keySearch] {
             XCTAssertTrue(control.isHittable)
             XCTAssertTrue(display.contains(control.frame))
@@ -719,7 +719,7 @@ final class ShortcutSettingsUITests: XCTestCase {
 
     private func openShortcuts(in app: XCUIApplication) -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Shortcuts")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
@@ -731,7 +731,7 @@ final class ShortcutSettingsUITests: XCTestCase {
 
     @discardableResult
     private func searchShortcuts(_ text: String, in window: XCUIElement) -> XCUIElement {
-        let field = window.toolbars.firstMatch.searchFields.firstMatch
+        let field = window.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), window.debugDescription)
         field.click()
         field.typeKey("a", modifierFlags: .command)

@@ -8,6 +8,7 @@ nonisolated enum DockItem: Codable, Hashable, Sendable {
     case files
     case git
     case plugins
+    case settings
     case workspaceBlank(UUID)
     case tab(UUID)
     case filePreview(UUID)
@@ -23,13 +24,11 @@ nonisolated enum DockItem: Codable, Hashable, Sendable {
         return tabID
     }
 
-    static let windowTools: [DockItem] = [.files, .git, .plugins]
-    var isWindowTool: Bool {
-        switch self {
-        case .files, .git, .plugins: return true
-        case .workspaceBlank, .tab, .filePreview, .composition: return false
-        }
-    }
+    static let auxiliaryTools: [DockItem] = [.plugins, .settings]
+    static let windowTools: [DockItem] = [.files, .git] + auxiliaryTools
+    var isWindowTool: Bool { Self.windowTools.contains(self) }
+
+    var isAuxiliaryTool: Bool { Self.auxiliaryTools.contains(self) }
 
     var isWorkspaceBlank: Bool {
         if case .workspaceBlank = self { return true }
@@ -405,13 +404,14 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 /// Saved tab references are indices into the *persistable* project tab list:
 /// restored PaneTab UUIDs are intentionally different from the original IDs.
 nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
-    case files, git, plugins, tab(Int), composition(UUID)
+    case files, git, plugins, settings, tab(Int), composition(UUID)
 
     init?(_ item: DockItem, tabIDs: [UUID]) {
         switch item {
         case .files: self = .files
         case .git: self = .git
         case .plugins: self = .plugins
+        case .settings: self = .settings
         case .composition(let id): self = .composition(id)
         case .workspaceBlank, .filePreview: return nil
         case .tab(let id):
@@ -425,6 +425,7 @@ nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
         case .files: return .files
         case .git: return .git
         case .plugins: return .plugins
+        case .settings: return .settings
         case .composition(let id): return .composition(id)
         case .tab(let index):
             guard tabIDs.indices.contains(index) else { return nil }

@@ -32,14 +32,6 @@ struct BaileyApp: App {
                 menuPresentation: applicationDelegate.menuPresentation
             )
         }
-
-        Window(Text("Settings", tableName: "Settings"), id: SettingsView.windowID) {
-            SettingsView(application: applicationDelegate.workspace)
-        }
-        .defaultSize(width: SettingsView.windowWidth, height: 560)
-        .windowResizability(.contentSize)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
     }
 }
 
@@ -364,7 +356,9 @@ final class MainMenuPresentation {
             guard let window, shortcutWindow === window,
                   shortcutKeyboardOwner?.ownsKeyboard(in: window) == true else { return false }
         }
-        let reopen = owner ?? (shortcutWindow === window ? settingsReopenOwner : nil)
+        let reopen = if owner?.isSettingsActive == true, shortcutWindow === window {
+            settingsReopenOwner ?? owner
+        } else { owner }
         let actions = MainMenuActions(manager: owner, git: owner?.git, reopenOwner: reopen,
                                       settings: settings, openWindow: application.registeredWindowOpener)
         guard let action = actions.action(for: command) else { return false }
@@ -450,15 +444,14 @@ private struct BaileyCommands: Commands {
             ?? String(localized: "Diff Layout", table: "Git")
     }
     private var manager: WorkspaceWindowModel? {
-        guard let focusedManager, NSApp.isActive,
-              focusedManager.attachedWindow === NSApp.keyWindow else { return nil }
+        guard let focusedManager, NSApp.isActive, let window = focusedManager.attachedWindow,
+              window === NSApp.keyWindow else { return nil }
         return focusedManager
     }
 
     private var reopenOwner: WorkspaceWindowModel? {
-        if let manager { return manager }
-        guard NSApp.isActive, NSApp.keyWindow?.attachedSheet == nil else { return nil }
-        return settingsReopenOwner
+        guard let manager, manager.attachedWindow?.attachedSheet == nil else { return nil }
+        return manager.isSettingsActive ? settingsReopenOwner ?? manager : manager
     }
 
     // Path actions describe the current selection, not who receives keyboard input.
@@ -469,7 +462,10 @@ private struct BaileyCommands: Commands {
     }
 
     private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
-        settings.shortcut(for: command, allowingScopedOverrides: allowsScopedShortcutOverrides)
+        let shortcut = settings.shortcut(for: command, allowingScopedOverrides: allowsScopedShortcutOverrides)
+        if manager?.isSettingsActive == true, let shortcut, shortcut.modifiers == .command,
+           shortcut.key == "[" || shortcut.key == "]" { return nil }
+        return shortcut
     }
 
     private func positionMenuShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {
@@ -491,9 +487,10 @@ private struct BaileyCommands: Commands {
         }
         CommandGroup(replacing: .appSettings) {
             Button(String(localized: "Settings…", table: "Interface")) {
-                openWindow(id: SettingsView.windowID)
+                application.showSettings(in: manager)
             }
             .keyboardShortcut(menuShortcut(.settings))
+            .disabled(manager?.attachedWindow?.attachedSheet != nil)
 
             Button(DockItem.plugins.label(project: nil)) {
                 manager?.showPanel(.plugins)

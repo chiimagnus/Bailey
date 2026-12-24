@@ -46,6 +46,7 @@ struct ShortcutSettingsEntry: Identifiable {
 struct ShortcutSettingsSections: View {
     let settings: AppSettings
     let search: ShortcutSettingsSearch
+    let isActive: Bool
     @State private var recording: Recording?
     @State private var issue: Issue?
 
@@ -123,7 +124,7 @@ struct ShortcutSettingsSections: View {
                          ? String(localized: "Works in a focused tree, the tab bar, or a relevant context menu.", table: "Settings")
                          : "")
                 .background {
-                    if isRecording {
+                    if isRecording && isActive {
                         ShortcutKeyboardCapture(modifierOnly: entry.family != nil) { input in
                             capture(input, for: entry.command)
                         }
@@ -133,7 +134,7 @@ struct ShortcutSettingsSections: View {
             }
             if let message = message(for: entry) {
                 Text(message)
-                    .font(.callout)
+                    .panelFont(size: 12)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("bailey.settings.shortcuts.issue")
@@ -150,6 +151,9 @@ struct ShortcutSettingsSections: View {
         .onDisappear {
             if recording?.command == entry.command { recording = nil }
         }
+        .onChange(of: isActive) { _, active in
+            if !active, recording?.command == entry.command { recording = nil }
+        }
     }
 
     private func restoreButton(for entry: ShortcutSettingsEntry) -> some View {
@@ -159,7 +163,7 @@ struct ShortcutSettingsSections: View {
             update(entry.command) { try settings.resetShortcut(for: entry.command) }
         } label: {
             Image(systemName: "arrow.uturn.backward")
-                .font(.callout)
+                .panelFont(size: 12)
                 .foregroundStyle(entry.hasOverride ? .secondary : .tertiary)
                 .frame(width: 20, height: 20)
                 .contentShape(.rect)
@@ -403,7 +407,7 @@ struct ShortcutCaptureStroke {
     }
 }
 
-/// A recorder intercepts local menu equivalents while its Settings window is active.
+/// A recorder intercepts local menu equivalents while its Settings panel is active.
 struct ShortcutKeyboardCapture: NSViewRepresentable {
     var modifierOnly = false
     var onInput: (ShortcutCaptureInput) -> Bool

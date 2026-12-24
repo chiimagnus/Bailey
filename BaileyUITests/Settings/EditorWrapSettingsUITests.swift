@@ -20,7 +20,7 @@ final class EditorWrapSettingsUITests: XCTestCase {
             in: self, language: language, configurationHome: fixture.root, clipboardIsReadOnly: true
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let row = window.outlines.firstMatch.staticTexts.matching(
             NSPredicate(format: "value == %@", page)
@@ -89,7 +89,7 @@ final class EditorWrapSettingsUITests: XCTestCase {
         }
         func selectMode(_ title: String) {
             app.typeKey(",", modifierFlags: .command)
-            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            let settings = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(settings.waitForExistence(timeout: 10))
             let row = settings.outlines.firstMatch.staticTexts.matching(
                 NSPredicate(format: "value == %@", "Text Editor")

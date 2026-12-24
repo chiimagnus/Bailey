@@ -24,6 +24,7 @@ Bailey 不内置 AI 功能，可以搭配你常用的命令行或桌面 AI 编�
 - **原生终端**：基于 Ghostty，运行你已有的 Shell 和 AI 命令行工具，支持多个终端会话。
 - **自由布局**：拖动标签[分屏或上下叠放](docs/features/dock.md#标签页嵌入)，每个窗口独立布局。
   可开启[空间](docs/features/windows.md#space)，在同一窗口内分组切换项目。
+- **设置**：按 ⌘, 在当前工作区打开或切回[设置标签页](docs/features/settings.md#设置界面)。
 - **插件中心**：从「Bailey」菜单中的「设置…」下方打开，在[可停靠的标签页](docs/features/dock.md#插件中心)中浏览内置扩展。
 - **文件查看与编辑**：原生源码编辑与语法高亮、CSV 和 TSV 表格编辑、
   Markdown、HTML、SVG、图片、Word、PowerPoint 和 PDF 预览，以及本地音视频播放；可查看 XLSX 工作表并导出为 CSV。

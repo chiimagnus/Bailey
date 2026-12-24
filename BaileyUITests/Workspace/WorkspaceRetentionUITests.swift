@@ -17,7 +17,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
         func openSettings() -> XCUIElement {
             app.typeKey(",", modifierFlags: .command)
-            let window = WorkspaceUITestSupport.settingsWindow(in: app)
+            let window = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(window.waitForExistence(timeout: 12))
             let page = window.outlines.staticTexts["General"].firstMatch
             XCTAssertTrue(page.waitForExistence(timeout: 8))
@@ -94,7 +94,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let editorPage = window.staticTexts["Text Editor"].firstMatch
         XCTAssertTrue(editorPage.waitForExistence(timeout: 10))
@@ -172,7 +172,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let gitPage = window.outlines.staticTexts["Git"].firstMatch
         XCTAssertTrue(gitPage.waitForExistence(timeout: 10))
@@ -201,7 +201,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed,
                        "Rules must save while the editor remains open")
-        XCTAssertEqual(window.title, "Git")
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "Git")
         let original = try Data(contentsOf: config)
         hostRules.click()
         hostRules.typeKey("a", modifierFlags: .command)
@@ -338,7 +338,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let before = try backgroundSamples()
         XCTAssertLessThan(difference(before.projects, before.editor), 0.012)
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         // The native controls are PopUpButtons with values, not Buttons with labels.
         let palette = settings.popUpButtons.element(boundBy: 2)
@@ -444,7 +444,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         add(initial)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let palette = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(palette.waitForExistence(timeout: 12))
@@ -583,7 +583,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         guard changeToDark else { return }
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(darkTab.waitForExistence(timeout: 12))
@@ -639,7 +639,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let before = try capture("Empty Dock panel, GitHub Light Default")
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let palette = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(palette.waitForExistence(timeout: 12))
@@ -694,7 +694,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let initial = try sample("No-project window, GitHub Light Default")
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let lightPicker = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(lightPicker.waitForExistence(timeout: 12))
@@ -774,7 +774,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         func selectInSettings(_ title: String, pickerIndex: Int? = nil) {
             app.typeKey(",", modifierFlags: .command)
-            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            let settings = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(settings.waitForExistence(timeout: 12))
             if let pickerIndex {
                 let picker = settings.popUpButtons.element(boundBy: pickerIndex)
@@ -824,14 +824,14 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertFalse(String(decoding: before, as: UTF8.self).contains("theme = \"dark\""))
 
         app.typeKey(",", modifierFlags: .command)
-        XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 15))
-        let settingsWindow = WorkspaceUITestSupport.settingsWindow(in: app)
-        XCTAssertTrue(settingsWindow.waitForExistence(timeout: 12))
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        XCTAssertEqual(app.windows.count, 1)
         let dark: XCUIElement
         if #available(macOS 27.0, *) {
-            dark = settingsWindow.descendants(matching: .tab)["Dark"].firstMatch
+            dark = settings.descendants(matching: .tab)["Dark"].firstMatch
         } else {
-            dark = settingsWindow.radioButtons["Dark"].firstMatch
+            dark = settings.radioButtons["Dark"].firstMatch
         }
         XCTAssertTrue(dark.waitForExistence(timeout: 12),
                       "Real Settings must expose the appearance control")
@@ -845,13 +845,19 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(String(describing: dark.value ?? ""), "1",
                        "The native appearance control must reflect the selected theme")
 
-        app.terminate()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.windows.count, 1)
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
+                                                object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 20), .completed)
         app.launch()
         app.activate()
         let mainWindow = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(mainWindow.waitForExistence(timeout: 15),
                       "Relaunch must create the main window without test-side recovery")
-        XCTAssertFalse(WorkspaceUITestSupport.settingsWindow(in: app).exists)
+        XCTAssertFalse(settings.exists)
         // Reopen Settings through the native menu to verify the saved appearance.
         let appMenu = app.menuBarItems["Bailey Dev"]
         XCTAssertTrue(appMenu.waitForExistence(timeout: 12))
@@ -860,14 +866,13 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(openSettings.waitForExistence(timeout: 12),
                       "Open Bailey Settings from the Bailey menu, not Apple's System Settings")
         openSettings.click()
-        let restoredWindow = WorkspaceUITestSupport.settingsWindow(in: app)
-        XCTAssertTrue(restoredWindow.waitForExistence(timeout: 12),
+        XCTAssertTrue(settings.waitForExistence(timeout: 12),
                       "The native Settings menu must reopen the saved appearance after relaunch")
         let restoredDark: XCUIElement
         if #available(macOS 27.0, *) {
-            restoredDark = restoredWindow.descendants(matching: .tab)["Dark"].firstMatch
+            restoredDark = settings.descendants(matching: .tab)["Dark"].firstMatch
         } else {
-            restoredDark = restoredWindow.radioButtons["Dark"].firstMatch
+            restoredDark = settings.radioButtons["Dark"].firstMatch
         }
         XCTAssertTrue(restoredDark.waitForExistence(timeout: 12))
         XCTAssertEqual(String(describing: restoredDark.value ?? ""), "1",
@@ -875,11 +880,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
             .contains("theme = \"dark\""))
         app.typeKey("w", modifierFlags: .command)
-        let closedSettings = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "count == 1"), object: app.windows
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [closedSettings], timeout: 10), .completed,
-                       "Command-W must close only the native Settings window")
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 10),
+                      "Command-W must close only the Settings tab")
+        XCTAssertEqual(app.windows.count, 1)
         XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].exists,
                       "Closing Settings must preserve the original workspace window")
     }
@@ -1279,7 +1282,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         let title = window.staticTexts["bailey.emptyState.title"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.label, "No open projects")
+        XCTAssertEqual(title.value as? String, "No open projects")
         XCTAssertTrue(window.staticTexts["Drop a folder here to add it as a project."].exists)
         XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: window).exists)
         XCTAssertFalse(window.buttons["bailey.project.row"].firstMatch.exists)
@@ -1316,14 +1319,14 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         let name = settings.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         name.click()
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Dog Park")
         app.typeKey(.return, modifierFlags: [])
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Adding a Space must retain the active project")
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
@@ -1342,7 +1345,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
         let title = window.staticTexts["bailey.emptyState.title"]
-        XCTAssertEqual(title.label, "Dog Park")
+        XCTAssertEqual(title.value as? String, "Dog Park")
         let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
         app.typeKey("1", modifierFlags: .control)
@@ -1381,14 +1384,14 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         let name = settings.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         name.click()
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Configured Space")
         app.typeKey(.return, modifierFlags: [])
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
 
         app.typeKey("2", modifierFlags: .control)
@@ -1425,7 +1428,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         toggle.click()
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
         XCTAssertTrue(WorkspaceUITestSupport.spacePicker(in: window).waitForNonExistence(timeout: 8))
         workspace.click()
@@ -1471,7 +1474,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.click()
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         XCTAssertFalse(window.sheets.firstMatch.exists)
         let name = settings.textFields["bailey.projects.space.name"]
@@ -1501,7 +1504,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         flag.click()
         XCTAssertTrue(search.waitForNonExistence(timeout: 5), "Selecting an icon dismisses the popover")
         XCTAssertFalse(settings.buttons["Create Space"].exists)
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
         app.activate()
 
@@ -1546,7 +1549,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(technologist.waitForExistence(timeout: 5))
         technologist.click()
         XCTAssertFalse(settings.buttons["Save Space"].exists)
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         let studio = space("Studio")
         XCTAssertTrue(studio.waitForExistence(timeout: 10))
         XCTAssertFalse(research.exists)
@@ -1684,7 +1687,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertLessThan(distance(light.projects, light.terminal), 0.045)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(darkTab.waitForExistence(timeout: 12))

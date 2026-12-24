@@ -644,6 +644,83 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
     }
 
+    func testSettingsUsesOneMovableToolPerWindowAndRestoresItsStack() throws {
+        let manager = workspaceApplication.makeWindow()
+        let otherWindow = workspaceApplication.makeWindow()
+        defer { manager.windowClosed(); otherWindow.windowClosed() }
+        let project = Project(customDirectory: "/fixture/first", layout: manager.dockLayout)
+        let otherProject = Project(customDirectory: "/fixture/second", layout: manager.dockLayout)
+        manager.projects = [project, otherProject]
+        manager.selectProject(id: project.id)
+        workspaceApplication.showSettings(in: manager)
+        manager.settingsPresentation.navigate(to: .git)
+        let gitGroup = try XCTUnwrap(project.dock.group(containing: .git))
+        XCTAssertTrue(project.dock.move(.settings, into: gitGroup.id, edge: .bottom))
+        let home = try XCTUnwrap(project.dock.group(containing: .settings)?.id)
+        XCTAssertNotEqual(home, gitGroup.id)
+        XCTAssertTrue(project.dock.compose(.settings, with: .git))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .settings))
+        XCTAssertTrue(project.dock.setMemberCollapsed(.settings, in: stack.id, collapsed: true))
+        XCTAssertFalse(manager.isSettingsActive)
+        workspaceApplication.showSettings(in: manager)
+        workspaceApplication.showSettings(in: manager)
+        XCTAssertTrue(manager.isSettingsActive)
+        XCTAssertFalse(project.dock.isMemberCollapsed(.settings, in: stack.id))
+        XCTAssertEqual(project.dock.composition(containing: .settings)?.members, [.git, .settings])
+        XCTAssertEqual(project.dock.root.groups.filter { $0.contains(.settings) }.map(\.id), [gitGroup.id])
+        XCTAssertNil(otherWindow.dockLayout.root.group(containing: .settings))
+        XCTAssertEqual(otherWindow.settingsPresentation.selectedPage, .general)
+
+        manager.selectProject(id: otherProject.id)
+        XCTAssertEqual(otherProject.dock.composition(containing: .settings)?.id, stack.id)
+        XCTAssertEqual(manager.settingsPresentation.selectedPage, .git)
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self,
+            from: JSONEncoder().encode(manager.makeWindowSnapshot().snapshot))
+        XCTAssertTrue(otherWindow.restore(from: snapshot, histories: [:]))
+        XCTAssertEqual(otherWindow.selectedProject?.dock.composition(containing: .settings)?.members, [.git, .settings])
+        XCTAssertTrue(manager.dockLayout.root.hasValidWindowGroups)
+        XCTAssertTrue(otherProject.dock.detach(.settings, from: stack.id))
+        workspaceApplication.showSettings(in: manager)
+        manager.closeActivePanelOrWindow()
+        XCTAssertNil(manager.dockLayout.root.group(containing: .settings))
+        XCTAssertNotNil(manager.dockLayout.root.group(containing: .git))
+        XCTAssertFalse(manager.isClosed)
+        workspaceApplication.showSettings(in: manager)
+        XCTAssertEqual(manager.settingsPresentation.selectedPage, .git)
+        XCTAssertTrue(manager.settingsPresentation.canGoBack)
+    }
+
+    func testSettingsOnAnEmptyWorkspaceDoesNotOpenAProjectOrCloseTheWindow() throws {
+        let manager = workspaceApplication.makeWindow()
+        let otherWindow = workspaceApplication.makeWindow()
+        defer { manager.windowClosed(); otherWindow.windowClosed() }
+        workspaceApplication.showSettings(in: manager)
+        workspaceApplication.showSettings(in: manager)
+        XCTAssertTrue(manager.projects.isEmpty)
+        XCTAssertTrue(manager.isSettingsActive)
+        XCTAssertEqual(manager.dockLayout.root.groups.flatMap(\.items).filter { $0 == .settings }.count, 1)
+        manager.showPanel(.plugins)
+        XCTAssertFalse(manager.isSettingsActive)
+        workspaceApplication.showSettings(in: manager)
+        manager.closeActivePanelOrWindow()
+        XCTAssertNil(manager.dockLayout.root.group(containing: .settings))
+        XCTAssertNotNil(manager.dockLayout.root.group(containing: .plugins))
+        XCTAssertFalse(manager.isClosed)
+
+        let foreignSpace = try XCTUnwrap(otherWindow.selectedSpace)
+        manager.showSpaceSettings(.init(window: otherWindow.settingsIdentity, space: foreignSpace.id))
+        XCTAssertNil(manager.dockLayout.root.group(containing: .settings))
+        let ownSpace = try XCTUnwrap(manager.selectedSpace)
+        let target = WorkspaceApplication.SpaceSettingsTarget(window: manager.settingsIdentity, space: ownSpace.id)
+        manager.showSpaceSettings(target)
+        XCTAssertTrue(manager.isSettingsActive)
+        XCTAssertEqual(manager.settingsPresentation.selectedPage, .space(target))
+        manager.settingsPresentation.goBack()
+        XCTAssertEqual(manager.settingsPresentation.selectedPage, .spaces)
+        manager.settingsPresentation.goForward()
+        XCTAssertEqual(manager.settingsPresentation.selectedPage, .space(target))
+    }
+
     func testThreeWindowToolsPersistAndEmptyWorkspaceClosesOnlyThePluginLeaf() throws {
         let manager = workspaceApplication.makeWindow()
         let restored = workspaceApplication.makeWindow()

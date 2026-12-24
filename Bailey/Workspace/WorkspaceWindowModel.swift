@@ -61,8 +61,9 @@ struct DockInputScope {
 final class WorkspaceWindowModel {
     var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
-    @ObservationIgnored private var emptyWorkspaceActiveGroupID: UUID?
+    private var activeEmptyWorkspaceItem: DockItem?
     let settingsIdentity = UUID()
+    let settingsPresentation = SettingsPresentation()
     struct Space: Identifiable {
         let id: UUID
         var name: String
@@ -1421,7 +1422,7 @@ final class WorkspaceWindowModel {
               let project = selectedProject, let item = project.dock.activeMember else { return nil }
         switch item {
         case .files, .git, .plugins: return .panel
-        case .composition, .workspaceBlank: return nil
+        case .composition, .workspaceBlank, .settings: return nil
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal
@@ -1492,14 +1493,9 @@ final class WorkspaceWindowModel {
             closePanel(item, in: project)
             return
         }
-        if selectedProject == nil {
-            let root = dockLayout.root
-            let active = emptyWorkspaceActiveGroupID.flatMap(root.group(id:)) ?? root.group(containing: .plugins)
-            if let active, let selected = active.selected,
-               selected.isWorkspaceBlank || active.outerItem(containing: .plugins) == selected {
-                closeEmptyWorkspaceTab(selected.isWorkspaceBlank ? selected : .plugins)
-                return
-            }
+        if let item = activeEmptyWorkspaceTab, item.isWorkspaceBlank || item.isAuxiliaryTool {
+            closeEmptyWorkspaceTab(item)
+            return
         }
         attachedWindow?.performClose(nil)
     }
@@ -2507,16 +2503,16 @@ final class WorkspaceWindowModel {
                 }
                 return
             }
-            let target = if item == .plugins {
+            let target = if item.isAuxiliaryTool {
                 project.dock.tabDestination(near: project.selectedTabID)
             } else {
                 layout.groups.last { $0.contains(.files) || $0.contains(.git) }
                     ?? layout.groups.last
             }
             if let target { project.dock.place(item, in: target.id) }
-        } else if item == .plugins {
+        } else if item.isAuxiliaryTool {
             guard let target = existing ?? layout.tabDestination(near: nil) else { return }
-            emptyWorkspaceActiveGroupID = target.id
+            activeEmptyWorkspaceItem = item
             updateEmptyWorkspaceToolGroup(target.id) { group in
                 if existing == nil { group.items.append(item) }
                 group.selected = group.outerItem(containing: item)
@@ -2531,16 +2527,57 @@ final class WorkspaceWindowModel {
 
     func selectEmptyWorkspaceTab(_ item: DockItem) {
         guard selectedProject == nil, let group = dockLayout.root.group(containing: item) else { return }
-        emptyWorkspaceActiveGroupID = group.id
+        activeEmptyWorkspaceItem = item
         updateEmptyWorkspaceToolGroup(group.id) { $0.selected = $0.outerItem(containing: item) }
     }
 
+    func displayedEmptyWorkspaceTool(in group: DockGroup, outerItem: DockItem? = nil) -> DockItem? {
+        guard let outerItem = outerItem ?? group.selected else { return nil }
+        if let item = activeEmptyWorkspaceItem, item.isAuxiliaryTool,
+           group.outerItem(containing: item) == outerItem { return item }
+        return DockItem.auxiliaryTools.first { group.outerItem(containing: $0) == outerItem }
+    }
+
+    private var activeEmptyWorkspaceTab: DockItem? {
+        guard selectedProject == nil else { return nil }
+        let layout = dockLayout.root
+        if let item = activeEmptyWorkspaceItem, let group = layout.group(containing: item),
+           group.selected == group.outerItem(containing: item) { return item }
+        return layout.groups.lazy.compactMap { self.displayedEmptyWorkspaceTool(in: $0) }.first
+    }
+
+    var isSettingsActive: Bool {
+        !workspaceInputCovered && (selectedProject?.dock.isMemberActive(.settings) ?? (activeEmptyWorkspaceTab == .settings))
+    }
+
+    func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        guard target.window == settingsIdentity, space(withID: target.space) != nil else { return }
+        showPanel(.settings)
+        settingsPresentation.openSpace(target)
+    }
+
+    func openSettingsFile() {
+        guard !isClosed, let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil else { return }
+        let settings = AppSettings.shared
+        do {
+            try settings.documentConfigurationFile()
+            application.openExternalFiles([settings.settingsURL], preferred: self, openContainingFolderIfNeeded: true)
+        } catch {
+            dialogs.inform(String(localized: "Couldn’t Open Settings File", table: "Settings"), error.localizedDescription)
+        }
+    }
+
     func closeEmptyWorkspaceTab(_ item: DockItem) {
-        guard !isClosed, selectedProject == nil, item == .plugins || item.isWorkspaceBlank,
+        guard !isClosed, selectedProject == nil, item.isAuxiliaryTool || item.isWorkspaceBlank,
               dockLayout.root.group(containing: item) != nil else { return }
         let previous = dockLayout.root
         dockLayout.root = previous.closingLayoutItems([item])
         guard dockLayout.root != previous else { return }
+        if activeEmptyWorkspaceItem == item {
+            activeEmptyWorkspaceItem = previous.group(containing: item).flatMap { former in
+                dockLayout.root.group(id: former.id)?.selected
+            }
+        }
         requestSave()
     }
 

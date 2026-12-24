@@ -29,6 +29,7 @@ Bailey has no built-in AI and works alongside your preferred AI coding tools, wh
 - **Flexible layout:** Drag tabs to split the workspace or [stack panels vertically](docs/features/dock.md#标签页嵌入).
   Each window keeps its own layout.
   Enable [Spaces](docs/features/windows.md#space) to group projects within a window.
+- **Settings:** Press ⌘, to open or return to the [Settings tab](docs/features/settings.md#设置界面) in the current workspace.
 - **Plugin Center:** Open it below Settings in the Bailey menu to browse built-in extensions in a
   [dockable tab](docs/features/dock.md#插件中心).
 - **File viewing and editing:** Native source editing and syntax highlighting, CSV and TSV

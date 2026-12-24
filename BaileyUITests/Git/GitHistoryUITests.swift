@@ -165,7 +165,7 @@ final class GitHistoryUITests: XCTestCase {
         try capture("historical-split-dark-return", identifiers: split)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let light = settings.descendants(matching: .tab)["Light"].firstMatch
         XCTAssertTrue(light.waitForExistence(timeout: 12))

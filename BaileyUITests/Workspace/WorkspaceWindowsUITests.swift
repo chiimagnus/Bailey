@@ -125,7 +125,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))

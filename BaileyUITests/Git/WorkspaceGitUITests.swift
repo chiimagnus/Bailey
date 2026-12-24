@@ -412,7 +412,7 @@ final class WorkspaceGitUITests: XCTestCase {
         }
         let before = try capture("Native split diff, Ayu Light")
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let dark = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(dark.waitForExistence(timeout: 12))
