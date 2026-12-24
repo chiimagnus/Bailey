@@ -17,9 +17,10 @@
 [宿主并行执行](testing.md#执行选项)只发生在同一次持锁操作内。
 绕过 Makefile 或使用旧入口时仍须人工协调，不清理其他任务的产物。
 
-GUI 测试须独占鼠标和键盘。`automationmodetool` 在测试结束后可能显示 Automation Mode 已关闭，
-应在独立图形会话中由实际定点 UI 测试重新发起授权，不凭状态判定无法测试，
-也不擅自修改管理员免认证策略。
+GUI 测试须独占鼠标和键盘；桌面有用户活动时提醒用户，然后直接开始验收测试。
+独立图形会话只用于避免打断桌面活动或恢复系统自动化授权，不是每个 UI 测试的前提。
+`automationmodetool` 在测试结束后可能显示 Automation Mode 已关闭；确需恢复授权时，
+在独立图形会话中由实际定点 UI 测试重新发起，不凭状态判定无法测试，也不擅自修改管理员免认证策略。
 
 宿主 `Bailey` Scheme 的 TestAction 向测试宿主传入 `--isolated-ui-test`。
 `BaileyInstanceMode` 识别该参数或合法 UUID 的 `BAILEY_UI_TEST_RUN_ID`；
