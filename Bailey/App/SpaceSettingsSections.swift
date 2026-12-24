@@ -4,6 +4,7 @@ import SwiftUI
 /// Views of the window-owned model, not a second set of Space preferences.
 struct SettingsSpaceSections: View {
     let application: WorkspaceApplication
+    let presentationWindow: () -> NSWindow?
     let detail: WorkspaceApplication.SpaceSettingsTarget?
     let openSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     let isDeletingSpace: Bool
@@ -97,12 +98,12 @@ struct SettingsSpaceSections: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(space.displayName).lineLimit(1)
                                 Text(projectCount(owner.projects(inSpace: space.id).count))
-                                    .font(.caption)
+                                    .panelFont(size: 11)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right")
-                                .font(.caption)
+                                .panelFont(size: 11)
                                 .foregroundStyle(.tertiary)
                                 .accessibilityHidden(true)
                         }
@@ -206,9 +207,9 @@ struct SettingsSpaceSections: View {
     }
 
     private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {
-        guard let settingsWindow = NSApp.keyWindow else { return }
+        guard let settingsWindow = presentationWindow() else { return }
         DispatchQueue.main.async { [weak settingsWindow] in
-            guard let settingsWindow, settingsWindow.isVisible,
+            guard let settingsWindow, settingsWindow.isKeyWindow,
                   settingsWindow.attachedSheet == nil, application.spaceOwner(for: target) != nil else { return }
             WorkspaceNativeDialogs.chooseFolders(in: settingsWindow) { urls in
                 application.spaceOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
@@ -226,9 +227,7 @@ struct SettingsSpaceSections: View {
         let current = application.workspaceWindowsForSettings(excluding: closingWindow)
         windows = current
         guard !current.contains(where: { $0.settingsIdentity == selectedWindow }) else { return }
-        let front = NSApp.orderedWindows.lazy.compactMap { candidate in
-            current.first { $0.attachedWindow === candidate }
-        }.first ?? current.first
+        let front = current.first { $0.attachedWindow === presentationWindow() } ?? current.first
         selectedWindow = front?.settingsIdentity
     }
 }
@@ -266,7 +265,7 @@ private struct SpaceProjectSettingsRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(project.name).lineLimit(1)
                         Text(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
-                            .font(.caption)
+                            .panelFont(size: 11)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -300,7 +299,7 @@ private struct SpaceProjectSettingsRow: View {
         }
         .onChange(of: nameFocused) { _, focused in if !focused { finishRename() } }
         .onDisappear(perform: finishRename)
-        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification, action: finishRename))
+        .background(SettingsHostWindowClose(action: finishRename))
     }
 
     private func finishRename() {
@@ -344,7 +343,7 @@ private struct SpaceIdentityRow: View {
             if !focused { commitName() }
         }
         .onDisappear(perform: commitName)
-        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification, action: commitName))
+        .background(SettingsHostWindowClose(action: commitName))
     }
 
     private func commitName() {

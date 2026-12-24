@@ -1139,7 +1139,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(Theme.terminal(dark: false).name, "Apple System Colors Light")
     }
 
-    func testMountedSettingsKeepsSystemColorsWhenGhosttyPaletteChanges() throws {
+    func testMountedSettingsUpdatesWhenWorkspacePaletteAndInterfaceSizeChange() throws {
         let savedLight = Theme.terminal(dark: false).name
         let savedDark = Theme.terminal(dark: true).name
         defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
@@ -1147,8 +1147,11 @@ final class AppSettingsTests: XCTestCase {
         for dark in [false, true] {
             Theme.reloadSelection(light: "Rose Pine Dawn", dark: "Catppuccin Macchiato")
             let beforeAccent = Theme.terminal(dark: dark).accentNSColor
+            let settings = AppSettings(configURL: configURL)
+            settings.panelFontSize = 17
             let host = NSHostingView(rootView: SettingsView(
-                application: WorkspaceApplication(), settings: AppSettings(configURL: configURL)
+                manager: WorkspaceWindowModel(application: WorkspaceApplication()), isVisible: true,
+                settings: settings
             ))
             let window = NSWindow(
                 contentRect: NSRect(x: -950, y: -950, width: 840, height: 560),
@@ -1172,8 +1175,12 @@ final class AppSettingsTests: XCTestCase {
             Theme.reloadSelection(light: "Ayu Light", dark: "Dracula")
             XCTAssertNotEqual(beforeAccent, Theme.terminal(dark: dark).accentNSColor)
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-            XCTAssertTrue(try capture() == before,
-                          "Ghostty palette must not repaint the settings surface in \(dark ? "dark" : "light") mode")
+            let recolored = try capture()
+            XCTAssertNotEqual(recolored, before,
+                              "The mounted settings controls must follow the live \(dark ? "dark" : "light") palette")
+            settings.panelFontSize = 26
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            XCTAssertNotEqual(try capture(), recolored, "The mounted settings body must follow the interface font size")
         }
     }
 

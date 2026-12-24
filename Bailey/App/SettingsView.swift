@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 enum SettingsPage: Hashable, Identifiable {
@@ -56,32 +57,60 @@ enum SettingsPage: Hashable, Identifiable {
     }
 }
 
-struct SettingsView: View {
-    static let windowID = "settings"
-    static let windowWidth: CGFloat = 820
+@Observable
+final class SettingsPresentation {
+    private var visits: [SettingsPage] = [.general]
+    private var visitIndex = 0
+    var excludedFilesDraft = SettingsRuleDraft()
+    var gitHostingDraft = SettingsRuleDraft()
 
-    let application: WorkspaceApplication
-    @Bindable private var settings: AppSettings
-    @State private var visits: [SettingsPage] = [.general]
-    @State private var visitIndex = 0
+    var selectedPage: SettingsPage { visits[visitIndex] }
+    var canGoBack: Bool { visitIndex > 0 }
+    var canGoForward: Bool { visitIndex < visits.count - 1 }
 
-    private var selectedPage: SettingsPage { visits[visitIndex] }
-
-    private var sidebarSelection: Binding<SettingsPage?> {
-        Binding(get: { selectedPage.category }, set: { page in
-            if let page { navigate(to: page) }
-        })
-    }
-
-    private func navigate(to page: SettingsPage) {
+    func navigate(to page: SettingsPage) {
         guard page != selectedPage else { return }
         visits.replaceSubrange((visitIndex + 1)..., with: [page])
         visitIndex += 1
     }
 
-    private func openSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+    func openSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
         if selectedPage.category != .spaces { navigate(to: .spaces) }
         navigate(to: .space(target))
+    }
+
+    func goBack() { if canGoBack { visitIndex -= 1 } }
+    func goForward() { if canGoForward { visitIndex += 1 } }
+
+    func forgetSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        let history = visits.prefix(visitIndex).filter { $0.spaceTarget != target }
+        if selectedPage.spaceTarget == target {
+            visits = history.last == .spaces ? history : history + [.spaces]
+            visitIndex = visits.count - 1
+        } else {
+            visits.removeAll { $0.spaceTarget == target }
+            visitIndex = history.count
+        }
+    }
+}
+
+struct SettingsView: View {
+    let manager: WorkspaceWindowModel
+    let isVisible: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dockMetrics) private var metrics
+    private let themeChanges = Theme.changes
+    @Bindable private var settings: AppSettings
+    @Bindable private var presentation: SettingsPresentation
+
+    private var application: WorkspaceApplication { manager.application }
+    private var selectedPage: SettingsPage { presentation.selectedPage }
+    private var handlesKeys: Bool { isVisible && manager.isSettingsActive }
+
+    private var sidebarSelection: Binding<SettingsPage?> {
+        Binding(get: { selectedPage.category }, set: { page in
+            if let page { presentation.navigate(to: page) }
+        })
     }
 
     private func receiveShortcutKeySearch(_ input: ShortcutCaptureInput) -> Bool {
@@ -100,10 +129,6 @@ struct SettingsView: View {
         return true
     }
 
-    private func handleSpaceSettingsRequest() {
-        if let target = application.takeSpaceSettingsRequest(), settings.spacesEnabled { openSpace(target) }
-    }
-
     private struct SSHProjectRequest: Identifiable {
         let id = UUID()
         let target: WorkspaceApplication.SpaceSettingsTarget
@@ -114,153 +139,54 @@ struct SettingsView: View {
     @State private var spaceDeletionFailed = false
     @State private var sshProjectRequest: SSHProjectRequest?
     @State private var projectError: String?
-    @State private var settingsFileError: String?
 
     @State private var monospaceFontFamilies: [String]?
     @State private var barkSettings = BarkSettingsState()
-    @State private var excludedFilesDraft = SettingsRuleDraft()
-    @State private var gitHostingDraft = SettingsRuleDraft()
     @State private var shortcutSearch = ShortcutSettingsSearch()
     @State private var shortcutKeyPreview: [String]?
 
-    init(application: WorkspaceApplication, settings: AppSettings = .shared) {
-        self.application = application
+    init(manager: WorkspaceWindowModel, isVisible: Bool, settings: AppSettings = .shared) {
+        self.manager = manager
+        self.isVisible = isVisible
         self.settings = settings
+        presentation = manager.settingsPresentation
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: sidebarSelection) {
-                Section(String(localized: "Application", table: "Settings")) {
-                    ForEach(SettingsPage.applicationPages, content: sidebarRow)
+        let _ = themeChanges.revision
+        let palette = Theme.terminal(dark: colorScheme == .dark)
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: min(195 * metrics.scale, geometry.size.width * 0.32))
+                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
+                VStack(spacing: 0) {
+                    navigationHeader
+                    if selectedPage == .shortcuts { shortcutSearchBar }
+                    Rectangle().fill(Color(nsColor: Theme.divider)).frame(height: 1)
+                    settingsForm
                 }
-                Section(String(localized: "Core Features", table: "Settings")) {
-                    ForEach(SettingsPage.corePages, content: sidebarRow)
-                }
-                Section(String(localized: "Built-in Extensions", table: "Settings")) {
-                    ForEach(SettingsPage.builtInExtensionPages, content: sidebarRow)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .listStyle(.sidebar)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(action: openSettingsFile) {
-                        Label(String(localized: "Open Settings File", table: "Settings"),
-                              systemImage: "doc.text")
-                    }
-                    .labelStyle(.iconOnly)
-                    .help(String(localized: "Open Settings File", table: "Settings"))
-                    .accessibilityIdentifier("bailey.settings.openFile")
-                }
-            }
-            .toolbar(removing: .sidebarToggle)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
-        } detail: {
-            let form = Form {
-                switch selectedPage {
-                case .general: GeneralSettingsSections(settings: settings, monospaceFontFamilies: $monospaceFontFamilies)
-                case .textEditor: TextEditorSettingsSections(settings: settings)
-                case .terminal: TerminalSettingsSections(settings: settings)
-                case .fileManager: FileManagerSettingsSections(settings: settings, draft: $excludedFilesDraft)
-                case .git: GitSettingsSections(settings: settings, draft: $gitHostingDraft)
-                case .preview(let kind):
-                    Section(String(localized: "Appearance", table: "Settings")) {
-                        let label = kind == .markdown || kind == .table
-                            ? String(localized: "Always use light previews", table: "Settings")
-                            : String(localized: "Always use white background", table: "Settings")
-                        Toggle(label, isOn: Binding(
-                            get: { settings[keepLight: kind] },
-                            set: { settings[keepLight: kind] = $0 }
-                        ))
-                        .accessibilityIdentifier("bailey.settings.preview.\(kind.rawValue).keepLight")
-                    }
-                    if kind == .markdown || kind == .table {
-                        Section(String(localized: "Font", table: "Settings")) {
-                            if kind == .markdown {
-                                SettingsFontSizeRow(String(localized: "Reading font size", table: "Settings"), role: .reader, settings: settings)
-                            } else {
-                                SettingsFontSizeRow(String(localized: "Table font size", table: "Settings"), role: .table, settings: settings)
-                            }
-                        }
-                    }
-                case .shortcuts: ShortcutSettingsSections(settings: settings, search: shortcutSearch)
-                case .spaces, .space:
-                    if settings.spacesEnabled {
-                        SettingsSpaceSections(application: application, detail: selectedPage.spaceTarget,
-                                              openSpace: openSpace, isDeletingSpace: isDeletingSpace,
-                                              restoreShortcut: settings.shortcutBinding(for: .restoreClosedItem),
-                                              deleteSpace: { spaceToDelete = $0 },
-                                              openSSHProject: { target in
-                                                  DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
-                                              })
-                    } else {
-                        Section {
-                            Text(String(localized: "Enable Spaces to group projects. Your existing spaces are kept while off.", table: "Settings"))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                case .notifications: BarkSettingsSections(state: barkSettings)
-                case .portForwarding: portForwardingSettings
-                }
-            }
-            .formStyle(.grouped)
-            Group {
-                if selectedPage == .shortcuts {
-                    form.searchable(text: $shortcutSearch.query, placement: .toolbar,
-                                    prompt: Text("Search Shortcuts", tableName: "Settings"))
-                        .background {
-                            // The native toolbar may rehost the changing keycap while recording.
-                            if shortcutKeyPreview != nil {
-                                ShortcutKeyboardCapture(onInput: receiveShortcutKeySearch)
-                            }
-                        }
-                        .onDisappear { shortcutKeyPreview = nil }
-                } else {
-                    form
-                }
-            }
-            .navigationTitle(selectedPage.title)
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    ControlGroup {
-                        Button {
-                            visitIndex -= 1
-                        } label: {
-                            Label(String(localized: "Back", table: "Settings"), systemImage: "chevron.left")
-                        }
-                        .keyboardShortcut("[")
-                        .disabled(visitIndex == 0)
-                        .accessibilityIdentifier("bailey.settings.back")
-
-                        Button {
-                            visitIndex += 1
-                        } label: {
-                            Label(String(localized: "Forward", table: "Settings"), systemImage: "chevron.right")
-                        }
-                        .keyboardShortcut("]")
-                        .disabled(visitIndex == visits.count - 1)
-                        .accessibilityIdentifier("bailey.settings.forward")
-                    }
-                    .controlGroupStyle(.navigation)
-                }
-                if selectedPage == .shortcuts {
-                    ToolbarItem(placement: .primaryAction) {
-                        ShortcutKeySearchButton(query: $shortcutSearch.keyQuery, preview: $shortcutKeyPreview)
-                    }
-                }
-                if selectedPage.category == .spaces {
-                    if #available(macOS 26.0, *) {
-                        spaceSwitchToolbarItem.sharedBackgroundVisibility(.hidden)
-                    } else {
-                        spaceSwitchToolbarItem
-                    }
-                }
-            }
+        }
+        .foregroundStyle(Color(nsColor: palette.foregroundNSColor))
+        .tint(Color(nsColor: palette.accentNSColor))
+        .environment(\.font, .system(size: CGFloat(settings.panelFontSize)))
+        .environment(\.panelFontScale, PanelTypography.scale(for: settings.panelFontSize))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Settings", tableName: "Settings"))
+        .accessibilityIdentifier("bailey.settings.content")
+        .clipped()
+        .onChange(of: handlesKeys) { _, active in
+            if !active { shortcutKeyPreview = nil }
+        }
+        .onChange(of: isVisible) { _, visible in
+            if !visible { discardUneditedDraft(selectedPage.spaceTarget) }
         }
         .onChange(of: settings.spacesEnabled) { _, enabled in
             if !enabled {
                 spaceToDelete = nil
-                if selectedPage.spaceTarget != nil { navigate(to: .spaces) }
+                if selectedPage.spaceTarget != nil { presentation.navigate(to: .spaces) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
@@ -271,13 +197,7 @@ struct SettingsView: View {
         .onChange(of: selectedPage.spaceTarget) { previous, current in
             if previous != current { discardUneditedDraft(previous) }
         }
-        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification) {
-            discardUneditedDraft(selectedPage.spaceTarget)
-        })
-        .onAppear(perform: handleSpaceSettingsRequest)
-        .background(SettingsWindowEvent(name: NSWindow.didBecomeKeyNotification, action: handleSpaceSettingsRequest))
-        .frame(width: Self.windowWidth)
-        .frame(minHeight: 400, maxHeight: .infinity)
+        .onDisappear { discardUneditedDraft(selectedPage.spaceTarget) }
         .sheet(isPresented: Binding(
             get: { spaceToDelete != nil },
             set: { if !$0 { spaceToDelete = nil } }
@@ -293,6 +213,7 @@ struct SettingsView: View {
                     cancel: { spaceToDelete = nil },
                     confirm: { removeSpace(target) }
                 )
+                .systemPresentationTypography()
             }
         }
         .sheet(item: $sshProjectRequest) { request in
@@ -302,6 +223,7 @@ struct SettingsView: View {
                 addRemoteProject(host: host, path: path, to: request.target)
             })
             .frame(width: 470, height: 470)
+            .systemPresentationTypography()
         }
         .alert(String(localized: "Couldn’t Delete Space", table: "Settings"), isPresented: $spaceDeletionFailed) {
             Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
@@ -315,32 +237,128 @@ struct SettingsView: View {
         } message: {
             Text(projectError ?? "")
         }
-        .alert(String(localized: "Couldn’t Open Settings File", table: "Settings"), isPresented: Binding(
-            get: { settingsFileError != nil }, set: { if !$0 { settingsFileError = nil } }
-        )) {
-            Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
-        } message: {
-            Text(settingsFileError ?? "")
-        }
     }
 
-    private func openSettingsFile() {
-        do {
-            try settings.documentConfigurationFile()
-            application.openExternalFiles([settings.settingsURL], openContainingFolderIfNeeded: true)
-        } catch {
-            settingsFileError = error.localizedDescription
+    private var sidebar: some View {
+        List(selection: sidebarSelection) {
+            Section(String(localized: "Application", table: "Settings")) {
+                ForEach(SettingsPage.applicationPages, content: sidebarRow)
+            }
+            Section(String(localized: "Core Features", table: "Settings")) {
+                ForEach(SettingsPage.corePages, content: sidebarRow)
+            }
+            Section(String(localized: "Built-in Extensions", table: "Settings")) {
+                ForEach(SettingsPage.builtInExtensionPages, content: sidebarRow)
+            }
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
-    private var spaceSwitchToolbarItem: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Toggle(String(localized: "Enable Spaces", table: "Settings"), isOn: $settings.spacesEnabled)
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.small)
-                .accessibilityIdentifier("bailey.settings.spacesEnabled")
+    private var navigationHeader: some View {
+        HStack(spacing: metrics.itemSpacing) {
+            ControlGroup {
+                Button(action: presentation.goBack) {
+                    Label(String(localized: "Back", table: "Settings"), systemImage: "chevron.left")
+                }
+                .keyboardShortcut(handlesKeys ? KeyboardShortcut("[") : nil)
+                .disabled(!presentation.canGoBack)
+                .accessibilityIdentifier("bailey.settings.back")
+
+                Button(action: presentation.goForward) {
+                    Label(String(localized: "Forward", table: "Settings"), systemImage: "chevron.right")
+                }
+                .keyboardShortcut(handlesKeys ? KeyboardShortcut("]") : nil)
+                .disabled(!presentation.canGoForward)
+                .accessibilityIdentifier("bailey.settings.forward")
+            }
+            .labelStyle(.iconOnly)
+            Text(selectedPage.title)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .accessibilityIdentifier("bailey.settings.pageTitle")
+            Spacer(minLength: 0)
+            if selectedPage.category == .spaces {
+                Toggle(String(localized: "Enable Spaces", table: "Settings"), isOn: $settings.spacesEnabled)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bailey.settings.spacesEnabled")
+            }
         }
+        .padding(.horizontal, 2 * metrics.itemSpacing)
+        .frame(minHeight: metrics.headerHeight)
+    }
+
+    private var shortcutSearchBar: some View {
+        HStack(spacing: metrics.itemSpacing) {
+            TextField(text: $shortcutSearch.query) {
+                Text("Search Shortcuts", tableName: "Settings")
+            }
+            .accessibilityIdentifier("bailey.settings.shortcuts.search")
+            ShortcutKeySearchButton(query: $shortcutSearch.keyQuery, preview: $shortcutKeyPreview)
+        }
+        .padding(.horizontal, 2 * metrics.itemSpacing)
+        .padding(.bottom, metrics.itemSpacing)
+        .background {
+            if handlesKeys && shortcutKeyPreview != nil {
+                ShortcutKeyboardCapture(onInput: receiveShortcutKeySearch)
+            }
+        }
+        .onDisappear { shortcutKeyPreview = nil }
+    }
+
+    private var settingsForm: some View {
+        Form {
+            switch selectedPage {
+            case .general: GeneralSettingsSections(settings: settings, monospaceFontFamilies: $monospaceFontFamilies)
+            case .textEditor: TextEditorSettingsSections(settings: settings)
+            case .terminal: TerminalSettingsSections(settings: settings)
+            case .fileManager: FileManagerSettingsSections(settings: settings, draft: $presentation.excludedFilesDraft)
+            case .git: GitSettingsSections(settings: settings, draft: $presentation.gitHostingDraft)
+            case .preview(let kind):
+                Section(String(localized: "Appearance", table: "Settings")) {
+                    let label = kind == .markdown || kind == .table
+                        ? String(localized: "Always use light previews", table: "Settings")
+                        : String(localized: "Always use white background", table: "Settings")
+                    Toggle(label, isOn: Binding(
+                        get: { settings[keepLight: kind] },
+                        set: { settings[keepLight: kind] = $0 }
+                    ))
+                    .accessibilityIdentifier("bailey.settings.preview.\(kind.rawValue).keepLight")
+                }
+                if kind == .markdown || kind == .table {
+                    Section(String(localized: "Font", table: "Settings")) {
+                        if kind == .markdown {
+                            SettingsFontSizeRow(String(localized: "Reading font size", table: "Settings"), role: .reader, settings: settings)
+                        } else {
+                            SettingsFontSizeRow(String(localized: "Table font size", table: "Settings"), role: .table, settings: settings)
+                        }
+                    }
+                }
+            case .shortcuts: ShortcutSettingsSections(settings: settings, search: shortcutSearch, isActive: handlesKeys)
+            case .spaces, .space:
+                if settings.spacesEnabled {
+                    SettingsSpaceSections(application: application, presentationWindow: { manager.attachedWindow },
+                                          detail: selectedPage.spaceTarget, openSpace: presentation.openSpace,
+                                          isDeletingSpace: isDeletingSpace,
+                                          restoreShortcut: settings.shortcutBinding(for: .restoreClosedItem),
+                                          deleteSpace: { spaceToDelete = $0 },
+                                          openSSHProject: { target in
+                                              DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
+                                          })
+                } else {
+                    Section {
+                        Text(String(localized: "Enable Spaces to group projects. Your existing spaces are kept while off.", table: "Settings"))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            case .notifications: BarkSettingsSections(state: barkSettings)
+            case .portForwarding: portForwardingSettings
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     private func removeSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
@@ -354,18 +372,7 @@ struct SettingsView: View {
                 spaceDeletionFailed = application.spaceOwner(for: target) != nil
                 return
             }
-            forgetSpacePage(target)
-        }
-    }
-
-    private func forgetSpacePage(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        let history = visits.prefix(visitIndex).filter { $0.spaceTarget != target }
-        if selectedPage.spaceTarget == target {
-            visits = history.last == .spaces ? history : history + [.spaces]
-            visitIndex = visits.count - 1
-        } else {
-            visits.removeAll { $0.spaceTarget == target }
-            visitIndex = history.count
+            presentation.forgetSpace(target)
         }
     }
 
@@ -374,7 +381,7 @@ struct SettingsView: View {
         // Give the name editor's focus-loss / onDisappear commit the current turn first.
         DispatchQueue.main.async {
             guard let owner = application.spaceOwner(for: target), owner.discardSpaceDraft(target.space) else { return }
-            forgetSpacePage(target)
+            presentation.forgetSpace(target)
         }
     }
 
@@ -392,13 +399,13 @@ struct SettingsView: View {
     private func sidebarRow(_ page: SettingsPage) -> some View {
         // Keep the glyph and title in one row content view. Sidebar Label's
         // native icon slot may be populated after the text is already visible.
-        HStack(spacing: 7) {
+        HStack(spacing: 7 * metrics.scale) {
             Image(systemName: page.icon)
                 .symbolRenderingMode(.monochrome)
                 .imageScale(.medium)
-                .frame(width: 18)
+                .frame(width: 18 * metrics.scale)
                 .accessibilityHidden(true)
-            Text(page.title)
+            Text(page.title).lineLimit(1)
         }
         .tag(page)
     }
@@ -415,21 +422,17 @@ struct SettingsView: View {
     }
 }
 
-/// AppKit can close a SwiftUI Window without removing its settings view.
-struct SettingsWindowEvent: NSViewRepresentable {
-    let name: Notification.Name
+struct SettingsHostWindowClose: NSViewRepresentable {
     let action: () -> Void
 
-    func makeNSView(context: Context) -> Listener { Listener(name: name, action: action) }
+    func makeNSView(context: Context) -> Listener { Listener(action: action) }
     func updateNSView(_ view: Listener, context: Context) { view.action = action }
 
     final class Listener: NSView {
-        let name: Notification.Name
         var action: () -> Void
         private var observer: (any NSObjectProtocol)?
 
-        init(name: Notification.Name, action: @escaping () -> Void) {
-            self.name = name
+        init(action: @escaping () -> Void) {
             self.action = action
             super.init(frame: .zero)
         }
@@ -441,7 +444,7 @@ struct SettingsWindowEvent: NSViewRepresentable {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             guard let window else { return }
-            observer = NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
+            observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.action() }
             }
         }

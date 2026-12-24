@@ -405,7 +405,7 @@ final class GitChangesUITests: XCTestCase {
         }
         func setSmartScroll(_ enabled: Bool) throws {
             app.typeKey(",", modifierFlags: .command)
-            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            let settings = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(settings.waitForExistence(timeout: 10))
             let git = settings.outlines.firstMatch.staticTexts.matching(NSPredicate(format: "value == %@", "Git")).firstMatch
             XCTAssertTrue(git.waitForExistence(timeout: 5))

@@ -81,7 +81,7 @@
 | [browser.md](features/browser.md) | 浏览器标签、导航与开发服务入口 | WebView、地址处理或导航改变 |
 | [ssh.md](features/ssh.md) | 远端身份、后端、断线和重连 | 连接、远端操作或目标绑定改变 |
 | [tunnels.md](features/tunnels.md) | 长期 SSH 隧道的配置与生命周期 | 转发、认证或监听规则改变 |
-| [settings.md](features/settings.md) | 偏好、配置文件和即时应用 | 设置项、读写或默认值改变 |
+| [settings.md](features/settings.md) | 设置标签、配置文件和即时应用 | 设置入口、设置项、读写或默认值改变 |
 
 ## 根目录入口
 

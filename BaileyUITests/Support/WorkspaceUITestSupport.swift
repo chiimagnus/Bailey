@@ -25,8 +25,12 @@ enum WorkspaceUITestSupport {
         text.split(whereSeparator: \.isNewline).contains { $0.hasPrefix(key + " =") }
     }
 
-    static func settingsWindow(in app: XCUIApplication) -> XCUIElement {
-        app.windows["settings"]
+    static func settingsContent(in app: XCUIApplication) -> XCUIElement {
+        app.windows.firstMatch.descendants(matching: .any)["bailey.settings.content"].firstMatch
+    }
+
+    static func settingsPageTitle(in settings: XCUIElement) -> XCUIElement {
+        settings.staticTexts["bailey.settings.pageTitle"]
     }
 
     static func spacePicker(in container: XCUIElement) -> XCUIElement {

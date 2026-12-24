@@ -14,9 +14,9 @@ final class SettingsNavigationUITests: XCTestCase {
 
         func openSettings() -> XCUIElement {
             app.typeKey(",", modifierFlags: .command)
-            let window = WorkspaceUITestSupport.settingsWindow(in: app)
+            let window = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(window.waitForExistence(timeout: 10))
-            XCTAssertEqual(window.title, "General")
+            XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "General")
             return window
         }
         func waitForButton(_ button: XCUIElement, enabled: Bool) {
@@ -106,7 +106,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(saved.contains("font-size = 19"))
     }
 
-    func testOpenSettingsFileUsesCurrentInstanceWithoutAProject() throws {
+    func testOpenSettingsFileContextMenuWorksWithAndWithoutAProject() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let marker = "Bailey configuration fixture " + UUID().uuidString
@@ -121,38 +121,45 @@ final class SettingsNavigationUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
         )
-        app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        let sidebar = settings.outlines.firstMatch
-        let git = sidebar.staticTexts.matching(NSPredicate(format: "value == %@", "Git")).firstMatch
-        XCTAssertTrue(git.waitForExistence(timeout: 5))
-        git.click()
-        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "title == %@", "Git"), object: settings
-        )], timeout: 5) == .completed)
-        let open = settings.buttons["bailey.settings.openFile"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5), "The sidebar action must remain available outside General")
-        XCTAssertLessThan(open.frame.midX, settings.frame.minX + 220)
-        XCTAssertTrue(settings.toolbars.firstMatch.exists)
-        XCTAssertLessThanOrEqual(open.frame.midY, sidebar.frame.minY,
-                                 "The settings-file icon belongs to the sidebar toolbar")
-        open.click()
+        let workspace = app.windows["main-AppWindow-1"]
+        let settingsTab = workspace.buttons["bailey.dock.settings"]
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        func openSettingsFile(inProject: Bool) throws {
+            XCTAssertTrue(settingsTab.waitForExistence(timeout: 10))
+            XCTAssertFalse(settings.buttons.matching(NSPredicate(
+                format: "label == %@ OR identifier == %@", "Open Settings File", "bailey.settings.openFile"
+            )).firstMatch.exists, "The Settings body must not duplicate the tab menu action")
+            let point = if inProject {
+                try WorkspaceUITestSupport.visibleDockTabPoint(settingsTab, id: "bailey.dock.settings", in: workspace)
+            } else {
+                settingsTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            }
+            point.rightClick()
+            let action = WorkspaceUITestSupport.menuItem("Open Settings File", in: app)
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            action.click()
+        }
 
-        let target = app.windows.containing(.button, identifier: "bailey.tab.file").firstMatch
-        let tab = WorkspaceUITestSupport.fileTab(config, in: target)
+        XCTAssertTrue(workspace.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        try openSettingsFile(inProject: false)
+
+        let tab = WorkspaceUITestSupport.fileTab(config, in: workspace)
         XCTAssertTrue(tab.waitForExistence(timeout: 15), "Open the actual configuration in Bailey's editor")
-        let editor = target.textViews.matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
+        let editor = workspace.textViews.matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.windows.count, 1, "The configuration file must open in the Settings tab's workspace")
         let documented = try Data(contentsOf: config)
         XCTAssertTrue(documented.suffix(original.count).elementsEqual(original),
                       "Adding the reference must preserve every original byte")
         XCTAssertEqual(editor.value as? String, String(data: documented, encoding: .utf8))
         XCTAssertTrue(String(data: documented, encoding: .utf8)?.hasPrefix("# Bailey configuration reference") == true)
-        XCTAssertTrue(settings.exists)
-        settings.buttons["bailey.settings.openFile"].click()
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
-        XCTAssertEqual(target.buttons.matching(identifier: "bailey.tab.file").count, 1)
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        try openSettingsFile(inProject: true)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(workspace.buttons.matching(identifier: "bailey.tab.file").count, 1)
         XCTAssertEqual(try Data(contentsOf: config), documented)
     }
 
@@ -171,7 +178,7 @@ final class SettingsNavigationUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let sidebar = window.outlines.firstMatch
         func choose(_ page: String) {
@@ -190,11 +197,12 @@ final class SettingsNavigationUITests: XCTestCase {
                 CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
             ).click()
             XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "title == %@", page), object: window
+                predicate: NSPredicate(format: "value == %@", page),
+                object: WorkspaceUITestSupport.settingsPageTitle(in: window)
             )], timeout: 5) == .completed)
         }
 
-        XCTAssertEqual(window.title, "General")
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "General")
         XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
         XCTAssertTrue(window.popUpButtons["bailey.settings.monospaceFont"].exists)
         let hoverClose = window.descendants(matching: .any)["bailey.settings.showTabCloseOnHover"].firstMatch
@@ -292,9 +300,9 @@ final class SettingsNavigationUITests: XCTestCase {
             in: self, language: "zh-Hans", configurationHome: fixture.root, clipboardIsReadOnly: true
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
-        XCTAssertEqual(window.title, "通用")
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "通用")
         let sidebar = window.outlines.firstMatch
         // Native outline section headers appear in the AX hierarchy as
         // nested static text, but XCTest's typed outline query omits them.
@@ -334,9 +342,9 @@ final class SettingsNavigationUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
-        XCTAssertEqual(window.title, "General")
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "General")
         XCTAssertFalse(window.buttons["Reset to Defaults"].exists)
         XCTAssertEqual(try Data(contentsOf: config), original)
 
@@ -358,7 +366,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(afterFiles.contains(#"theme = "dark""#))
 
         choose("Shortcuts")
-        let query = window.toolbars.firstMatch.searchFields.firstMatch
+        let query = window.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         query.click()
         query.typeText("new terminal")
@@ -372,16 +380,20 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(afterShortcut.contains(#"theme = "dark""#))
     }
 
-    func testUnifiedSettingsToolbarTracksWindowLocalHistory() throws {
+    func testSettingsTabTracksWindowLocalHistoryWithoutResizingTheWorkspace() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
         let main = app.windows["main-AppWindow-1"]
+        let originalFrame = main.frame
+        let originalTitle = main.title
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(main.frame, originalFrame)
+        XCTAssertEqual(main.title, originalTitle)
 
         let initial = XCTAttachment(screenshot: window.screenshot())
-        initial.name = "Settings native toolbar"
+        initial.name = "Settings navigation inside the Dock"
         initial.lifetime = .keepAlways
         add(initial)
 
@@ -389,28 +401,13 @@ final class SettingsNavigationUITests: XCTestCase {
         let forward = window.buttons["bailey.settings.forward"]
         XCTAssertTrue(back.waitForExistence(timeout: 5), window.debugDescription)
         XCTAssertTrue(forward.exists)
-        XCTAssertEqual(window.title, "General")
+        let title = WorkspaceUITestSupport.settingsPageTitle(in: window)
+        XCTAssertEqual(title.value as? String, "General")
         XCTAssertFalse(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
         XCTAssertEqual(back.frame.midY, forward.frame.midY, accuracy: 1)
         XCTAssertLessThan(back.frame.midX, forward.frame.midX)
         XCTAssertLessThan(back.frame.midY - window.frame.minY, 36)
-
-        let initialFrame = window.frame
-        XCTAssertEqual(initialFrame.width, 640, accuracy: 1)
-        func resize(dx: CGFloat, dy: CGFloat) {
-            let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 0.995, dy: 0.995))
-            corner.click(forDuration: 0.3, thenDragTo: corner.withOffset(CGVector(dx: dx, dy: dy)))
-        }
-        resize(dx: -170, dy: -100)
-        let reduced = window.frame
-        XCTAssertEqual(reduced.width, initialFrame.width, accuracy: 1)
-        XCTAssertLessThan(reduced.height, initialFrame.height - 55)
-        resize(dx: 220, dy: 135)
-        let enlarged = window.frame
-        XCTAssertEqual(enlarged.width, initialFrame.width, accuracy: 1)
-        XCTAssertGreaterThan(enlarged.height, initialFrame.height + 15)
-        XCTAssertEqual(back.frame.midY - enlarged.minY, 26, accuracy: 6)
 
         let readerControl = window.sliders["Reading font size"].firstMatch
         let filesControl = window.textViews["Excluded file patterns"].firstMatch
@@ -419,14 +416,14 @@ final class SettingsNavigationUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
             row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
             let titleChanged = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "title == %@", page), object: window
+                predicate: NSPredicate(format: "value == %@", page), object: title
             )
             XCTAssertEqual(XCTWaiter.wait(for: [titleChanged], timeout: 5), .completed)
         }
 
         choose("Markdown Preview")
         XCTAssertTrue(readerControl.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.title, "Markdown Preview")
+        XCTAssertEqual(title.value as? String, "Markdown Preview")
         XCTAssertTrue(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
         choose("File Manager")
@@ -444,8 +441,9 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertFalse(forward.isEnabled)
 
         app.typeKey(",", modifierFlags: .command)
-        XCTAssertEqual(app.windows.count, 2)
-        XCTAssertEqual(window.title, "Git", "Opening the visible settings window must not change selection")
+        XCTAssertEqual(app.windows.count, 1)
+        XCTAssertEqual(main.buttons.matching(identifier: "bailey.dock.settings").count, 1)
+        XCTAssertEqual(title.value as? String, "Git", "Opening the visible settings tab must not change selection")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         XCTAssertTrue(main.exists)
@@ -453,7 +451,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.title, "Git", "Closing and reopening must preserve selection")
+        XCTAssertEqual(title.value as? String, "Git", "Closing and reopening must preserve selection")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         app.typeKey("[", modifierFlags: .command)
@@ -462,8 +460,8 @@ final class SettingsNavigationUITests: XCTestCase {
         // without relying on XCTest's AppKit menu-bar hit testing.
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.title, "Git", "The workspace shortcut does not navigate Settings")
-        XCTAssertTrue(back.isEnabled, "Reopening the same settings window preserves its history")
+        XCTAssertEqual(title.value as? String, "Git", "The workspace shortcut does not navigate hidden Settings")
+        XCTAssertTrue(back.isEnabled, "Reopening the settings tab preserves its history")
         choose("General")
         let dark = if #available(macOS 27.0, *) {
             window.descendants(matching: .tab)["Dark"].firstMatch
@@ -475,7 +473,7 @@ final class SettingsNavigationUITests: XCTestCase {
         choose("Markdown Preview")
         XCTAssertTrue(readerControl.waitForExistence(timeout: 5))
         let darkShot = XCTAttachment(screenshot: window.screenshot())
-        darkShot.name = "Settings native toolbar in dark mode"
+        darkShot.name = "Settings tab in dark mode"
         darkShot.lifetime = .keepAlways
         add(darkShot)
     }
@@ -493,7 +491,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertGreaterThan(original.height, 100)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 8))
         let row = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -530,13 +528,14 @@ final class SettingsNavigationUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                    configurationHome: fixture.root, project: file.deletingLastPathComponent())
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         let title = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "title == %@", "Spaces"), object: window
+            predicate: NSPredicate(format: "value == %@", "Spaces"),
+            object: WorkspaceUITestSupport.settingsPageTitle(in: window)
         )
         XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 6), .completed)
         XCTAssertFalse(window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Projects")).firstMatch.exists)
@@ -567,7 +566,7 @@ final class SettingsNavigationUITests: XCTestCase {
         addSpace.click()
         let name = window.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertFalse(window.sheets.firstMatch.exists)
+        XCTAssertFalse(app.windows.firstMatch.sheets.firstMatch.exists)
         XCTAssertEqual(name.value as? String, "Dog")
         XCTAssertFalse(window.buttons["Create Space"].exists)
         app.activate()
@@ -652,7 +651,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                     clipboardIsReadOnly: true)
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         let spaces = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
         XCTAssertTrue(spaces.waitForExistence(timeout: 8))
         spaces.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
@@ -684,7 +683,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(delete.waitForExistence(timeout: 8))
         delete.click()
-        let sheet = window.sheets.firstMatch
+        let sheet = app.windows.firstMatch.sheets.firstMatch
         let confirm = sheet.buttons["Delete Space"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         app.typeKey(.return, modifierFlags: [])
@@ -716,7 +715,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                     clipboardIsReadOnly: true)
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         func open(_ title: String) {
             let row = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", title)).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8))
@@ -763,7 +762,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                     clipboardIsReadOnly: true)
         app.typeKey(",", modifierFlags: .command)
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         let spaces = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
         XCTAssertTrue(spaces.waitForExistence(timeout: 8))
         spaces.click()
@@ -859,7 +858,7 @@ final class SettingsNavigationUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [menuReady], timeout: 5), .completed)
             try XCTUnwrap(edits.allElementsBoundByIndex.first(where: \.isHittable)).click()
-            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            let settings = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 8))
             return settings
         }
@@ -906,7 +905,7 @@ final class SettingsNavigationUITests: XCTestCase {
         center(grip("DragProjectBeta")).click(forDuration: 0.25, thenDragTo: center(row("DragProjectAlpha")))
         let saved = ["DragProjectBeta", "DragProjectAlpha", "DragProjectGamma"]
         assertOrder(saved, "The adjacent reorder must take effect before closing Settings")
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
         _ = try openSpaceDetails()
         assertOrder(saved, "Reopening Settings must keep the project order")
@@ -920,7 +919,7 @@ final class SettingsNavigationUITests: XCTestCase {
         _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let spaces = window.outlines.staticTexts["Spaces"].firstMatch
         XCTAssertTrue(spaces.waitForExistence(timeout: 5))
@@ -934,7 +933,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let local = app.menuItems["Add Local Folder…"].firstMatch
         XCTAssertTrue(local.waitForExistence(timeout: 5), window.debugDescription)
         local.click()
-        try WorkspaceUITestSupport.choose(second.deletingLastPathComponent(), in: app, window: window)
+        try WorkspaceUITestSupport.choose(second.deletingLastPathComponent(), in: app)
 
         let projects = window.descendants(matching: .any).matching(identifier: "bailey.settings.spaceProject")
         let beta = projects.matching(NSPredicate(format: "label CONTAINS %@", "WorkspaceBeta")).firstMatch
@@ -961,7 +960,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let ssh = app.menuItems["Add SSH Project…"].firstMatch
         XCTAssertTrue(ssh.waitForExistence(timeout: 5))
         ssh.click()
-        let sshSheet = window.sheets.firstMatch
+        let sshSheet = app.windows.firstMatch.sheets.firstMatch
         XCTAssertTrue(sshSheet.waitForExistence(timeout: 8), window.debugDescription)
         let cancel = sshSheet.buttons["Cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
@@ -975,7 +974,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let page = window.outlines.staticTexts["File Manager"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
@@ -993,7 +992,7 @@ final class SettingsNavigationUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed,
                        "Editing must save without leaving the input")
-        XCTAssertEqual(window.title, "File Manager")
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "File Manager")
         XCTAssertFalse(window.staticTexts["Changes are saved automatically."].exists)
         XCTAssertFalse(window.buttons["Done"].exists)
         field.typeKey("a", modifierFlags: .command)
@@ -1001,12 +1000,12 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey("x", modifierFlags: [])
         XCTAssertEqual(field.value as? String, "**/cache", "Escape must release the editor's keyboard focus")
-        XCTAssertEqual(window.title, "File Manager")
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "File Manager")
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/cache"))
         field.click()
         field.typeKey("a", modifierFlags: .command)
         field.typeText("**/final")
-        window.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/final"))
     }
@@ -1016,7 +1015,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let page = window.outlines.staticTexts["File Manager"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
@@ -1058,7 +1057,7 @@ final class SettingsNavigationUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
         let portForwarding = window.outlines.staticTexts.matching(
             NSPredicate(format: "value == %@", "Port Forwarding")).firstMatch
@@ -1068,7 +1067,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(addForward.waitForExistence(timeout: 5), window.debugDescription)
         addForward.click()
 
-        let sheet = window.sheets.firstMatch
+        let sheet = app.windows.firstMatch.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
         sheet.buttons["Save"].click()
         XCTAssertTrue(sheet.staticTexts["Enter the remote port as a number."].waitForExistence(timeout: 5))
@@ -1091,14 +1090,15 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(text.contains("enabled = false"))
     }
 
-    func testPaletteOpensSettingsWindow() throws {
+    func testPaletteAndMenuReuseSettingsTabInTheCurrentWorkspace() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
         )
         let main = app.windows["main-AppWindow-1"]
-        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        let tabs = main.buttons.matching(identifier: "bailey.dock.settings")
         app.typeKey("p", modifierFlags: .command)
         let palette = main.textFields["bailey.commandPalette.search"]
         XCTAssertTrue(palette.waitForExistence(timeout: 5))
@@ -1107,7 +1107,21 @@ final class SettingsNavigationUITests: XCTestCase {
             .matching(NSPredicate(format: "value == %@", "settings")).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         result.click()
-        XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.windows.count, 2)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.windows.count, 1)
+        XCTAssertEqual(tabs.count, 1)
+
+        let git = settings.outlines.staticTexts["Git"].firstMatch
+        XCTAssertTrue(git.waitForExistence(timeout: 5))
+        git.click()
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: settings).value as? String, "Git")
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertEqual(app.windows.count, 1)
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(tabs.count, 0)
+        XCTAssertTrue(main.exists)
     }
 }

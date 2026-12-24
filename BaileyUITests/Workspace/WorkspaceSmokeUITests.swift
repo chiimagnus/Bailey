@@ -239,14 +239,14 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.click()
-        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
         let name = settings.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         name.click()
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Dog Park")
         app.typeKey(.return, modifierFlags: [])
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(original))
         XCTAssertTrue(project.exists)
@@ -281,7 +281,7 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertNil(visibleMenuItem("Dog Park"))
         originalTarget.click()
         XCTAssertTrue(membership.waitForNonExistence(timeout: 5))
-        settings.buttons["_XCUI:CloseWindow"].click()
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(
             WorkspaceUITestSupport.spaceTab(originalName, in: workspace)))

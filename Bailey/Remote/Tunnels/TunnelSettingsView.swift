@@ -3,6 +3,7 @@ import SwiftUI
 
 struct TunnelSettingsView: View {
     let copyText: (String) -> Void
+    @Environment(\.dockMetrics) private var metrics
 
     @ObservedObject private var manager = TunnelManager.shared
     @State private var selection: UUID?
@@ -32,7 +33,7 @@ struct TunnelSettingsView: View {
                         Text(tunnel.name)
                         Text(tunnel.routeDescription)
                             .foregroundStyle(.secondary)
-                            .font(.caption)
+                            .panelFont(size: 11)
                     }
                     .lineLimit(1)
                     .tooltip("\(tunnel.name)\n\(tunnel.routeDescription)")
@@ -43,12 +44,13 @@ struct TunnelSettingsView: View {
                 }
                 .width(min: 88, ideal: 105, max: 132)
             }
-            .frame(height: 142)
+            .scrollContentBackground(.hidden)
+            .frame(height: 142 * metrics.scale)
             .accessibilityLabel(String(localized: "Saved port forwards", table: "Workspace"))
             .overlay {
                 if manager.tunnels.isEmpty {
                     Text(String(localized: "No saved forwards. Click + to add one.", table: "Workspace"))
-                        .font(.callout)
+                        .panelFont(size: 12)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -95,6 +97,7 @@ struct TunnelSettingsView: View {
                 selection = saved.id
                 editor = nil
             }
+            .systemPresentationTypography()
         }
         .alert(
             conflict ?? "",
@@ -145,7 +148,7 @@ struct TunnelSettingsView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { time in
                             let seconds = max(0, Int(retryAt.timeIntervalSince(time.date).rounded(.up)))
                             Text(String(localized: "retrying in \(String(seconds)) s", table: "Workspace"))
-                                .font(.caption)
+                                .panelFont(size: 11)
                                 .foregroundStyle(.secondary)
                         }
                     }

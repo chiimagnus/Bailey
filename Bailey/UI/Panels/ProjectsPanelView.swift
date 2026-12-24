@@ -525,7 +525,6 @@ struct SpaceSwitcher: View {
 
     let manager: WorkspaceWindowModel
     let availableWidth: CGFloat
-    @Environment(\.openWindow) private var openWindow
     @State private var scrollPosition = ScrollPosition()
 
     var body: some View {
@@ -557,7 +556,7 @@ struct SpaceSwitcher: View {
                 afterExplorerMenu(in: manager) {
                     guard AppSettings.shared.spacesEnabled,
                           let target = manager.addSpaceForSettings() else { return }
-                    showSpaceSettings(target)
+                    manager.showSpaceSettings(target)
                 }
             } label: {
                 Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
@@ -565,16 +564,12 @@ struct SpaceSwitcher: View {
             Button(String(localized: "Edit Space…", table: "Sidebar")) {
                 afterExplorerMenu(in: manager) {
                     guard AppSettings.shared.spacesEnabled else { return }
-                    showSpaceSettings(.init(window: manager.settingsIdentity, space: selection))
+                    manager.showSpaceSettings(.init(window: manager.settingsIdentity, space: selection))
                 }
             }
         }
     }
 
-    private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        manager.application.pendingSpaceSettings = target
-        openWindow(id: SettingsView.windowID)
-    }
 
     private func buttons(_ spaces: [WorkspaceWindowModel.Space], selection: UUID) -> some View {
         HStack(spacing: 0) {

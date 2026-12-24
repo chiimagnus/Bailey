@@ -85,7 +85,6 @@ private struct AppIconSettingsRow: View {
                 .accessibilityIdentifier("bailey.settings.appIcon.choose")
             }
         }
-        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification) { expanded = false })
     }
 
     @ViewBuilder private func image(_ icon: AppIconChoice, size: CGFloat) -> some View {
@@ -131,7 +130,7 @@ struct GeneralSettingsSections: View {
 
             if settings.languageChangePending {
                 Text("Language changes take effect the next time Bailey opens.", tableName: "Settings")
-                    .font(.callout)
+                    .panelFont(size: 12)
                     .foregroundStyle(.secondary)
             }
             AppIconSettingsRow(settings: settings)
@@ -410,11 +409,15 @@ private struct SettingsRulesEditor: View {
     let rules: (String) -> [String]
     let apply: ([String]) throws -> Void
     @FocusState private var isEditing: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var lastAppliedText: String?
 
     var body: some View {
-        TextEditor(text: Binding(get: { draft.text ?? saved.joined(separator: "\n") },
-                                 set: { draft.text = $0 }))
-            .font(.system(.body, design: .monospaced))
+        TextEditor(text: Binding(get: { draft.text ?? saved.joined(separator: "\n") }, set: { text in
+            if text != draft.text { lastAppliedText = nil }
+            draft.text = text
+        }))
+            .panelFont(size: 14, design: .monospaced)
             .frame(minHeight: height)
             .accessibilityLabel(label)
             .focused($isEditing)
@@ -427,11 +430,12 @@ private struct SettingsRulesEditor: View {
             }
             .onExitCommand(perform: finishEditing)
             .onChange(of: isEditing) { _, editing in if !editing { commit() } }
+            .onChange(of: isEnabled) { _, enabled in if !enabled { commit() } }
             .onDisappear(perform: commit)
-            .background(SettingsWindowEvent(name: NSWindow.willCloseNotification, action: commit))
+            .background(SettingsHostWindowClose(action: commit))
         if let error = draft.error {
             Label(error, systemImage: "exclamationmark.circle")
-                .font(.callout)
+                .panelFont(size: 12)
                 .foregroundStyle(.red)
                 .accessibilityIdentifier("bailey.settings.rulesError")
         }
@@ -439,7 +443,12 @@ private struct SettingsRulesEditor: View {
 
     private func saveDraft(retainingText: Bool) {
         guard let text = draft.text else { return }
+        if text == lastAppliedText {
+            if !retainingText { draft.text = nil }
+            return
+        }
         draft.commit(rules: rules(text), current: saved, retainingText: retainingText, apply: apply)
+        if retainingText, draft.error == nil { lastAppliedText = text }
     }
 
     private func commit() { saveDraft(retainingText: false) }
@@ -464,7 +473,7 @@ struct SettingsInfoLabel: View {
         HStack(spacing: 5) {
             Text(verbatim: title)
             Image(systemName: "info.circle")
-                .font(.callout)
+                .panelFont(size: 12)
                 .foregroundStyle(.secondary)
                 .tooltip(description, edge: .below)
                 .accessibilityLabel(Text(verbatim: description))

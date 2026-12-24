@@ -30,8 +30,9 @@ struct DockLayout {
 
     var emptyProjectPaneID: UUID? {
         let candidates = panes.filter { pane in
-            guard let plugins = pane.group.outerItem(containing: .plugins) else { return true }
-            return pane.group.selected != plugins
+            !DockItem.auxiliaryTools.contains {
+                pane.group.contains($0) && pane.group.selected == pane.group.outerItem(containing: $0)
+            }
         }
         return (candidates.first { $0.group.isVacant }
             ?? candidates.first { !$0.group.contains(.files) }
@@ -431,6 +432,7 @@ extension DockItem {
         case .files: "folder"
         case .git: "arrow.triangle.branch"
         case .plugins: "puzzlepiece.extension"
+        case .settings: "gearshape"
         case .workspaceBlank: "rectangle"
         case .tab: "terminal"
         case .filePreview: "doc.richtext"
@@ -443,6 +445,7 @@ extension DockItem {
         case .files: "files"
         case .git: "git"
         case .plugins: "plugins"
+        case .settings: "settings"
         case .workspaceBlank: "blank"
         case .filePreview: "markdown-preview"
         case .tab: "tab"
@@ -455,6 +458,7 @@ extension DockItem {
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
         case .plugins: String(localized: "Plugin Center", table: "Interface")
+        case .settings: String(localized: "Settings", table: "Settings")
         case .workspaceBlank: String(localized: "Blank Tab", table: "Interface")
         case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
@@ -586,7 +590,7 @@ private struct DockTreeView: View {
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
             let compositions = project.map { compositionPlacements(in: visiblePanes, dock: $0.dock) } ?? [:]
-            let tools = project.map { toolPlacements(in: layout, dock: $0.dock, compositions: compositions) } ?? []
+            let tools = toolPlacements(in: layout, dock: project?.dock, compositions: compositions)
             let hostedTabs = actuallyDisplayedTabs(in: visiblePanes, compositions: compositions)
             ZStack(alignment: .topLeading) {
                 let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
@@ -623,24 +627,22 @@ private struct DockTreeView: View {
                     .disabled(!visible)
                     .accessibilityHidden(!visible)
                 }
-                if let project {
-                    ForEach(tools) { tool in
-                        RetainedDockToolSurface(isVisible: tool.isVisible) {
-                            toolSurface(tool, project: project)
-                        }
-                            .frame(width: tool.frame.width, height: tool.frame.height)
-                            .background(DockPanelFocusScope(manager: manager, item: tool.id, groupID: tool.groupID))
-                            .contentShape(Rectangle())
-                            .onHover { hovering in
-                                if hovering && tool.isVisible { hoveredTool = tool.id }
-                                else if hoveredTool == tool.id { hoveredTool = nil }
-                            }
-                            .position(x: tool.frame.midX, y: tool.frame.midY)
-                            .opacity(tool.isVisible ? 1 : 0)
-                            .disabled(!tool.isVisible)
-                            .allowsHitTesting(tool.isVisible)
-                            .accessibilityHidden(!tool.isVisible)
+                ForEach(tools) { tool in
+                    RetainedDockToolSurface(isVisible: tool.isVisible) {
+                        toolSurface(tool, project: project)
                     }
+                        .frame(width: tool.frame.width, height: tool.frame.height)
+                        .background(DockPanelFocusScope(manager: manager, item: tool.id, groupID: tool.groupID))
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering && tool.isVisible { hoveredTool = tool.id }
+                            else if hoveredTool == tool.id { hoveredTool = nil }
+                        }
+                        .position(x: tool.frame.midX, y: tool.frame.midY)
+                        .opacity(tool.isVisible ? 1 : 0)
+                        .disabled(!tool.isVisible)
+                        .allowsHitTesting(tool.isVisible)
+                        .accessibilityHidden(!tool.isVisible)
                 }
                 if let project {
                     ForEach(visiblePanes) { pane in
@@ -766,12 +768,13 @@ private struct DockTreeView: View {
         return hosted
     }
 
-    private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel,
+    private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel?,
                                 compositions: [UUID: CompositionPlacement]) -> [ToolPlacement] {
-        DockItem.windowTools.compactMap { item in
+        (dock == nil ? DockItem.auxiliaryTools : DockItem.windowTools).compactMap { item in
             guard let pane = layout.allPanes.first(where: { $0.group.contains(item) }) else { return nil }
             let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
-            let displayed = pane.isVisible && dock.isMemberDisplayed(item, in: pane.group)
+            let displayed = pane.isVisible && (dock?.isMemberDisplayed(item, in: pane.group)
+                ?? (manager.displayedEmptyWorkspaceTool(in: pane.group) == item))
             var frame = body
             if let geometry = compositions[pane.id],
                let member = geometry.layout.members.first(where: { $0.id == item }), !member.collapsed {
@@ -784,18 +787,22 @@ private struct DockTreeView: View {
     }
 
     @ViewBuilder
-    private func toolSurface(_ tool: ToolPlacement, project: Project) -> some View {
+    private func toolSurface(_ tool: ToolPlacement, project: Project?) -> some View {
         switch tool.id {
         case .files:
             ProjectFilesPanel(manager: manager, git: git)
         case .plugins:
             PluginCenterView(copyText: manager.application.copyText)
+        case .settings:
+            SettingsView(manager: manager, isVisible: tool.isVisible)
         case .git:
-            ToolPanelView(manager: manager, git: git, isVisible: tool.isVisible)
-                .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
-                    manager: manager,
-                    destination: (projectID: project.id, groupID: tool.groupID)
-                ))
+            if let project {
+                ToolPanelView(manager: manager, git: git, isVisible: tool.isVisible)
+                    .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
+                        manager: manager,
+                        destination: (projectID: project.id, groupID: tool.groupID)
+                    ))
+            }
         default: EmptyView()
         }
     }
@@ -941,6 +948,13 @@ private struct RetainedDockToolSurface<Content: View>: View {
     }
 }
 
+private func openSettingsFileMenuItem(manager: WorkspaceWindowModel, isCurrent: @escaping () -> Bool) -> some View {
+    Button(String(localized: "Open Settings File", table: "Settings")) {
+        guard isCurrent() else { return }
+        manager.openSettingsFile()
+    }
+}
+
 /// Unbound tool slots retain the real window geometry without making a fake Project.
 private struct EmptyDockGroup: View {
     @Environment(\.dockMetrics) private var metrics
@@ -951,25 +965,42 @@ private struct EmptyDockGroup: View {
     let showsAddProject: Bool
 
     var body: some View {
-        let pluginEntry = group.outerItem(containing: .plugins)
+        let hasAuxiliaryTool = DockItem.auxiliaryTools.contains(where: group.contains)
         VStack(spacing: 0) {
             HStack(spacing: metrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
-                    if item.isWorkspaceBlank || item == pluginEntry || (item == .files && pluginEntry != nil) {
+                    let tool = manager.displayedEmptyWorkspaceTool(in: group, outerItem: item)
+                    if item.isWorkspaceBlank || tool != nil || (item == .files && hasAuxiliaryTool) {
                         HStack(spacing: 0) {
                             Button {
-                                manager.selectEmptyWorkspaceTab(item)
+                                manager.selectEmptyWorkspaceTab(tool ?? item)
                             } label: {
                                 tabLabel(item, selected: group.selected == item)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
-                            if (item.isWorkspaceBlank && manager.dockLayout.root.groups.count > 1) || item == pluginEntry {
+                            .contextMenu {
+                                if group.outerItem(containing: .settings) == item {
+                                    openSettingsFileMenuItem(manager: manager) {
+                                        manager.selectedProject == nil
+                                            && manager.dockLayout.root.group(id: group.id)?.outerItem(containing: .settings) == item
+                                    }
+                                    Divider()
+                                    Button(String(localized: "Close Tab", table: "Interface")) {
+                                        guard manager.selectedProject == nil, manager.attachedWindow?.isKeyWindow == true,
+                                              manager.dockLayout.root.group(id: group.id)?.outerItem(containing: .settings) == item
+                                        else { return }
+                                        manager.closeEmptyWorkspaceTab(tool ?? item)
+                                    }
+                                    .keyboardShortcut("w", modifiers: .command)
+                                }
+                            }
+                            if (item.isWorkspaceBlank && manager.dockLayout.root.groups.count > 1) || tool != nil {
                                 ChromeIconButton(
                                     systemImage: "xmark",
                                     tooltip: String(localized: "Close Tab", table: "Interface"),
                                     fontSize: 10, fontWeight: .semibold,
-                                    action: { manager.closeEmptyWorkspaceTab(item.isWorkspaceBlank ? item : .plugins) }
+                                    action: { manager.closeEmptyWorkspaceTab(tool ?? item) }
                                 )
                                 .accessibilityLabel(String(localized: "Close Tab", table: "Interface"))
                             }
@@ -987,8 +1018,9 @@ private struct EmptyDockGroup: View {
             .frame(height: metrics.headerHeight)
             let hasFilesPanel = group.contains(.files)
             ZStack {
-                if let pluginEntry, group.selected == pluginEntry { PluginCenterView(copyText: manager.application.copyText) }
-                else if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
+                if hasFilesPanel && manager.displayedEmptyWorkspaceTool(in: group) == nil {
+                    ProjectFilesPanel(manager: manager, git: manager.git)
+                }
                 else { Color.clear }
                 if showsAddProject {
                     let space = AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil
@@ -1524,7 +1556,7 @@ struct DockTabGroupView: View {
         .overlay {
             if isMounted {
                 Group {
-                    if item == .files || item == .git || item.compositionID != nil {
+                    if item == .files || item == .git || item == .settings || item.compositionID != nil {
                         ContextMenuClickTarget(
                             onContextClick: { project.dock.selectForContextMenu(item) },
                             onMenuClosed: { finishTabContextMenu(for: item) },
@@ -1532,6 +1564,10 @@ struct DockTabGroupView: View {
                             accessibilityID: "bailey.dock.context.\(item.accessibilityName)"
                         ) {
                             compositionMenu(for: item)
+                            if item == .settings {
+                                openSettingsFileMenuItem(manager: manager) { isValidMenuTarget(item) }
+                                Divider()
+                            }
                             if group.isWorkItem(item) {
                                 toolTabCloseButton(item, closesSelection: closesSelection)
                                     .modifierKeyAlternate(.option) { closeOtherTabsButton(keeping: item, hasOthers: hasOtherWorkTabs) }
@@ -1755,6 +1791,12 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private func compositionMenu(for item: DockItem) -> some View {
         if let id = item.compositionID, let composition = group.composition(id: id) {
+            if composition.members.contains(.settings) {
+                openSettingsFileMenuItem(manager: manager) {
+                    isValidMenuTarget(item) && project.dock.composition(containing: .settings)?.id == id
+                }
+                Divider()
+            }
             let titles = composition.members.map { $0.label(project: project) }
             let repeated = Dictionary(grouping: titles, by: { $0 })
             Menu(String(localized: "Panel Title Rows", table: "Sidebar")) {
@@ -1817,7 +1859,16 @@ struct DockTabGroupView: View {
                     ? String(localized: "Collapsed", table: "Sidebar")
                     : String(localized: "Expanded", table: "Sidebar"))
                 .accessibilityIdentifier("bailey.dock.composition.member.\(section.id.accessibilityName)")
-                .contextMenu { detachButton(section.id, from: composition.id) }
+                .contextMenu {
+                    if section.id == .settings {
+                        openSettingsFileMenuItem(manager: manager) {
+                            isValidMenuTarget(composition.item)
+                                && project.dock.composition(containing: .settings)?.id == composition.id
+                        }
+                        Divider()
+                    }
+                    detachButton(section.id, from: composition.id)
+                }
                 .frame(width: section.header.width, height: section.header.height)
                 .position(x: section.header.midX, y: section.header.midY)
             }
@@ -1828,7 +1879,7 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private var content: some View {
         switch active {
-        case .files, .git, .plugins:
+        case .files, .git, .plugins, .settings:
             Color.clear
         case .composition(let id):
             if let composition = group.composition(id: id), let compositionLayout {

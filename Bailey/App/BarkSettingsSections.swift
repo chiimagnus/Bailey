@@ -87,7 +87,7 @@ struct BarkSettingsSections: View {
     var body: some View {
         Section {
             Text(String(localized: "Messages may contain sensitive terminal output.", table: "Settings"))
-                .font(.callout)
+                .panelFont(size: 12)
                 .foregroundStyle(.secondary)
             HStack {
                 SecureField(String(localized: "Bark push URL or device key", table: "Settings"), text: $state.barkURLInput)
@@ -116,11 +116,11 @@ struct BarkSettingsSections: View {
             }
             if BaileyInstanceMode.isIsolated {
                 Text(String(localized: "Device configuration and delivery are disabled in isolated test sessions.", table: "Settings"))
-                    .font(.callout)
+                    .panelFont(size: 12)
                     .foregroundStyle(.secondary)
             }
             if let status = state.barkStatus {
-                Text(verbatim: status).font(.callout).foregroundStyle(.secondary)
+                Text(verbatim: status).panelFont(size: 12).foregroundStyle(.secondary)
             }
         } header: {
             SettingsInfoLabel(

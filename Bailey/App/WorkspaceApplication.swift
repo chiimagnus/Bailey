@@ -68,6 +68,7 @@ final class WorkspaceApplication {
     }
 
     private var pendingDirectories: [String] = []
+    private var pendingSettings = false
     private struct PendingExternalOpen {
         let urls: [URL]
         let preferred: WorkspaceWindowModel?
@@ -157,15 +158,18 @@ final class WorkspaceApplication {
         let space: UUID
     }
 
-    var pendingSpaceSettings: SpaceSettingsTarget?
-
-    func takeSpaceSettingsRequest() -> SpaceSettingsTarget? {
-        defer { pendingSpaceSettings = nil }
-        return pendingSpaceSettings
+    func showSettings(in manager: WorkspaceWindowModel?) {
+        guard !isQuitting else { return }
+        if let manager {
+            guard containsWindow(manager), manager.attachedWindow?.attachedSheet == nil else { return }
+            manager.showPanel(.settings)
+        } else if windows.isEmpty, NSApp.keyWindow == nil {
+            pendingSettings = true
+            requestWindowForPendingItems()
+        }
     }
 
-    /// Settings is not a workspace window. Resolve only registered workspace
-    /// windows, retaining their creation order for an unambiguous picker.
+    /// Retain window creation order for the Spaces picker.
     func workspaceWindowsForSettings(excluding closingWindow: NSWindow? = nil) -> [WorkspaceWindowModel] {
         windows.filter { owner in
             guard let attached = owner.attachedWindow else { return false }
@@ -191,6 +195,10 @@ final class WorkspaceApplication {
         guard containsWindow(manager), manager.attachedWindow != nil else { return }
         didAttachAnyWindow = true
         isOpeningWindow = false
+        if pendingSettings {
+            pendingSettings = false
+            manager.showPanel(.settings)
+        }
         let directories = takePendingDirectories()
         manager.addLocalFolders(directories.map { URL(fileURLWithPath: $0, isDirectory: true) })
         if !directories.isEmpty { manager.attachedWindow?.makeKeyAndOrderFront(nil) }
@@ -610,7 +618,7 @@ final class WorkspaceApplication {
             ?? windows.last { $0.attachedWindow != nil }
         guard let manager else {
             pendingDirectories.append(contentsOf: directories)
-            requestWindowForPendingDirectories()
+            requestWindowForPendingItems()
             return
         }
         manager.addLocalFolders(
@@ -638,7 +646,7 @@ final class WorkspaceApplication {
             openContainingFolderIfNeeded: openContainingFolderIfNeeded, completion: completion
         ))
         deliverPendingExternalFiles()
-        requestWindowForPendingDirectories()
+        requestWindowForPendingItems()
     }
 
     private func deliverPendingExternalFiles() {
@@ -751,7 +759,7 @@ final class WorkspaceApplication {
         windowOpener = open
         deliverPendingExternalFiles()
         requestInitialWindowIfNeeded()
-        requestWindowForPendingDirectories()
+        requestWindowForPendingItems()
     }
 
     private func requestInitialWindowIfNeeded() {
@@ -764,11 +772,11 @@ final class WorkspaceApplication {
     }
 
     /// Ordinary launches leave the initial window to SwiftUI. After every
-    /// window closes, pending external items may request a new scene through
+    /// window closes, pending items may request a new scene through
     /// this application's own opener, never through a global NSApp window.
-    private func requestWindowForPendingDirectories() {
-        guard didAttachAnyWindow,
-              (!pendingDirectories.isEmpty || !pendingExternalFiles.isEmpty),
+    private func requestWindowForPendingItems() {
+        guard didAttachAnyWindow || pendingSettings,
+              pendingSettings || !pendingDirectories.isEmpty || !pendingExternalFiles.isEmpty,
               windows.isEmpty,
               !isOpeningWindow
         else { return }

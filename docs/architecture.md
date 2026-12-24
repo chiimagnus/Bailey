@@ -96,7 +96,7 @@ Files／Git 不再持有完整窗口模型，也不复制项目选择。
 
 ## 入口与数据流
 
-`BaileyApp` 声明主 `WindowGroup` 和设置场景；App delegate 提前持有应用所有者。
+`BaileyApp` 声明主 `WindowGroup`；App delegate 提前持有应用所有者。
 `WindowRootView` 用 `@State` 持有单窗模型，在实际进入场景或附着原生窗口时向应用登记；
 `ContentView` 接收该模型，
 菜单仍通过 `.focusedSceneValue(\.baileyManager, manager)`／`@FocusedValue` 定位前台窗口。
@@ -139,7 +139,8 @@ Files／Git 的原生树挂载后向窗口登记弱引用，不能遍历整窗�
 不把整窗宿主或已停车的终端当成正文。
 
 **临时输入。** 查找、行内编辑、浏览器地址栏与网页、Git Changes／Graph 的局部焦点仍由各组件处理。
-Settings、Sheet 和 Popover 沿用系统生命周期；命令面板声明接管后，底层即使在搜索框就绪前也不能抢回。
+设置标签与其他 Dock 工具共用展示和正文命中；Sheet 和 Popover 沿用系统生命周期。
+命令面板声明接管后，底层即使在搜索框就绪前也不能抢回。
 只恢复仍有效的目标；关闭、隐藏、停车、切项目或更新的交接使旧请求失效。
 已发出请求不等于已取得焦点，不用轮询取代挂载和归属检查，也不删除必要的 AppKit 生命周期检查。
 
