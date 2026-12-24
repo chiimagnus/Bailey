@@ -177,14 +177,22 @@ test: APP_BUNDLE = Bailey Dev.app
 test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YES)
 test:
 	@$(DEV_OPERATION_LOCK); \
+	scratch="$$(mktemp -d '$(abspath .build)/test-host.XXXXXXXX')"; \
+	trap 'rm -rf "$$scratch"' EXIT; \
+	if [ -z "$${TEST_RUNNER_HOME+x}$${TEST_RUNNER_CFFIXED_USER_HOME+x}" ]; then \
+		export TEST_RUNNER_HOME="$$scratch" TEST_RUNNER_CFFIXED_USER_HOME="$$scratch"; \
+	else \
+		test -n "$${TEST_RUNNER_HOME:-}" && test "$$TEST_RUNNER_HOME" = "$${TEST_RUNNER_CFFIXED_USER_HOME:-}" \
+			&& test -d "$$TEST_RUNNER_HOME" \
+			&& test "$$(cd "$$TEST_RUNNER_HOME" && pwd -P)" != "$$(cd "$$HOME" && pwd -P)" \
+			|| { echo '宿主测试的 HOME 和 CFFIXED_USER_HOME 必须指向同一个独立测试目录。' >&2; exit 2; }; \
+	fi; \
 	export TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))"; \
 	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
 	if [ -z "$${TEST_RUNNER_PATH+x}" ] && [ -z "$${TEST_RUNNER_ZDOTDIR+x}" ]; then \
 		export TEST_RUNNER_PATH="$$TEST_RUNNER_DEVELOPER_DIR/usr/bin:$$PATH"; \
-		profile="$$(mktemp -d '$(abspath .build)/test-shell.XXXXXXXX')"; \
-		trap 'rm -f "$$profile/.zprofile"; rmdir "$$profile"' EXIT; \
-		printf '%s\n' 'export PATH="$$DEVELOPER_DIR/usr/bin:$$PATH"' > "$$profile/.zprofile"; \
-		export TEST_RUNNER_ZDOTDIR="$$profile"; \
+		printf '%s\n' 'export PATH="$$DEVELOPER_DIR/usr/bin:$$PATH"' > "$$scratch/.zprofile"; \
+		export TEST_RUNNER_ZDOTDIR="$$scratch"; \
 		export TEST_RUNNER_BAILEY_TEST_SHELL_PROFILE=1; \
 	fi; \
 	$(TEST_RUN_SETUP); \

@@ -1000,4 +1000,17 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertNotEqual(AppIdentity.historyDirectory.lastPathComponent, "bailey")
         }
     }
+
+    @MainActor
+    func testHostSettingsStayWithinTheTestHome() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try XCTUnwrap(environment["CFFIXED_USER_HOME"], "Run hosted tests with make test")
+        XCTAssertEqual(environment["HOME"], path)
+        let home = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        XCTAssertEqual(FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(), home)
+        let config = home.appendingPathComponent(".config/bailey-dev/config.toml")
+        XCTAssertEqual(AppIdentity.configURL().resolvingSymlinksInPath(), config)
+        _ = AppSettings.shared
+        XCTAssertTrue(FileManager.default.fileExists(atPath: config.path))
+    }
 }

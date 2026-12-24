@@ -9,6 +9,71 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testOrdinaryBrowserDiffAndPairedPreviewCanShareAStackWithWindowTools() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markdown = directory.appendingPathComponent("guide.md")
+        try "# Existing document\n".write(to: markdown, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        let other = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project, other]
+        manager.selectProject(id: project.id)
+        project.openFile(markdown.path)
+        let fileTab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = fileTab.content else { return XCTFail("Expected Markdown owner") }
+        try await file.waitForText()
+        project.setFilePreviewMode(.sideBySide, for: fileTab)
+        let companion = DockItem.filePreview(fileTab.id)
+        XCTAssertNotNil(project.dock.group(containing: companion))
+
+        let browser = BrowserTab(initialURL: "about:blank", initialFocus: .none, deferNativeCreation: true)
+        let browserTab = PaneTab(content: .browser(browser))
+        let diff = DiffTab(repoRoot: directory.path, path: "guide.md", source: .worktree,
+                           untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil, deferInitialRead: true)
+        let diffTab = PaneTab(content: .diff(diff))
+        project.append(browserTab)
+        project.append(diffTab)
+        manager.showPanel(.plugins)
+        let toolHome = try XCTUnwrap(manager.dockLayout.root.group(containing: .plugins)?.id)
+
+        let dock = project.dock
+        let browserItem = DockItem.tab(browserTab.id)
+        let diffItem = DockItem.tab(diffTab.id)
+        guard dock.compose(diffItem, with: browserItem) else { return XCTFail("Two ordinary tab owners can stack") }
+        let stack = try XCTUnwrap(dock.composition(containing: browserItem))
+        XCTAssertTrue(dock.compose(companion, with: stack.item))
+        XCTAssertTrue(dock.compose(.plugins, with: stack.item))
+        XCTAssertEqual(dock.composition(containing: browserItem)?.members,
+                       [browserItem, diffItem, companion, .plugins])
+        XCTAssertEqual(dock.workEntries.first(where: { $0.id == stack.item })?.tabIDs,
+                       [browserTab.id, diffTab.id], "A paired preview does not own a second document")
+        XCTAssertFalse(dock.canCompose(.tab(UUID()), with: stack.item))
+        XCTAssertFalse(dock.canCompose(stack.item, with: .tab(fileTab.id)), "Compositions remain flat")
+        XCTAssertNil(browser.preparedWebView, "The move alone does not start WebKit")
+        XCTAssertNil(diff.nativeSurface, "The move alone does not create a native Diff")
+
+        manager.selectProject(id: other.id)
+        XCTAssertNil(other.dock.composition(containing: .plugins))
+        XCTAssertEqual(other.dock.group(containing: .plugins)?.id, toolHome)
+        XCTAssertNil(other.dock.group(containing: browserItem))
+
+        manager.selectProject(id: project.id)
+        XCTAssertTrue(dock.detach(companion, from: stack.id))
+        XCTAssertTrue(project.tabs.contains { $0 === fileTab })
+        XCTAssertNotNil(dock.group(containing: companion))
+        XCTAssertTrue(dock.compose(companion, with: stack.item))
+        let saved = dock.snapshot(tabIDs: project.tabs.map(\.id))
+        project.restoreDock(saved)
+        XCTAssertNil(dock.group(containing: companion), "Preview companions remain session-only")
+        XCTAssertEqual(dock.composition(containing: browserItem)?.members, [browserItem, diffItem, .plugins])
+        XCTAssertTrue(dock.detach(.plugins, from: stack.id))
+        XCTAssertEqual(dock.group(containing: .plugins)?.id, toolHome)
+    }
+
     func testMixedCompositionHasOneWorkStopAndNeverLeaksMembersToAnotherProject() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -34,11 +99,11 @@ final class DockWorkspaceTests: XCTestCase {
         let firstItem = DockItem.tab(first.id)
         let secondItem = DockItem.tab(second.id)
         let dock = project.dock
-        guard dock.compose(.files, with: firstItem, axis: .horizontal) else {
+        guard dock.compose(.files, with: firstItem) else {
             return XCTFail("A Files tool and a regular text editor can share one outer tab")
         }
         let initial = try XCTUnwrap(dock.composition(containing: firstItem))
-        guard dock.compose(secondItem, with: initial.item, axis: .horizontal) else {
+        guard dock.compose(secondItem, with: initial.item) else {
             return XCTFail("A third supported member can join without nesting")
         }
         let composition = try XCTUnwrap(dock.composition(containing: .files))
@@ -75,9 +140,9 @@ final class DockWorkspaceTests: XCTestCase {
         guard case .file(let file) = original.content else { return XCTFail("Expected editable file") }
         try await file.waitForText()
         let dock = project.dock
-        XCTAssertTrue(dock.compose(.files, with: .tab(original.id), axis: .horizontal))
+        XCTAssertTrue(dock.compose(.files, with: .tab(original.id)))
         let composition = try XCTUnwrap(dock.composition(containing: .files))
-        dock.selectMember(.files)
+        dock.select(.files)
         project.browseFile(urls[1].path)
         let group = try XCTUnwrap(dock.group(containing: composition.item))
         let transient = try XCTUnwrap(group.browsingTabID)
@@ -97,13 +162,13 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.activeGroup?.selected, composition.item)
     }
 
-    func testDragOntoWorkCompositionUsesOnePreviewMarkerAndKeepsItsIdentityAndAxis() throws {
+    func testDragOntoWorkCompositionUsesOneStackMarkerAndKeepsItsIdentity() throws {
         let project = Project(customDirectory: "/tmp", layout: DockWindowLayout())
         defer { project.terminateAll() }
         let dock = project.dock
         let first = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
         project.append(first)
-        XCTAssertTrue(dock.compose(.files, with: .tab(first.id), axis: .vertical))
+        XCTAssertTrue(dock.compose(.files, with: .tab(first.id)))
         let original = try XCTUnwrap(dock.composition(containing: .files))
         let spare = try XCTUnwrap(dock.group(containing: .git))
         let source = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
@@ -111,8 +176,7 @@ final class DockWorkspaceTests: XCTestCase {
         project.append(source)
         let browser = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         project.append(browser)
-        XCTAssertFalse(dock.canCompose(.tab(browser.id), with: original.item))
-        XCTAssertFalse(dock.embeddingPartners(for: .tab(browser.id)).contains(original.item))
+        XCTAssertTrue(dock.canCompose(.tab(browser.id), with: original.item))
         let drag = DockTabDragCoordinator()
         let bounds = CGRect(x: 30, y: 40, width: 1350, height: 850)
         drag.setRootFrame(bounds)
@@ -123,32 +187,37 @@ final class DockWorkspaceTests: XCTestCase {
         let center = CGPoint(x: body.midX, y: body.midY)
         drag.update(.tab(source.id), at: center, dock: dock)
         let position = try XCTUnwrap(drag.position)
-        XCTAssertEqual(position.embeddingTargets.count, 1)
-        XCTAssertEqual(position.embedding?.axis, .vertical)
+        XCTAssertEqual(position.embedding, position.embeddingTarget)
+        XCTAssertEqual(position.embedding?.target, original.item)
         XCTAssertTrue(drag.finish(project: project, at: center))
         let result = try XCTUnwrap(dock.composition(containing: .tab(source.id)))
         XCTAssertEqual(result.id, original.id)
         XCTAssertEqual(result.members, [.tab(first.id), .files, .tab(source.id)])
-        XCTAssertEqual(result.axis, .vertical)
     }
 
     func testProjectPromotionDoesNotReuseTheWindowToolsCompositionIdentity() throws {
         let layout = DockWindowLayout()
         let viewing = DockWorkspaceModel(layout: layout)
         let editing = DockWorkspaceModel(layout: layout)
-        editing.canComposeWorkTab = { _ in true }
-        XCTAssertTrue(viewing.compose(.git, with: .files, axis: .horizontal))
+        XCTAssertTrue(viewing.compose(.git, with: .files))
+        let shared = try XCTUnwrap(viewing.composition(containing: .files))
+        XCTAssertTrue(viewing.setMemberTitleHidden(true, for: .files, in: shared.id))
         let persisted = try XCTUnwrap(viewing.composition(containing: .files))
         let a = DockItem.tab(UUID())
         let b = DockItem.tab(UUID())
         editing.syncTabs([try XCTUnwrap(a.tabID), try XCTUnwrap(b.tabID)], near: nil)
-        XCTAssertTrue(editing.compose(a, with: persisted.item, axis: .horizontal))
+        XCTAssertTrue(editing.compose(a, with: persisted.item))
         let local = try XCTUnwrap(editing.composition(containing: a))
         XCTAssertNotEqual(local.id, persisted.id)
-        XCTAssertTrue(editing.compose(b, with: local.item, axis: .horizontal))
+        XCTAssertTrue(local.isTitleHidden(.files))
+        XCTAssertTrue(editing.setMemberTitleHidden(false, for: .files, in: local.id))
+        XCTAssertTrue(viewing.composition(containing: .files)?.isTitleHidden(.files) == true)
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .git, in: local.id))
+        XCTAssertTrue(editing.compose(b, with: local.item))
         XCTAssertTrue(editing.detach(.git, from: local.id))
         XCTAssertTrue(editing.detach(.files, from: local.id))
         XCTAssertEqual(editing.composition(containing: a)?.members, [a, b])
+        XCTAssertNil(editing.composition(containing: a)?.hiddenTitles)
         XCTAssertEqual(editing.composition(containing: .files), persisted)
         XCTAssertEqual(viewing.composition(containing: .git), persisted)
     }
@@ -162,11 +231,11 @@ final class DockWorkspaceTests: XCTestCase {
         let dock = project.dock
         let filesGroup = try XCTUnwrap(dock.group(containing: .files))
         let gitGroup = try XCTUnwrap(dock.group(containing: .git))
-        let workGroup = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
+        let workGroup = try XCTUnwrap(dock.root.groups.first { $0.isVacant })
         project.newSession(inGroup: gitGroup.id)
         let retained = try XCTUnwrap(project.selectedTab)
 
-        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        XCTAssertTrue(dock.compose(.git, with: .files))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
         let outer = DockItem.composition(composition.id)
         XCTAssertEqual(Set(composition.members), [.files, .git])
@@ -176,7 +245,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.group(containing: .tab(retained.id))?.id, gitGroup.id)
         XCTAssertTrue(project.tabs.contains { $0 === retained })
         XCTAssertNotNil(dock.root.group(id: workGroup.id))
-        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [retained.id], "Pure tools are not work-tab candidates")
+        XCTAssertEqual(dock.workEntries.compactMap { $0.id.tabID }, [retained.id], "Pure tools are not work-tab candidates")
         XCTAssertFalse(window.dockLayout.availableTools.contains(.files))
         XCTAssertFalse(window.dockLayout.availableTools.contains(.git))
         XCTAssertFalse(dock.canCompose(.git, with: .files))
@@ -198,7 +267,7 @@ final class DockWorkspaceTests: XCTestCase {
         window.selectProject(id: project.id)
         let dock = project.dock
 
-        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        XCTAssertTrue(dock.compose(.git, with: .files))
         let composition = try XCTUnwrap(dock.composition(containing: .files))
         let outer = DockItem.composition(composition.id)
         window.showPanel(.files)
@@ -244,11 +313,11 @@ final class DockWorkspaceTests: XCTestCase {
         var commits = 0
         first.onSnapshotChange = { commits += 1 }
 
-        XCTAssertTrue(first.compose(.files, with: .git, axis: .vertical))
+        XCTAssertTrue(first.compose(.files, with: .git))
         let composition = try XCTUnwrap(first.composition(containing: .git))
         XCTAssertEqual(commits, 1)
         XCTAssertEqual(second.composition(containing: .git)?.id, composition.id)
-        first.selectMember(.git)
+        first.select(.git)
         XCTAssertTrue(first.setMemberCollapsed(.files, in: composition.id, collapsed: true))
         XCTAssertTrue(first.isMemberCollapsed(.files, in: composition.id))
         XCTAssertFalse(second.isMemberCollapsed(.files, in: composition.id))
@@ -264,15 +333,15 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testCompositionMemberFocusPreservesOuterSelectionAndMovingKeepsMembership() throws {
         let dock = DockWorkspaceModel(layout: DockWindowLayout())
-        XCTAssertTrue(dock.compose(.git, with: .files, axis: .vertical))
+        XCTAssertTrue(dock.compose(.git, with: .files))
         let composition = try XCTUnwrap(dock.composition(containing: .git))
         let outer = DockItem.composition(composition.id)
         let origin = try XCTUnwrap(dock.group(containing: outer))
-        let destination = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
+        let destination = try XCTUnwrap(dock.root.groups.first { $0.isVacant })
         XCTAssertTrue(dock.place(.plugins, in: origin.id))
         dock.select(outer, extending: .toggle)
         XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
-        dock.selectMember(.git)
+        dock.select(.git)
         XCTAssertEqual(dock.activeMember, .git)
         XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
 
@@ -284,48 +353,147 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.activeMember, .git)
     }
 
-    func testCompositionGeometryReclaimsCollapsedColumnAndRestoresPreferredRatio() throws {
-        let composition = DockComposition(members: [.files, .git], axis: .horizontal, fraction: 0.67)
+    func testEnteringWorkCompositionChoosesVisibleWorkBeforeRevealingRecentFoldedWork() throws {
+        let project = Project(customDirectory: "/fixture/stack navigation", layout: .init())
+        project.newBrowserTab(initialFocus: .none)
+        let first = try XCTUnwrap(project.selectedTab)
+        project.newBrowserTab(initialFocus: .none)
+        let second = try XCTUnwrap(project.selectedTab)
+        let firstItem = DockItem.tab(first.id)
+        let secondItem = DockItem.tab(second.id)
+        let dock = project.dock
+        XCTAssertTrue(dock.compose(secondItem, with: firstItem))
+        let stack = try XCTUnwrap(dock.composition(containing: firstItem))
+        XCTAssertTrue(dock.compose(.files, with: stack.item))
+        let stackGroup = try XCTUnwrap(dock.group(containing: stack.item))
+        var snapshots = 0
+        project.onSnapshotChange = { snapshots += 1 }
+        project.selectTab(second.id)
+        XCTAssertTrue(dock.setMemberCollapsed(secondItem, in: stack.id, collapsed: true))
+        XCTAssertFalse(dock.activateVisibleMember(secondItem, in: stackGroup.id))
+        XCTAssertFalse(dock.activateVisibleMember(stack.item, in: stackGroup.id))
+
+        project.selectPanel(.git)
+        project.selectPanel(stack.item)
+        XCTAssertEqual(dock.activeMember, firstItem)
+        XCTAssertEqual(project.selectedTabID, first.id)
+        XCTAssertTrue(dock.isMemberCollapsed(secondItem, in: stack.id))
+
+        XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: stack.id, collapsed: true))
+        project.selectPanel(stack.item, extending: .replace)
+        XCTAssertEqual(dock.activeMember, .files, "Clicking the active stack must not steal input from Files")
+        project.selectPanel(.git)
+        dock.select(stack.item, activating: false)
+        XCTAssertEqual(dock.activeMember, .git)
+        XCTAssertTrue(dock.isMemberCollapsed(firstItem, in: stack.id))
+        project.selectPanel(stack.item)
+        XCTAssertEqual(dock.activeMember, firstItem)
+        XCTAssertFalse(dock.isMemberCollapsed(firstItem, in: stack.id))
+        XCTAssertTrue(dock.isMemberCollapsed(secondItem, in: stack.id))
+        XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: stack.id, collapsed: true))
+        project.selectPanel(stack.item)
+        XCTAssertEqual(dock.activeMember, firstItem, "An explicit work command may restore work in the active stack")
+        XCTAssertEqual(snapshots, 0, "Reentering displayed content must not write the layout")
+    }
+
+    func testCompositionAlwaysStacksAndFoldingReturnsTheBodyHeight() throws {
+        let composition = DockComposition(members: [.files, .git], fraction: 0.67)
         for scale in [0.8, 1.0, 1.5, 2.0] {
             let metrics = DockMetrics(scale: scale)
             let wide = CGRect(x: 0, y: 0, width: 1000 * scale, height: 420 * scale)
-            let narrow = CGRect(x: 0, y: 0, width: 250 * scale, height: 420 * scale)
+            let narrow = CGRect(x: 0, y: 0, width: 160 * scale, height: 420 * scale)
             let opened = DockCompositionLayout(composition, in: wide, metrics: metrics, collapsed: [])
-            XCTAssertEqual(opened.axis, .horizontal)
+            let narrowed = DockCompositionLayout(composition, in: narrow, metrics: metrics, collapsed: [])
             XCTAssertEqual(opened.fraction, 0.67, accuracy: 0.0001)
+            XCTAssertEqual(narrowed.fraction, opened.fraction)
+            XCTAssertEqual(opened.members.map { $0.body.width }, [wide.width, wide.width])
+            XCTAssertEqual(narrowed.members.map { $0.body.height }, opened.members.map { $0.body.height })
             let divider = try XCTUnwrap(opened.dividers.first)
             XCTAssertTrue(divider.resizable)
-            XCTAssertTrue(opened.hitFrame(for: divider).contains(CGPoint(x: divider.frame.midX,
-                                                                        y: divider.frame.midY)))
+            XCTAssertTrue(try XCTUnwrap(narrowed.dividers.first).resizable)
+            XCTAssertTrue(opened.hitFrame(for: divider).contains(CGPoint(x: divider.frame.midX, y: divider.frame.midY - 2)))
             XCTAssertFalse(opened.members[0].body.intersects(opened.members[1].body))
-            let folded = DockCompositionLayout(composition, in: wide, metrics: metrics, collapsed: [.git])
-            XCTAssertTrue(folded.dividers.isEmpty)
-            XCTAssertEqual(folded.hiddenMembers, [.git])
-            XCTAssertEqual(folded.members.first?.body.width, wide.width)
-            let cramped = DockCompositionLayout(composition, in: narrow, metrics: metrics, collapsed: [])
-            XCTAssertEqual(cramped.axis, .vertical)
-            XCTAssertEqual(cramped.members.map(\.body.width), [narrow.width, narrow.width])
-            XCTAssertFalse(cramped.dividers.contains(where: \.resizable),
-                           "A temporary vertical fallback must not write a horizontal preference")
-            let narrowFolded = DockCompositionLayout(composition, in: narrow, metrics: metrics, collapsed: [.git])
-            XCTAssertEqual(narrowFolded.axis, .horizontal, "One expanded column still fits")
-            XCTAssertEqual(narrowFolded.hiddenMembers, [.git])
-            let tooNarrow = DockCompositionLayout(composition, in: narrow.insetBy(dx: 70 * scale, dy: 0),
-                                                   metrics: metrics, collapsed: [.git])
-            XCTAssertEqual(tooNarrow.axis, .vertical)
-            XCTAssertTrue(tooNarrow.hiddenMembers.isEmpty)
-            XCTAssertTrue(try XCTUnwrap(tooNarrow.members.last).body.isEmpty)
-            XCTAssertEqual(try XCTUnwrap(tooNarrow.members.last).header.height, metrics.headerHeight, accuracy: 0.000001)
-            let restored = DockCompositionLayout(composition, in: wide, metrics: metrics, collapsed: [])
-            XCTAssertEqual(restored.members.map(\.body), opened.members.map(\.body))
-            let stalePreview = DockCompositionLayout(composition, in: wide, metrics: metrics,
-                                                     preview: (axis: .vertical, fraction: 0.32), collapsed: [])
-            XCTAssertEqual(stalePreview.members.map(\.body), opened.members.map(\.body))
-            XCTAssertEqual(composition.axis, .horizontal)
+
+            let folded = DockCompositionLayout(composition, in: narrow, metrics: metrics, collapsed: [.git])
+            XCTAssertFalse(folded.dividers.contains(where: \.resizable))
+            XCTAssertTrue(folded.members[1].body.isEmpty)
+            XCTAssertEqual(folded.members[1].header.height, metrics.headerHeight, accuracy: 0.0001)
+            XCTAssertEqual(folded.members[0].body.height, folded.available, accuracy: 0.0001)
+            XCTAssertEqual(folded.members[1].header.maxY, narrow.maxY, accuracy: 0.0001)
+
+            let preview = DockCompositionLayout(composition, in: narrow, metrics: metrics,
+                                                preview: 0.32, collapsed: [])
+            XCTAssertEqual(preview.fraction, 0.32, accuracy: 0.0001)
             XCTAssertEqual(composition.fraction, 0.67)
-            XCTAssertEqual(opened.fraction(from: composition.fraction, after: .init(width: 9000, height: 0)),
-                           opened.fractionRange.upperBound)
+            XCTAssertEqual(opened.fraction(from: composition.fraction, after: 9000), opened.fractionRange.upperBound)
+
+            let tab = DockItem.tab(UUID())
+            let third = DockComposition(members: [.files, .git, tab])
+            let partial = DockCompositionLayout(third, in: wide, metrics: metrics, collapsed: [tab])
+            XCTAssertFalse(partial.dividers.contains(where: \.resizable))
         }
+    }
+
+    func testHiddenStackTitleRowsGiveBackSpaceAndFoldedRowsKeepDisclosure() throws {
+        let editor = DockItem.tab(UUID())
+        let members: [DockItem] = [.files, editor, .git]
+        for count in 2...members.count {
+            let items = Array(members.prefix(count))
+            for scale: CGFloat in [0.8, 1, 1.5, 2] {
+                let metrics = DockMetrics(scale: scale)
+                for mask in 0..<(1 << count) {
+                    let hidden = items.enumerated().compactMap { mask & (1 << $0.offset) != 0 ? $0.element : nil }
+                    let composition = DockComposition(members: items, hiddenTitles: hidden)
+                    for foldMask in 0..<((1 << count) - 1) {
+                        let folded = Set(items.enumerated().compactMap { foldMask & (1 << $0.offset) != 0 ? $0.element : nil })
+                        for height: CGFloat in [0, 1, 23, 610] {
+                            let bounds = CGRect(x: 17, y: 23, width: 210, height: height)
+                            let layout = DockCompositionLayout(composition, in: bounds, metrics: metrics, collapsed: folded)
+                            let rects = layout.members.flatMap { [$0.header, $0.body] } + layout.dividers.map(\.frame)
+                            XCTAssertEqual(rects.reduce(0) { $0 + $1.height }, height, accuracy: 0.001)
+                            for rect in rects {
+                                XCTAssertGreaterThanOrEqual(rect.minY, bounds.minY)
+                                XCTAssertLessThanOrEqual(rect.maxY, bounds.maxY + 0.001)
+                            }
+                            for member in layout.members {
+                                if folded.contains(member.id) { XCTAssertTrue(member.body.isEmpty) }
+                                if height == 610 {
+                                    let hasTitle = folded.contains(member.id) || !hidden.contains(member.id)
+                                    XCTAssertEqual(member.header.height, hasTitle ? metrics.headerHeight : 0, accuracy: 0.001)
+                                    XCTAssertEqual(member.body.isEmpty, folded.contains(member.id))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testPartiallyBorrowedToolStackEditsTitlesAtTheWindowOwner() throws {
+        let layout = DockWindowLayout()
+        let editing = DockWorkspaceModel(layout: layout)
+        let sibling = DockWorkspaceModel(layout: layout)
+        let group = try XCTUnwrap(editing.group(containing: .git))
+        XCTAssertTrue(editing.place(.plugins, in: group.id))
+        XCTAssertTrue(editing.compose(.files, with: .git))
+        let shared = try XCTUnwrap(editing.composition(containing: .git))
+        XCTAssertTrue(editing.compose(.plugins, with: shared.item))
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .plugins, in: shared.id))
+        let editor = DockItem.tab(UUID())
+        editing.syncTabs([try XCTUnwrap(editor.tabID)], near: nil)
+        XCTAssertTrue(editing.compose(editor, with: shared.item))
+        let local = try XCTUnwrap(editing.composition(containing: editor))
+        XCTAssertTrue(editing.detach(.files, from: local.id))
+        XCTAssertTrue(editing.detach(.git, from: local.id))
+        XCTAssertEqual(editing.composition(containing: .git)?.members, [.git, .files])
+        XCTAssertFalse(editing.setMemberTitleHidden(false, for: .plugins, in: shared.id))
+
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .git, in: shared.id))
+        XCTAssertEqual(editing.composition(containing: .git)?.hiddenTitles, [.git])
+        XCTAssertEqual(sibling.composition(containing: .git)?.hiddenTitles, [.git, .plugins])
+        XCTAssertEqual(editing.composition(containing: editor)?.hiddenTitles, [.plugins])
+        XCTAssertTrue(layout.root.hasValidWindowGroups)
     }
 
     func testOnlyMarkedSingleTabDropEmbedsAndCancelledOrStaleIntentNeverMoves() throws {
@@ -334,7 +502,7 @@ final class DockWorkspaceTests: XCTestCase {
         func target(_ dock: DockWorkspaceModel, tool: DockItem) throws -> DockLayout.Pane {
             try XCTUnwrap(DockLayout(dock.root, in: frame).panes.first(where: { $0.group.contains(tool) }))
         }
-        for axis in [DockAxis.horizontal, .vertical] {
+        do {
             let p = project()
             let dock = p.dock
             let destination = try target(dock, tool: .git)
@@ -342,15 +510,17 @@ final class DockWorkspaceTests: XCTestCase {
             let drag = DockTabDragCoordinator()
             drag.setRootFrame(frame)
             drag.begin(.files, dock: dock)
-            drag.update(.files, at: CGPoint(x: body.midX, y: body.midY), dock: dock)
-            let marker = try XCTUnwrap(drag.position?.embeddingTargets.first(where: { $0.axis == axis }))
-            let point = CGPoint(x: marker.frame.midX, y: marker.frame.midY)
+            let outside = CGPoint(x: body.midX, y: body.minY + body.height * 0.34)
+            drag.update(.files, at: outside, dock: dock)
+            let marker = try XCTUnwrap(drag.position?.embeddingTarget)
             XCTAssertNil(drag.position?.embedding)
+            XCTAssertEqual(marker.frame.midX, body.midX, accuracy: 0.001)
+            let point = CGPoint(x: marker.frame.midX, y: marker.frame.midY)
             drag.update(.files, at: point, dock: dock)
-            XCTAssertEqual(drag.position?.embedding?.axis, axis)
+            XCTAssertEqual(drag.position?.embedding, marker)
             XCTAssertTrue(drag.finish(project: p, at: point))
             XCTAssertFalse(drag.finish(project: p))
-            XCTAssertEqual(try XCTUnwrap(dock.composition(containing: .git)).axis, axis)
+            XCTAssertEqual(dock.composition(containing: .git)?.members, [.git, .files])
             XCTAssertEqual(dock.root.groups.flatMap(\.items).compactMap(\.compositionID).count, 1)
         }
         for invalidation in 0..<6 {
@@ -366,7 +536,7 @@ final class DockWorkspaceTests: XCTestCase {
             drag.setRootFrame(frame)
             drag.begin(.files, dock: dock)
             drag.update(.files, at: CGPoint(x: body.midX, y: body.midY), dock: dock)
-            let marker = try XCTUnwrap(drag.position?.embeddingTargets.first)
+            let marker = try XCTUnwrap(drag.position?.embeddingTarget)
             let point = CGPoint(x: marker.frame.midX, y: marker.frame.midY)
             // The last case never hovered the marker before its owning tab changed.
             if invalidation != 5 { drag.update(.files, at: point, dock: dock) }
@@ -388,17 +558,33 @@ final class DockWorkspaceTests: XCTestCase {
         let drag = DockTabDragCoordinator()
         drag.setRootFrame(frame)
         drag.begin(.files, dock: ordinary.dock)
-        drag.update(.files, at: CGPoint(x: body.midX, y: body.midY), dock: ordinary.dock)
+        drag.update(.files, at: CGPoint(x: body.midX, y: body.minY + body.height * 0.34), dock: ordinary.dock)
         XCTAssertNil(drag.position?.embedding)
+        XCTAssertNil(drag.position?.edge)
         XCTAssertFalse(drag.finish(project: ordinary))
         XCTAssertEqual(ordinary.dock.group(containing: .git)?.items, [.git, .files])
         XCTAssertNil(ordinary.dock.composition(containing: .git))
+
+        let edgeSplit = project()
+        let edgeDestination = try target(edgeSplit.dock, tool: .files)
+        let edgePoint = CGPoint(x: edgeDestination.frame.midX, y: edgeDestination.frame.midY)
+        drag.begin(.git, dock: edgeSplit.dock)
+        drag.update(.git, at: edgePoint, dock: edgeSplit.dock)
+        let farLeft = CGPoint(x: edgeDestination.frame.minX + 2, y: edgeDestination.frame.midY)
+        drag.update(.git, at: farLeft, dock: edgeSplit.dock)
+        XCTAssertEqual(drag.position?.edge, .left)
+        XCTAssertFalse(drag.finish(project: edgeSplit, at: farLeft))
+        XCTAssertNil(edgeSplit.dock.composition(containing: .git))
+        guard case .split(let outer) = edgeSplit.dock.root else { return XCTFail("Ordinary left split was lost") }
+        XCTAssertEqual(outer.axis, .horizontal)
+        XCTAssertTrue(outer.first.groups.contains(where: { $0.items == [.git] }) ||
+                      edgeSplit.dock.root.groups.first?.items == [.git])
 
         let unpreviewed = project()
         let right = try target(unpreviewed.dock, tool: .git)
         let rightBody = right.frame.divided(atDistance: DockMetrics.standard.headerHeight, from: .minYEdge).remainder
         let firstMarker = try XCTUnwrap(DockTabDragCoordinator.EmbeddingTarget.inBody(
-            rightBody, target: .git, headerHeight: DockMetrics.standard.headerHeight).first)
+            rightBody, target: .git, headerHeight: DockMetrics.standard.headerHeight))
         drag.begin(.files, dock: unpreviewed.dock)
         XCTAssertNil(drag.position)
         XCTAssertFalse(drag.finish(project: unpreviewed, at: CGPoint(x: firstMarker.frame.midX, y: firstMarker.frame.midY)))
@@ -415,7 +601,7 @@ final class DockWorkspaceTests: XCTestCase {
         drag.begin(.files, dock: multiple.dock)
         let middle = CGPoint(x: rightOfMultiple.frame.midX, y: rightOfMultiple.frame.midY)
         drag.update(.files, at: middle, dock: multiple.dock)
-        XCTAssertTrue(try XCTUnwrap(drag.position).embeddingTargets.isEmpty)
+        XCTAssertNil(try XCTUnwrap(drag.position).embeddingTarget)
         XCTAssertFalse(drag.finish(project: multiple, at: middle))
         XCTAssertEqual(Set(try XCTUnwrap(multiple.dock.group(containing: .git)).items), [.files, .git, .plugins])
     }
@@ -428,7 +614,7 @@ final class DockWorkspaceTests: XCTestCase {
         let second = Project(customDirectory: "/fixture/second", layout: manager.dockLayout)
         manager.projects = [first, second]
         manager.selectProject(id: first.id)
-        let workGroup = try XCTUnwrap(first.dock.root.groups.first { $0.items.isEmpty })
+        let workGroup = try XCTUnwrap(first.dock.root.groups.first { $0.isVacant })
         let gitGroup = try XCTUnwrap(first.dock.group(containing: .git))
         XCTAssertNil(first.dock.group(containing: .plugins))
         XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
@@ -458,19 +644,61 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
     }
 
+    func testThreeWindowToolsPersistAndEmptyWorkspaceClosesOnlyThePluginLeaf() throws {
+        let manager = workspaceApplication.makeWindow()
+        let restored = workspaceApplication.makeWindow()
+        defer { manager.windowClosed(); restored.windowClosed() }
+        let project = Project(customDirectory: "/fixture/tools", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        manager.showPanel(.plugins)
+        XCTAssertTrue(project.dock.compose(.git, with: .plugins))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .plugins))
+        XCTAssertTrue(project.dock.compose(.files, with: stack.item))
+        XCTAssertTrue(manager.dockLayout.root.hasValidWindowGroups)
+        let data = try JSONEncoder().encode(manager.makeWindowSnapshot().snapshot)
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: data)
+        XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
+        let saved = try XCTUnwrap(restored.selectedProject?.dock.composition(containing: .plugins))
+        XCTAssertEqual(saved.id, stack.id)
+        XCTAssertEqual(saved.members, [.plugins, .git, .files])
+
+        restored.projects = []
+        restored.selectedProjectID = nil
+        restored.showPanel(.plugins)
+        XCTAssertEqual(restored.dockLayout.root.group(containing: .plugins)?.selected, saved.item)
+        restored.closeEmptyWorkspaceTab(.plugins)
+        XCTAssertNil(restored.dockLayout.root.group(containing: .plugins))
+        XCTAssertEqual(restored.dockLayout.root.group(containing: .git)?.composition(id: saved.id)?.members,
+                       [.git, .files])
+        XCTAssertTrue(restored.dockLayout.root.hasValidWindowGroups)
+    }
+
     func testEmptyWorkspaceCanOpenAndClosePluginCenterWithoutLosingItsWorkGroup() throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
         let originalLayout = manager.dockLayout.root
-        let workGroup = try XCTUnwrap(originalLayout.groups.first { $0.items.isEmpty })
+        let workGroup = try XCTUnwrap(originalLayout.groups.first { $0.isVacant })
         manager.showPanel(.plugins)
         manager.showPanel(.plugins)
         XCTAssertEqual(manager.dockLayout.root.group(containing: .plugins)?.id, workGroup.id)
         XCTAssertEqual(manager.dockLayout.root.group(id: workGroup.id)?.items, [.plugins])
         XCTAssertTrue(manager.projects.isEmpty)
 
-        manager.closeEmptyWorkspacePluginCenter()
-        XCTAssertEqual(manager.dockLayout.root, originalLayout)
+        manager.closeActivePanelOrWindow()
+        XCTAssertNil(manager.dockLayout.root.group(containing: .plugins))
+        let blank = try XCTUnwrap(manager.dockLayout.root.group(id: workGroup.id)?.selected)
+        XCTAssertTrue(blank.isWorkspaceBlank)
+        let restored = workspaceApplication.makeWindow()
+        defer { restored.windowClosed() }
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self,
+            from: JSONEncoder().encode(manager.makeWindowSnapshot().snapshot))
+        XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
+        XCTAssertEqual(restored.dockLayout.root.group(id: workGroup.id)?.items, [blank])
+        restored.closeActivePanelOrWindow()
+        XCTAssertEqual(restored.dockLayout.root, originalLayout)
+        manager.showPanel(.plugins)
+        XCTAssertEqual(manager.dockLayout.root.group(id: workGroup.id)?.items, [.plugins])
     }
 
     func testProjectSwitchCollapsesOnlyPreviousRootAndExpandsDestination() {
@@ -970,7 +1198,7 @@ final class DockWorkspaceTests: XCTestCase {
         dragging.setRootFrame(bounds)
         dragging.begin(items[0], dock: dock)
         dragging.update(items[0], at: point, dock: dock)
-        dock.removeTool(.git)
+        dock.closeLayoutItems([.git])
         let changed = dock.root
         dragging.update(items[0], at: point, dock: dock)
         dragging.finish(project: project)
@@ -1001,7 +1229,9 @@ final class DockWorkspaceTests: XCTestCase {
             XCTAssertEqual(dock.activeGroup?.selected, .git)
             XCTAssertEqual(snapshots, [dock.root])
             XCTAssertTrue(deactivated.isEmpty, "Moving active content never deactivates it through an intermediate layout")
-            XCTAssertEqual(Set(dock.root.groups.flatMap(\.items)), [.files, .git])
+            let items = dock.root.groups.flatMap(\.items)
+            XCTAssertEqual(Set(items.filter { !$0.isWorkspaceBlank }), [.files, .git])
+            XCTAssertEqual(dock.root.group(id: empty.id)?.items, [.workspaceBlank(empty.id)])
         }
     }
 
@@ -1061,7 +1291,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.selection(in: group.id), [items[2]])
     }
 
-    func testTabPointerDownPreservesDragSelectionAndOrdinaryReleaseCollapsesIt() throws {
+    func testDockDragUsesTheExistingSelectionAndOrdinaryClickClearsIt() throws {
         let layout = DockWindowLayout()
         let toolGroup = DockGroup(items: [.files, .git])
         layout.root = .split(DockSplit(axis: .horizontal, fraction: 0.5,
@@ -1072,16 +1302,15 @@ final class DockWorkspaceTests: XCTestCase {
         dock.select(.git, extending: .toggle)
         var snapshots = 0
         dock.onSnapshotChange = { snapshots += 1 }
-        dock.select(.git, extending: .preserve)
         XCTAssertEqual(dock.selection(in: group.id), [.files, .git])
-        XCTAssertEqual(snapshots, 0)
+        XCTAssertEqual(dock.commandTargets(for: .git), [.files, .git])
         dock.selectForContextMenu(.files)
         XCTAssertEqual(dock.commandTargets(for: .files), [.files, .git])
         dock.select(.git)
         XCTAssertEqual(dock.selection(in: group.id), [.git])
         XCTAssertEqual(snapshots, 0, "Transient selection must not be persisted")
         dock.select(.files, extending: .toggle)
-        dock.activate(try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty }).id)
+        dock.activate(try XCTUnwrap(dock.root.groups.first { $0.isVacant }).id)
         XCTAssertEqual(dock.selection(in: group.id), [.files])
         XCTAssertNil(dock.anchor(in: group.id))
     }
@@ -1101,7 +1330,8 @@ final class DockWorkspaceTests: XCTestCase {
         dock.select(.tab(ids[1]), extending: .range)
         XCTAssertTrue(dock.selection(in: group.id).contains(try XCTUnwrap(dock.activeGroup?.selected)))
         dock.syncTabs([], near: nil)
-        XCTAssertTrue(dock.selection(in: group.id).isEmpty)
+        XCTAssertEqual(dock.selection(in: group.id), [.workspaceBlank(group.id)])
+        XCTAssertNil(dock.anchor(in: group.id))
     }
 
     func testGitChangesPreviewDisplaysDiffWithoutActivatingEditorGroup() throws {
@@ -1408,17 +1638,17 @@ final class DockWorkspaceTests: XCTestCase {
         let originalGroup = try XCTUnwrap(dock.group(containing: firstItem))
         XCTAssertTrue(project.movePanels(secondItem, into: originalGroup.id, edge: .bottom))
         XCTAssertEqual(project.displayedFilePaths, [first.path, second.path])
-        XCTAssertTrue(dock.compose(.files, with: firstItem, axis: .vertical))
+        XCTAssertTrue(dock.compose(.files, with: firstItem))
         let composition = try XCTUnwrap(dock.composition(containing: firstItem))
         let shell = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
         project.append(shell)
         let terminal = DockItem.tab(shell.id)
-        XCTAssertTrue(dock.compose(terminal, with: composition.item, axis: .vertical))
-        dock.selectMember(terminal)
+        XCTAssertTrue(dock.compose(terminal, with: composition.item))
+        dock.select(terminal)
         XCTAssertEqual(dock.activeMember, terminal)
         let both = Set([first.path, second.path])
         XCTAssertEqual(project.displayedFilePaths, both, "The terminal does not hide an expanded editor")
-        dock.selectMember(secondItem)
+        dock.select(secondItem)
         XCTAssertEqual(project.displayedFilePaths, both, "Both independent Dock regions are still showing text")
         XCTAssertTrue(dock.setMemberCollapsed(firstItem, in: composition.id, collapsed: true))
         XCTAssertEqual(project.displayedFilePaths, [second.path])
@@ -1523,7 +1753,6 @@ final class DockWorkspaceTests: XCTestCase {
         dock.select(items[0], preferred: recency())
         dock.select(items[1], extending: .toggle, preferred: recency())
         dock.select(items[2], extending: .range, preferred: recency())
-        dock.select(items[2], extending: .preserve, preferred: recency())
         XCTAssertEqual(calls, 0)
         dock.select(items[2], extending: .toggle, preferred: recency())
         XCTAssertEqual(calls, 1)
@@ -1599,12 +1828,12 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testPanelNavigationSkipsToolPanels() throws {
         let project = Project(customDirectory: "/fixture/Panels", layout: .init())
-        let emptyGroup = try XCTUnwrap(project.dock.root.groups.first { $0.items.isEmpty })
+        let emptyGroup = try XCTUnwrap(project.dock.root.groups.first { $0.isVacant })
         project.dock.activate(emptyGroup.id)
         project.selectNextPanel()
         project.selectPreviousPanel()
         XCTAssertEqual(project.dock.activeGroupID, emptyGroup.id)
-        XCTAssertNil(project.dock.activeGroup?.selected)
+        XCTAssertEqual(project.dock.activeGroup?.selected, .workspaceBlank(emptyGroup.id))
         project.dock.select(.git)
         project.selectNextPanel()
         project.selectPreviousPanel()
@@ -1620,7 +1849,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(onlyTab))
 
         project.newBrowserTab(initialFocus: .none)
-        let order = project.dock.workItemsInOrder.compactMap(\.tabID)
+        let order = project.dock.workEntries.compactMap { $0.id.tabID }
         XCTAssertEqual(order.count, 2)
 
         for (index, id) in order.enumerated() {
@@ -1641,8 +1870,8 @@ final class DockWorkspaceTests: XCTestCase {
             XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[1]))
         }
 
-        project.dock.removeTool(.files)
-        XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), order)
+        project.dock.closeLayoutItems([.files])
+        XCTAssertEqual(project.dock.workEntries.compactMap { $0.id.tabID }, order)
         project.selectNextPanel()
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
     }
@@ -1652,7 +1881,7 @@ final class DockWorkspaceTests: XCTestCase {
         for _ in 0..<12 {
             project.newBrowserTab(initialFocus: .none)
         }
-        let ids = project.dock.workItemsInOrder.compactMap(\.tabID)
+        let ids = project.dock.workEntries.compactMap { $0.id.tabID }
         XCTAssertEqual(ids.count, 12)
         project.selectPanel(.tab(ids[11]))
         XCTAssertEqual(project.selectedTabID, ids[11])
@@ -1669,7 +1898,7 @@ final class DockWorkspaceTests: XCTestCase {
 
     func testNewTabMenuOnlyOffersMissingToolsAcrossAllGroups() throws {
         let dock = DockWorkspaceModel(layout: .init())
-        let emptyGroup = try XCTUnwrap(dock.root.groups.first { $0.items.isEmpty })
+        let emptyGroup = try XCTUnwrap(dock.root.groups.first { $0.isVacant })
         XCTAssertEqual(dock.layout.availableTools, [])
 
         XCTAssertTrue(dock.move(.files, into: emptyGroup.id))
@@ -1677,13 +1906,12 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(dock.layout.availableTools, [],
                        "A tool moved into another group must not appear as addable")
 
-        dock.removeTool(.files)
+        dock.closeLayoutItems([.files])
         XCTAssertEqual(dock.layout.availableTools, [.files])
         XCTAssertTrue(dock.place(.files, in: otherGroup.id))
         XCTAssertEqual(dock.layout.availableTools, [])
 
-        dock.removeTool(.git)
-        dock.removeTool(.files)
+        dock.closeLayoutItems([.git, .files])
         XCTAssertEqual(dock.layout.availableTools, [.files, .git])
         XCTAssertEqual(DockWindowLayout().availableTools, [],
                        "Other windows retain their own available tool list")
@@ -1693,7 +1921,7 @@ final class DockWorkspaceTests: XCTestCase {
         for item in [DockItem.files, .git] {
             for edge in [nil, DockEdge.left, .right, .top, .bottom] {
                 let dock = DockWorkspaceModel(layout: .init())
-                let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
+                let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.isVacant }))
                 XCTAssertTrue(dock.move(item, into: empty.id, edge: edge), "\(item), \(String(describing: edge))")
                 XCTAssertEqual(dock.activeGroup?.selected, item)
                 if edge == nil { XCTAssertEqual(dock.activeGroupID, empty.id) }
@@ -1726,7 +1954,9 @@ final class DockWorkspaceTests: XCTestCase {
                 XCTAssertNotNil(project.dock.activeGroup)
             }
             XCTAssertTrue(project.tabs.isEmpty)
-            XCTAssertNil(project.dock.activeGroup?.selected)
+            XCTAssertTrue(project.dock.root.groups.allSatisfy(\.isVacant))
+            XCTAssertEqual(project.dock.root.groups.count, count)
+            XCTAssertTrue(project.dock.activeMember?.isWorkspaceBlank == true)
         }
     }
 
@@ -1808,10 +2038,10 @@ final class DockWorkspaceTests: XCTestCase {
         let oldActive = dock.activeGroupID
         dock.syncTabs(Array(ids.dropLast()), near: nil)
         XCTAssertEqual(dock.activeGroupID, oldActive)
-        XCTAssertNil(dock.activeGroup?.selected)
+        XCTAssertTrue(dock.activeMember?.isWorkspaceBlank == true)
         for tool in [DockItem.files, .git] {
             dock.select(tool)
-            dock.removeTool(tool)
+            dock.closeLayoutItems([tool])
             XCTAssertNotNil(dock.activeGroup)
         }
         let other = DockWorkspaceModel(layout: .init())
@@ -1820,9 +2050,9 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertNotNil(dock.activeGroup)
         XCTAssertTrue(dock.root.groups.contains { $0.id == dock.activeGroupID })
         dock.syncTabs([], near: nil)
-        let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.items.isEmpty }))
+        let empty = try XCTUnwrap(dock.root.groups.first(where: { $0.isVacant }))
         dock.activate(empty.id)
-        XCTAssertNil(dock.activeGroup?.selected)
+        XCTAssertEqual(dock.activeMember, .workspaceBlank(empty.id))
     }
 
     func testProjectSwitchDoesNotChangeWindowLayoutOrOtherWindows() throws {
@@ -1843,7 +2073,7 @@ final class DockWorkspaceTests: XCTestCase {
         }
         func layout(_ project: Project) -> DockNode {
             project.dock.root.mappingGroups { group in
-                group.items.removeAll { $0.contentTabID != nil }
+                group.items.removeAll { $0.contentTabID != nil || $0.isWorkspaceBlank }
                 group.selected = nil
             }
         }
@@ -1859,7 +2089,7 @@ final class DockWorkspaceTests: XCTestCase {
         first.selectedProjectID = b.id
         XCTAssertEqual(layout(b), shared)
         XCTAssertEqual(layout(c), independent)
-        XCTAssertEqual(Set(b.dock.workItemsInOrder.compactMap(\.tabID)), Set(b.tabs.map(\.id)))
+        XCTAssertEqual(Set(b.dock.workEntries.compactMap { $0.id.tabID }), Set(b.tabs.map(\.id)))
         guard b.dock.root.group(id: lower.id) != nil else { return XCTFail("Split must exist in every project in this window") }
         let retained = b.tabs[1]
         XCTAssertTrue(b.movePanels(.tab(retained.id), into: lower.id))
@@ -1872,14 +2102,14 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(layout(a), merged, "Closing content must not collapse the window layout")
         first.selectedProjectID = b.id
         XCTAssertEqual(layout(b), merged)
-        XCTAssertEqual(Set(b.dock.workItemsInOrder.compactMap(\.tabID)), Set(b.tabs.map(\.id)))
+        XCTAssertEqual(Set(b.dock.workEntries.compactMap { $0.id.tabID }), Set(b.tabs.map(\.id)))
         XCTAssertTrue(b.tabs.contains { $0 === retained })
         XCTAssertNotNil(b.dock.group(containing: .tab(retained.id)))
         XCTAssertEqual(layout(c), independent)
         first.projects.append(Project(customDirectory: "/fixture/New", layout: first.dockLayout))
         let new = try XCTUnwrap(first.projects.last)
         XCTAssertEqual(layout(new), merged)
-        XCTAssertTrue(new.dock.workItemsInOrder.compactMap(\.tabID).isEmpty)
+        XCTAssertTrue(new.dock.workEntries.compactMap { $0.id.tabID }.isEmpty)
     }
 
     func testOpeningAndClosingContentDirectlyInAGroupPreservesTheWindow() throws {
@@ -1909,21 +2139,257 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(a.dock.group(containing: .git)?.id, b.dock.group(containing: .git)?.id)
     }
 
+    func testStackedToolLayoutShowsABlankTabInTheUnoccupiedWorkGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/stacked tools", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let workGroup = try XCTUnwrap(manager.dockLayout.root.groups.first { $0.isVacant })
+        XCTAssertTrue(project.dock.compose(.git, with: .files))
+        let group = try XCTUnwrap(project.dock.root.group(id: workGroup.id))
+        let tab = try XCTUnwrap(group.selected, "A visible Dock group must not show a bare, unlabelled body")
+        XCTAssertEqual(group.items, [tab])
+        XCTAssertTrue(tab.isWorkspaceBlank)
+        XCTAssertFalse(project.dock.hiddenGroupIDs.contains(group.id))
+    }
+
+    func testClosingLastWorkTabCreatesAClosableBlankTabInTheSameGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/blank tab", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let group = try XCTUnwrap(project.dock.root.groups.first(where: { $0.isVacant }))
+        project.newSession(inGroup: group.id)
+        let original = try XCTUnwrap(project.selectedTabID)
+        let layout = manager.dockLayout.root
+
+        manager.closeActivePanelOrWindow()
+
+        let replacement = DockItem.workspaceBlank(group.id)
+        XCTAssertEqual(project.dock.activeMember, replacement)
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(project.dock.group(containing: replacement)?.id, group.id)
+        XCTAssertEqual(manager.dockLayout.root, layout)
+
+        manager.closeActivePanelOrWindow()
+
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertNil(project.dock.root.group(id: group.id))
+        XCTAssertTrue(manager.selectedProject === project)
+        XCTAssertTrue(manager.reopenLastClosed())
+        XCTAssertEqual(project.tabs.count, 1)
+        XCTAssertNotEqual(project.tabs.first?.id, original)
+    }
+
+    func testClosingBackgroundWorkAddsBlankTabWithoutTakingFocusAndRestoresItsGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/blank background", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        project.newSession()
+        let retained = try XCTUnwrap(project.selectedTabID)
+        let active = try XCTUnwrap(project.dock.activeGroupID)
+        let moved = project.newSession(inGroup: active)
+        let victim = try XCTUnwrap(project.tabs.first { $0.content.id == moved.id })
+        XCTAssertTrue(project.movePanels(.tab(victim.id), into: active, edge: .bottom))
+        let background = try XCTUnwrap(project.dock.group(containing: .tab(victim.id))?.id)
+        project.selectTab(retained)
+
+        manager.closePanel(.tab(victim.id), in: project)
+
+        XCTAssertEqual(project.dock.activeGroupID, active)
+        XCTAssertEqual(project.selectedTabID, retained)
+        XCTAssertEqual(project.tabs.map(\.id), [retained])
+        XCTAssertEqual(project.dock.root.group(id: background)?.selected, .workspaceBlank(background))
+        let snapshot = manager.makeWindowSnapshot()
+        let restored = workspaceApplication.makeWindow()
+        defer { restored.windowClosed() }
+        XCTAssertTrue(restored.restore(from: snapshot.snapshot, histories: snapshot.histories))
+        let restoredProject = try XCTUnwrap(restored.selectedProject)
+        XCTAssertEqual(restoredProject.tabs.count, 1)
+        XCTAssertEqual(restoredProject.dock.root.group(id: background)?.selected, .workspaceBlank(background))
+    }
+
+    func testOpeningContentReplacesOnlyTheBlankTabInItsOwnGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/fill blank", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let destination = try XCTUnwrap(project.dock.root.groups.first(where: { $0.isVacant }))
+        project.newSession(inGroup: destination.id)
+        manager.closeActivePanelOrWindow()
+        let blank = DockItem.workspaceBlank(destination.id)
+        XCTAssertEqual(project.dock.activeMember, blank)
+        XCTAssertTrue(project.tabs.isEmpty)
+
+        let other = try XCTUnwrap(project.dock.group(containing: .git)?.id)
+        project.newSession(inGroup: other)
+        XCTAssertNotNil(project.dock.group(containing: blank))
+
+        project.newSession(inGroup: destination.id)
+        XCTAssertNil(project.dock.group(containing: blank))
+        XCTAssertEqual(project.dock.root.group(id: destination.id)?.items.count, 1)
+        XCTAssertTrue(manager.reopenLastClosed())
+        XCTAssertTrue(project.dock.root.group(id: destination.id)?.items.allSatisfy { $0.tabID != nil } == true)
+    }
+
+    func testMovingActualContentIntoBlankGroupConsumesOnlyTheDestinationBlank() throws {
+        let project = Project(customDirectory: "/fixture/move into blank", layout: .init())
+        let work = try XCTUnwrap(project.dock.root.groups.first(where: { $0.isVacant }))
+        project.newSession(inGroup: work.id)
+        project.closePanels([.tab(try XCTUnwrap(project.selectedTabID))])
+        let blank = DockItem.workspaceBlank(work.id)
+        XCTAssertNotNil(project.dock.group(containing: blank))
+        let git = try XCTUnwrap(project.dock.group(containing: .git))
+        XCTAssertTrue(project.movePanels(.git, into: work.id))
+        XCTAssertNil(project.dock.root.group(id: git.id))
+        XCTAssertEqual(project.dock.root.group(id: work.id)?.items, [.git])
+        XCTAssertNil(project.dock.group(containing: blank))
+    }
+
+    func testNewWorkTargetsTheActiveBlankGroupRatherThanAnotherGroupsRecentTab() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/active blank", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        manager.newBrowserTab()
+        let retained = try XCTUnwrap(project.selectedTabID)
+        let retainedGroup = try XCTUnwrap(project.dock.group(containing: .tab(retained)))
+        let files = try XCTUnwrap(project.dock.group(containing: .files))
+        XCTAssertNotEqual(retainedGroup.id, files.id)
+        manager.closePanel(.files, in: project)
+        let blank = DockItem.workspaceBlank(files.id)
+        project.selectPanel(blank)
+        XCTAssertEqual(project.dock.activeMember, blank)
+        XCTAssertEqual(project.selectedTabID, retained, "Focusing a blank is not recent work")
+
+        manager.newBrowserTab()
+        let opened = try XCTUnwrap(project.selectedTabID)
+        XCTAssertNotEqual(opened, retained)
+        XCTAssertEqual(project.dock.group(containing: .tab(opened))?.id, files.id)
+        XCTAssertEqual(project.dock.group(containing: .tab(retained))?.id, retainedGroup.id)
+        XCTAssertFalse(project.dock.root.group(id: files.id)?.isVacant ?? true)
+    }
+
+    func testMergingTwoBlankGroupsKeepsOnlyTheDestinationBlank() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/merge blanks", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let source = try XCTUnwrap(project.dock.group(containing: .files))
+        let destination = try XCTUnwrap(project.dock.group(containing: .git))
+        manager.closePanel(.files, in: project)
+        manager.closePanel(.git, in: project)
+        let moved = try XCTUnwrap(project.dock.root.group(id: source.id)?.selected)
+        let replaced = try XCTUnwrap(project.dock.root.group(id: destination.id)?.selected)
+        XCTAssertNotEqual(moved, replaced)
+
+        XCTAssertTrue(project.movePanels(moved, into: destination.id))
+
+        XCTAssertNil(project.dock.root.group(id: source.id))
+        XCTAssertEqual(project.dock.root.group(id: destination.id)?.items, [replaced])
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(project.dock.activeMember, replaced)
+        XCTAssertFalse(manager.reopenLastClosed())
+    }
+
+    func testClosingWindowToolsUsesTheSameBlankTabRuleAsWorkContent() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/tool close", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let groupIDs = manager.dockLayout.root.groups.map(\.id)
+
+        for tool in [DockItem.files, .git] {
+            let group = try XCTUnwrap(project.dock.group(containing: tool))
+            project.selectPanel(tool)
+            manager.closeActivePanelOrWindow()
+            XCTAssertNil(manager.dockLayout.root.group(containing: tool))
+            XCTAssertTrue(groupIDs.contains(group.id))
+            XCTAssertEqual(project.dock.root.group(id: group.id)?.selected, .workspaceBlank(group.id))
+            XCTAssertTrue(project.tabs.isEmpty)
+            manager.closeActivePanelOrWindow()
+            XCTAssertNil(project.dock.root.group(id: group.id))
+        }
+    }
+
+    func testClosingPureToolCompositionPreservesItsGroupAndCreatesOneBlankTab() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/tool stack close", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        XCTAssertTrue(project.dock.compose(.files, with: .git))
+        let group = try XCTUnwrap(project.dock.group(containing: .git))
+        let composition = try XCTUnwrap(group.outerItem(containing: .git))
+
+        manager.closePanel(composition, in: project)
+
+        XCTAssertNil(project.dock.group(containing: .git))
+        XCTAssertNil(project.dock.group(containing: .files))
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(project.dock.root.group(id: group.id)?.items, [.workspaceBlank(group.id)])
+    }
+
     func testClosePanelInEmptyDockGroupDoesNotCloseProject() throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
         let project = Project(customDirectory: "/fixture/empty dock", layout: manager.dockLayout)
         manager.projects = [project]
         manager.selectedProjectID = project.id
-        let empty = try XCTUnwrap(project.dock.root.groups.first { $0.items.isEmpty })
+        let empty = try XCTUnwrap(project.dock.root.groups.first { $0.isVacant })
         project.dock.activate(empty.id)
 
         manager.closeActivePanelOrWindow()
 
         XCTAssertTrue(manager.selectedProject === project,
                       "An empty Dock group is not a request to delete its project")
-        XCTAssertEqual(project.dock.activeGroupID, empty.id)
+        XCTAssertNil(project.dock.root.group(id: empty.id))
         XCTAssertNotNil(project.dock.group(containing: .files))
+    }
+
+    func testClosingTheLastBlankTabDoesNotLeaveABareGroupOrCloseTheProject() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let group = DockGroup(items: [])
+        manager.dockLayout.root = .group(group)
+        let project = Project(customDirectory: "/fixture/only blank", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let blank = DockItem.workspaceBlank(group.id)
+        XCTAssertEqual(project.dock.activeMember, blank)
+        manager.closeActivePanelOrWindow()
+        XCTAssertTrue(manager.selectedProject === project)
+        XCTAssertEqual(project.dock.root.groups.map(\.items), [[blank]])
+        XCTAssertTrue(project.tabs.isEmpty)
+    }
+
+    func testClosingABlankSplitDoesNotDiscardAnotherProjectsWorkInThatSlot() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let empty = Project(customDirectory: "/fixture/empty", layout: manager.dockLayout)
+        let neighbor = Project(customDirectory: "/fixture/neighbor", layout: manager.dockLayout)
+        manager.projects = [empty, neighbor]
+        manager.selectProject(id: neighbor.id)
+        manager.newBrowserTab()
+        let retained = try XCTUnwrap(neighbor.selectedTab)
+        let group = try XCTUnwrap(neighbor.dock.group(containing: .tab(retained.id)))
+        manager.selectProject(id: empty.id)
+        manager.closePanel(.workspaceBlank(group.id), in: empty)
+        XCTAssertNil(empty.dock.root.group(id: group.id))
+
+        manager.selectProject(id: neighbor.id)
+        XCTAssertTrue(neighbor.tabs.first === retained)
+        let destination = try XCTUnwrap(neighbor.dock.group(containing: .tab(retained.id)))
+        XCTAssertNotEqual(destination.id, group.id)
+        XCTAssertEqual(destination.selected, .tab(retained.id))
     }
 
     func testExplicitPanelCloseKeepsActiveTargetAndRejectsAnotherProject() throws {
@@ -2097,6 +2563,7 @@ final class DockWorkspaceTests: XCTestCase {
         let browser = project.newBrowserTab(initialFocus: .none)
         let workID = try XCTUnwrap(project.selectedTabID)
         for tool in [DockItem.files, .git] {
+            project.selectTab(workID)
             manager.showPanel(tool)
             XCTAssertNil(project.focusedContent)
             XCTAssertEqual(project.selectedTabID, workID)
@@ -2106,8 +2573,10 @@ final class DockWorkspaceTests: XCTestCase {
             XCTAssertFalse(manager.canSaveSelectedFile)
             manager.closeActivePanelOrWindow()
             XCTAssertNil(project.dock.group(containing: tool))
-            XCTAssertEqual(project.tabs.count, 1)
-            XCTAssertEqual(project.tabs.first?.content.id, browser.id)
+            XCTAssertTrue(project.tabs.contains { $0.content.id == browser.id })
+            XCTAssertTrue(project.dock.activeMember?.isWorkspaceBlank == true)
+            manager.closeActivePanelOrWindow()
+            XCTAssertEqual(project.tabs.map(\.id), [workID])
         }
     }
 
@@ -2127,7 +2596,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.move(.tab(pane.id), into: destination.id, edge: .bottom))
         await fulfillment(of: [rootChanged], timeout: 1)
         XCTAssertGreaterThan(snapshotChanges, 0)
-        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [pane.id])
+        XCTAssertEqual(dock.workEntries.compactMap { $0.id.tabID }, [pane.id])
         XCTAssertTrue(browser.webView === webView)
 
         let dragging = DockTabDragCoordinator()
@@ -2365,7 +2834,7 @@ final class DockWorkspaceTests: XCTestCase {
         first.restore(first.snapshot(tabIDs: []), tabIDs: [])
         XCTAssertTrue(first.hiddenGroupIDs.isEmpty)
         first.toggleSide(.left)
-        first.removeTool(.files)
+        first.closeLayoutItems([.files])
         XCTAssertTrue(first.hiddenGroupIDs.isEmpty)
         XCTAssertTrue(first.root.sideGroups(.left).isEmpty)
     }
@@ -2415,7 +2884,7 @@ final class DockWorkspaceTests: XCTestCase {
         let groups = dock.root.groups
         XCTAssertEqual(groups.count, 3)
         XCTAssertEqual(groups[0].items, [.files])
-        XCTAssertTrue(groups[1].items.isEmpty)
+        XCTAssertEqual(groups[1].items, [.workspaceBlank(groups[1].id)])
         XCTAssertEqual(groups[2].items, [.git])
         XCTAssertEqual(groups[2].selected, .git)
 
@@ -2445,7 +2914,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.move(.tab(a), into: center, index: 2))
         XCTAssertEqual(dock.root.group(id: center)?.items, [.tab(b), .tab(a), .tab(c)])
         XCTAssertTrue(dock.move(.tab(c), into: center, index: 0))
-        XCTAssertEqual(dock.workItemsInOrder.compactMap(\.tabID), [c, b, a])
+        XCTAssertEqual(dock.workEntries.compactMap { $0.id.tabID }, [c, b, a])
 
         let data = try JSONEncoder().encode(dock.snapshot(tabIDs: [a, b, c]))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("region"))
@@ -2453,7 +2922,7 @@ final class DockWorkspaceTests: XCTestCase {
         let restored = DockWorkspaceModel(layout: .init())
         restored.layout.root = dock.layout.root
         restored.restore(saved, tabIDs: [a, b, c])
-        XCTAssertEqual(restored.workItemsInOrder.compactMap(\.tabID), [c, b, a])
+        XCTAssertEqual(restored.workEntries.compactMap { $0.id.tabID }, [c, b, a])
         XCTAssertFalse(restored.move(.files, into: UUID()))
     }
 

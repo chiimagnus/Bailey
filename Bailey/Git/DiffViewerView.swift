@@ -338,7 +338,17 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var reversibleEdit: (
         range: NSRange, removed: String, inserted: String, wasClean: Bool
     )?
+    struct DraftRevision: Equatable {
+        let buffer: UInt
+        let edits: UInt
+        let target: UInt
+    }
+
     @ObservationIgnored private(set) var editBufferRevision: UInt = 0
+    @ObservationIgnored private var nativeEditRevision: UInt = 0
+    var draftRevision: DraftRevision {
+        DraftRevision(buffer: editBufferRevision, edits: nativeEditRevision, target: targetGeneration)
+    }
     @ObservationIgnored private var displayGeneration: UInt = 0
     @ObservationIgnored private var displayTask: Task<Void, Never>?
     @ObservationIgnored private var displayCoreTask: Task<DiffCore?, Never>?
@@ -1034,6 +1044,7 @@ final class DiffTab: nonisolated Identifiable {
     /// a small difference tally instead of rereading the entire document.
     func nativeTextDidChange(previousRange: NSRange, removed: String?, replacement: String, acceptedReplay: Bool) {
         guard isEditing, isEditableNow || acceptedReplay else { return }
+        nativeEditRevision &+= 1
         onBrowsingDocumentEdit?()
         let previouslyClean = !isDirty
         let reverted = reversibleEdit.map { previous in

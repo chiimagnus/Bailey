@@ -8,6 +8,7 @@ nonisolated enum DockItem: Codable, Hashable, Sendable {
     case files
     case git
     case plugins
+    case workspaceBlank(UUID)
     case tab(UUID)
     case filePreview(UUID)
     case composition(UUID)
@@ -22,7 +23,18 @@ nonisolated enum DockItem: Codable, Hashable, Sendable {
         return tabID
     }
 
-    var isComposableTool: Bool { self == .files || self == .git }
+    static let windowTools: [DockItem] = [.files, .git, .plugins]
+    var isWindowTool: Bool {
+        switch self {
+        case .files, .git, .plugins: return true
+        case .workspaceBlank, .tab, .filePreview, .composition: return false
+        }
+    }
+
+    var isWorkspaceBlank: Bool {
+        if case .workspaceBlank = self { return true }
+        return false
+    }
 
     var compositionID: UUID? {
         if case .composition(let id) = self { return id }
@@ -51,19 +63,35 @@ nonisolated enum DockSide: String, Sendable {
 
 nonisolated struct DockComposition: Codable, Equatable, Sendable {
     let id: UUID
-    var members: [DockItem]
-    var axis: DockAxis
+    var members: [DockItem] {
+        didSet { if let hiddenTitles { storeHiddenTitles(Set(hiddenTitles)) } }
+    }
     var fraction: Double
+    private(set) var hiddenTitles: [DockItem]?
 
-    init(id: UUID = UUID(), members: [DockItem], axis: DockAxis, fraction: Double = 0.5) {
+    init(id: UUID = UUID(), members: [DockItem], fraction: Double = 0.5, hiddenTitles: [DockItem] = []) {
         self.id = id
         self.members = members
-        self.axis = axis
         self.fraction = fraction
+        storeHiddenTitles(Set(hiddenTitles))
     }
 
     var item: DockItem { .composition(id) }
-    var hasWorkMembers: Bool { members.contains { $0.tabID != nil } }
+    /// The project places its companion previews too, but only .tab owns a work document.
+    var hasProjectMembers: Bool { members.contains { $0.contentTabID != nil } }
+
+    func isTitleHidden(_ member: DockItem) -> Bool { hiddenTitles?.contains(member) == true }
+
+    mutating func setTitleHidden(_ hidden: Bool, for member: DockItem) {
+        var titles = Set(hiddenTitles ?? [])
+        if hidden { titles.insert(member) } else { titles.remove(member) }
+        storeHiddenTitles(titles)
+    }
+
+    private mutating func storeHiddenTitles(_ titles: Set<DockItem>) {
+        let ordered = members.filter(titles.contains)
+        hiddenTitles = ordered.isEmpty ? nil : ordered
+    }
 }
 
 nonisolated struct DockMetrics: Equatable, Sendable {
@@ -122,15 +150,31 @@ nonisolated struct DockGroup: Codable, Equatable, Sendable {
     func contains(_ item: DockItem) -> Bool { outerItem(containing: item) != nil }
 
     func isWorkItem(_ item: DockItem) -> Bool {
-        item.tabID != nil || item.compositionID.flatMap(composition(id:))?.hasWorkMembers == true
+        item.tabID != nil || item.compositionID.flatMap(composition(id:))?.members.contains { $0.tabID != nil } == true
+    }
+
+    var isVacant: Bool { items.isEmpty || (items.count == 1 && items[0].isWorkspaceBlank) }
+
+    mutating func presentVacancy() {
+        let blank = DockItem.workspaceBlank(id)
+        if items.count == 1, items.first == blank {
+            selected = blank
+            return
+        }
+        items.removeAll(where: \.isWorkspaceBlank)
+        if items.isEmpty { items = [blank] }
+        if selected.map(items.contains) != true { selected = items.first }
     }
 
     var hasWorkContent: Bool {
-        items.contains { $0.contentTabID != nil || isWorkItem($0) }
+        items.contains { item in
+            item.isWorkspaceBlank || item.contentTabID != nil
+                || item.compositionID.flatMap(composition(id:))?.hasProjectMembers == true
+        }
     }
 
     func isCloseOtherTarget(_ item: DockItem) -> Bool {
-        isWorkItem(item) && item.compositionID.flatMap(composition(id:))?.members.contains(where: \.isComposableTool) != true
+        isWorkItem(item) && item.compositionID.flatMap(composition(id:))?.members.contains(where: \.isWindowTool) != true
     }
 
     mutating func remove(_ items: Set<DockItem>) {
@@ -141,10 +185,17 @@ nonisolated struct DockGroup: Codable, Equatable, Sendable {
         if compositions?.isEmpty == true { compositions = nil }
     }
 
+    mutating func removeMembers(_ items: Set<DockItem>) {
+        for composition in compositions ?? [] where composition.members.contains(where: items.contains) {
+            replace(composition, with: composition.members.filter { !items.contains($0) })
+        }
+        remove(items)
+    }
+
     /// Replace one outer entry, retaining the identifier only while it is still a group.
     mutating func replace(_ composition: DockComposition, with remaining: [DockItem]) {
         guard let index = items.firstIndex(of: composition.item) else { return }
-        if remaining.count > 1, (!composition.hasWorkMembers || remaining.contains(where: { $0.tabID != nil })) {
+        if remaining.count > 1, (!composition.hasProjectMembers || remaining.contains(where: { $0.contentTabID != nil })) {
             var updated = composition
             updated.members = remaining
             if let position = compositions?.firstIndex(where: { $0.id == composition.id }) {
@@ -154,7 +205,7 @@ nonisolated struct DockGroup: Codable, Equatable, Sendable {
             let wasSelected = selected == composition.item
             remove([composition.item])
             // The window projection puts borrowed tools back into their own slots.
-            if let member = remaining.first(where: { !composition.hasWorkMembers || $0.tabID != nil }) {
+            if let member = remaining.first(where: { !composition.hasProjectMembers || $0.contentTabID != nil }) {
                 items.insert(member, at: index)
                 if wasSelected { selected = member }
             }
@@ -248,9 +299,10 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
                 && Set(group.items.compactMap(\.compositionID)) == Set(compositions.map(\.id))
                 && group.items.allSatisfy { $0.contentTabID == nil && found.insert($0).inserted }
                 && compositions.allSatisfy { composition in
-                    composition.members.count == 2
-                        && Set(composition.members) == Set([.files, .git])
+                    composition.members.count >= 2
+                        && composition.members.allSatisfy(\.isWindowTool)
                         && (0.1...0.9).contains(composition.fraction)
+                        && (composition.hiddenTitles?.allSatisfy(composition.members.contains) ?? true)
                         && composition.members.allSatisfy { found.insert($0).inserted }
                 }
         }
@@ -258,7 +310,7 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 
     func tabDestination(near selectedTab: UUID?, excluding hidden: Set<UUID> = []) -> DockGroup? {
         selectedTab.flatMap { group(containing: .tab($0)) }.flatMap { hidden.contains($0.id) ? nil : $0 }
-            ?? firstGroup { !hidden.contains($0.id) && $0.items.isEmpty }
+            ?? firstGroup { !hidden.contains($0.id) && $0.isVacant }
             ?? firstGroup { !hidden.contains($0.id) && $0.hasWorkContent }
             ?? firstGroup { !hidden.contains($0.id) }
     }
@@ -302,6 +354,19 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
             split.second = split.second.inserting(new, edge: edge, at: groupID)
             return .split(split)
         }
+    }
+
+    func closingLayoutItems(_ items: Set<DockItem>, hidden: Set<UUID> = []) -> DockNode {
+        var result = mappingGroups { $0.removeMembers(items) }
+        var available = Set(groups.map(\.id)).subtracting(hidden)
+        for group in groups where group.isVacant && available.contains(group.id)
+            && group.selected.map(items.contains) == true && available.count > 1 {
+            if let reduced = result.removingEmptyGroup(group.id) {
+                available.remove(group.id)
+                result = reduced
+            }
+        }
+        return result
     }
 
     func removingEmptyGroup(_ groupID: UUID) -> DockNode? {
@@ -348,7 +413,7 @@ nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
         case .git: self = .git
         case .plugins: self = .plugins
         case .composition(let id): self = .composition(id)
-        case .filePreview: return nil
+        case .workspaceBlank, .filePreview: return nil
         case .tab(let id):
             guard let index = tabIDs.firstIndex(of: id) else { return nil }
             self = .tab(index)
@@ -372,8 +437,8 @@ nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
     struct WorkComposition: Codable, Equatable, Sendable {
         let id: UUID
         let members: [DockSavedItem]
-        let axis: DockAxis
         let fraction: Double
+        var hiddenTitles: [DockSavedItem]? = nil
     }
 
     var id: UUID
@@ -386,17 +451,23 @@ nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
 extension DockSavedGroup {
     init(_ source: DockGroup, tabIDs: [UUID]) {
         var group = source
-        if let local = source.compositions?.filter(\.hasWorkMembers), !local.isEmpty {
+        if let local = source.compositions?.filter(\.hasProjectMembers), !local.isEmpty {
             let allowed = Set(tabIDs)
             for composition in local {
-                group.replace(composition, with: composition.members.filter { $0.tabID.map(allowed.contains) ?? true })
+                // Companions are session-only; use the same reduction as a real removal.
+                group.replace(composition, with: composition.members.filter {
+                    if case .filePreview = $0 { return false }
+                    return $0.tabID.map(allowed.contains) ?? true
+                })
             }
         }
         let work = (group.compositions ?? []).compactMap { composition -> WorkComposition? in
-            guard composition.hasWorkMembers else { return nil }
+            guard composition.hasProjectMembers else { return nil }
             return WorkComposition(id: composition.id, members: composition.members.compactMap {
                 DockSavedItem($0, tabIDs: tabIDs)
-            }, axis: composition.axis, fraction: composition.fraction)
+            }, fraction: composition.fraction, hiddenTitles: composition.hiddenTitles?.compactMap {
+                DockSavedItem($0, tabIDs: tabIDs)
+            })
         }
         self.init(id: group.id, items: group.items.compactMap { DockSavedItem($0, tabIDs: tabIDs) },
                   selected: group.selected.flatMap { DockSavedItem($0, tabIDs: tabIDs) },
@@ -404,7 +475,7 @@ extension DockSavedGroup {
                   workCompositions: work.isEmpty ? nil : work)
     }
 
-    func restore(tabIDs: [UUID], eligibleWork: Set<UUID>, seenCompositions: inout Set<UUID>) -> DockGroup {
+    func restore(tabIDs: [UUID], seenCompositions: inout Set<UUID>) -> DockGroup {
         let browsing = browsingTabIndex.flatMap { tabIDs.indices.contains($0) ? tabIDs[$0] : nil }
         var uniqueItems = Set<DockItem>()
         var group = DockGroup(id: id, items: items.compactMap {
@@ -423,12 +494,14 @@ extension DockSavedGroup {
             var uniqueMembers = Set<DockItem>()
             let members = saved.members.compactMap { stored -> DockItem? in
                 guard let item = stored.resolve(tabIDs: tabIDs), uniqueMembers.insert(item).inserted,
-                      item.tabID.map({ eligibleWork.contains($0) && $0 != browsing }) ?? item.isComposableTool
+                      item.tabID.map({ $0 != browsing }) ?? item.isWindowTool
                 else { return nil }
                 return item
             }
             guard members.contains(where: { $0.tabID != nil }) else { group.remove([outer]); continue }
-            let composition = DockComposition(id: saved.id, members: members, axis: saved.axis, fraction: saved.fraction)
+            let hiddenTitles = saved.hiddenTitles?.compactMap { $0.resolve(tabIDs: tabIDs) } ?? []
+            let composition = DockComposition(id: saved.id, members: members, fraction: saved.fraction,
+                                              hiddenTitles: hiddenTitles)
             group.insertCompositions([composition])
             group.replace(composition, with: members)
         }
@@ -436,11 +509,11 @@ extension DockSavedGroup {
     }
 }
 
-/// Owned by one window; contains only the split structure and tool panels.
+/// The window owns the split structure and entries that need no project.
 @MainActor
 @Observable
 final class DockWindowLayout {
-    var root = DockNode.split(DockSplit(
+    private var structure = DockNode.split(DockSplit(
         axis: .horizontal, fraction: 0.24,
         first: .group(DockGroup(items: [.files])),
         second: .split(DockSplit(
@@ -448,7 +521,15 @@ final class DockWindowLayout {
             first: .group(DockGroup(items: [])),
             second: .group(DockGroup(items: [.git]))
         ))
-    ))
+    )).mappingGroups { $0.presentVacancy() }
+
+    var root: DockNode {
+        get { structure }
+        set {
+            let presented = newValue.mappingGroups { $0.presentVacancy() }
+            if presented != structure { structure = presented }
+        }
+    }
 
     var availableTools: [DockItem] {
         [DockItem.files, .git].filter { root.group(containing: $0) == nil }
@@ -466,7 +547,7 @@ final class DockWindowLayout {
 @MainActor
 @Observable
 final class DockWorkspaceModel {
-    enum SelectionChange { case replace, preserve, toggle, range }
+    enum SelectionChange { case replace, toggle, range, focusWork }
     enum CommandScope { case selection, otherTabs }
     struct BrowsingPlacement {
         let id: UUID
@@ -498,10 +579,10 @@ final class DockWorkspaceModel {
 
     func hiddenGroupIDs(in node: DockNode) -> Set<UUID> {
         var hidden: Set<UUID> = []
-        if contents.contains(where: { $0.compositions?.contains(where: \.hasWorkMembers) == true }) {
+        if contents.contains(where: { $0.compositions?.contains(where: \.hasProjectMembers) == true }) {
             let borrowed = DockProjectLayout.borrowedTools(in: node)
             if !borrowed.isEmpty {
-                hidden.formUnion(node.groups.lazy.filter { $0.items.isEmpty && self.keepsWindowSlot($0.id, borrowing: borrowed) }.map(\.id))
+                hidden.formUnion(node.groups.lazy.filter { $0.isVacant && self.keepsWindowSlot($0.id, borrowing: borrowed) }.map(\.id))
             }
         }
         for (side, groups) in collapsedSides where node.sideGroups(side) == groups {
@@ -525,7 +606,7 @@ final class DockWorkspaceModel {
         }
         func canShowIn(_ group: DockGroup) -> Bool {
             group.id != source.id && !hidden.contains(group.id) && group.selected?.compositionID == nil
-                && (group.items.isEmpty || group.hasWorkContent)
+                && group.hasWorkContent
         }
         if let selectedTab, let group = current.group(containing: .tab(selectedTab)), canShowIn(group) {
             return (group, true)
@@ -552,8 +633,8 @@ final class DockWorkspaceModel {
             return
         }
         if let activeGroupID, ids.contains(activeGroupID) {
-            if let target = current.groups.first(where: \.hasWorkContent)
-                ?? current.groups.first(where: { $0.items.isEmpty }) {
+            let hidden = hiddenGroupIDs(in: current)
+            if let target = current.groups.first(where: { $0.hasWorkContent && !hidden.contains($0.id) }) {
                 activate(target.id)
             }
         }
@@ -578,7 +659,6 @@ final class DockWorkspaceModel {
         return node.groups.first { !hidden.contains($0.id) }?.id
     }
     private(set) var contextTarget: DockItem?
-    @ObservationIgnored var canComposeWorkTab: (UUID) -> Bool = { _ in false }
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onDeactivate: ((DockItem) -> Void)?
     @ObservationIgnored var onActiveItemChange: ((DockItem?, DockItem?) -> Void)?
@@ -607,7 +687,7 @@ final class DockWorkspaceModel {
               let composition = group.composition(containing: item), selected == composition.item else { return }
         let id = composition.id
         var presentation = compositionPresentation[id] ?? CompositionPresentation()
-        presentation.collapsed.remove(item)
+        guard presentation.collapsed.remove(item) != nil || presentation.member != item else { return }
         presentation.member = item
         compositionPresentation[id] = presentation
     }
@@ -634,14 +714,18 @@ final class DockWorkspaceModel {
         return selected.compositionID.map { !isMemberCollapsed(item, in: $0) } ?? true
     }
 
-    func isMemberVisible(_ item: DockItem) -> Bool {
+    func isMemberVisible(_ item: DockItem, in groupID: UUID? = nil) -> Bool {
         let node = root
         guard let group = node.group(containing: item),
+              groupID == nil || group.id == groupID,
               !hiddenGroupIDs(in: node).contains(group.id) else { return false }
         return isMemberDisplayed(item, in: group)
     }
 
-    func isMemberActive(_ item: DockItem) -> Bool { activeMember == item }
+    func isMemberActive(_ item: DockItem, in groupID: UUID? = nil) -> Bool {
+        guard let group = activeGroup, groupID == nil || group.id == groupID else { return false }
+        return member(in: group) == item
+    }
 
     func composition(containing item: DockItem) -> DockComposition? { group(containing: item)?.composition(containing: item) }
 
@@ -695,13 +779,18 @@ final class DockWorkspaceModel {
         if changesLayout {
             guard let lifted = DockProjectLayout.windowStructure(from: edited, preserving: layout.root,
                                                                  borrowed: borrowed) else { return false }
-            structure = lifted
+            structure = lifted.mappingGroups { $0.presentVacancy() }
         } else {
             structure = layout.root
         }
-        let groups = edited.groups.filter { structure.group(id: $0.id) != $0 }
-        let updated = borrowed.isEmpty ? edited
-            : DockProjectLayout.project(window: structure, overrides: groups, preferredGroupID: groupID ?? preferredGroupID)
+        let updated: DockNode
+        if borrowed.isEmpty {
+            updated = edited.mappingGroups { $0.presentVacancy() }
+        } else {
+            let groups = edited.groups.filter { structure.group(id: $0.id) != $0 }
+            updated = DockProjectLayout.project(window: structure, overrides: groups,
+                                                preferredGroupID: groupID ?? preferredGroupID)
+        }
         let previousGroupID = activeGroupID(in: old)
         let previous = member(in: previousGroupID.flatMap(old.group(id:)))
         if let groupID { revealGroup(groupID) }
@@ -713,7 +802,7 @@ final class DockWorkspaceModel {
         preferredGroupID = (groupID ?? previousGroupID).flatMap { updated.group(id: $0)?.id }
             ?? updated.groups.first?.id
         if layout.root != structure { layout.root = structure }
-        let projectedOverrides = borrowed.isEmpty ? groups : updated.groups.filter { structure.group(id: $0.id) != $0 }
+        let projectedOverrides = updated.groups.filter { structure.group(id: $0.id) != $0 }
         if contents != projectedOverrides { contents = projectedOverrides }
         let valid = collapsedSides.filter { updated.sideGroups($0.key) == $0.value }
         if valid != collapsedSides { collapsedSides = valid }
@@ -747,16 +836,29 @@ final class DockWorkspaceModel {
         onActiveItemChange?(previous, current)
     }
 
-    func activate(_ groupID: UUID, selecting memberToReveal: DockItem? = nil) {
+    func activate(_ groupID: UUID) {
         let node = root
         guard let group = node.group(id: groupID) else { return }
+        activate(group, in: node)
+    }
+
+    func activateVisibleMember(_ item: DockItem, in groupID: UUID) -> Bool {
+        let node = root
+        guard item.compositionID == nil, let group = node.group(id: groupID),
+              !hiddenGroupIDs(in: node).contains(groupID), isMemberDisplayed(item, in: group)
+        else { return false }
+        activate(group, in: node, selecting: item)
+        return true
+    }
+
+    private func activate(_ group: DockGroup, in node: DockNode, selecting memberToReveal: DockItem? = nil) {
         let old = activeGroupID(in: node)
         let previous = member(in: old.flatMap(node.group(id:)))
-        revealGroup(groupID)
-        if old != groupID {
+        revealGroup(group.id)
+        if old != group.id {
             contextTarget = nil
             if let old { extendedSelections[old] = nil }
-            preferredGroupID = groupID
+            preferredGroupID = group.id
         }
         if let memberToReveal { revealMember(memberToReveal, in: group) }
         notifyMemberChange(from: previous, to: member(in: group))
@@ -764,21 +866,20 @@ final class DockWorkspaceModel {
 
     func group(containing item: DockItem) -> DockGroup? { root.group(containing: item) }
 
-    func select(_ item: DockItem, activating: Bool = true,
+    func select(_ requested: DockItem, activating: Bool = true,
                 extending change: SelectionChange = .replace, preferred: @autoclosure () -> [DockItem] = []) {
         let current = root
-        guard let owner = current.group(containing: item), let outer = owner.outerItem(containing: item) else { return }
-        let memberToReveal = item == outer ? nil : item
-        let item = outer
+        guard let owner = current.group(containing: requested),
+              let item = owner.outerItem(containing: requested) else { return }
         var selected = Set(selection(in: owner.id))
         var anchor = anchor(in: owner.id)
         var displayed = item
         switch change {
-        case .replace:
-            selected = [item]
-            anchor = nil
-        case .preserve:
-            if !selected.contains(item) { selected = [item]; anchor = nil }
+        case .replace, .focusWork:
+            if requested == item || owner.selected != item {
+                selected = [item]
+                anchor = nil
+            }
         case .toggle:
             if selected.contains(item) {
                 if selected.count == 1 { return }
@@ -807,20 +908,30 @@ final class DockWorkspaceModel {
         selected.insert(displayed)
         let state = ExtendedSelection(items: selected, anchor: anchor)
         extendedSelections[owner.id] = selected.count > 1 || anchor != nil ? state : nil
-        if activating { contextTarget = nil }
+        let memberToReveal: DockItem?
+        if activating && displayed == item {
+            if requested != item {
+                memberToReveal = requested
+            } else if let composition = item.compositionID.flatMap(owner.composition(id:)),
+                      change == .focusWork || owner.selected != item || activeGroupID(in: current) != owner.id,
+                      let entry = workEntry(for: composition) {
+                let candidates = (entry.displayedWhenSelected.isEmpty ? entry.tabIDs : entry.displayedWhenSelected)
+                    .map(DockItem.tab)
+                memberToReveal = preferred().first(where: candidates.contains) ?? candidates.first
+            } else {
+                memberToReveal = nil
+            }
+        } else {
+            memberToReveal = nil
+        }
+        if activating { clearContextTarget() }
         if owner.selected != displayed {
             update(current.editingGroup(owner.id) { $0.selected = displayed },
                    from: current, activating: activating ? owner.id : nil,
-                   selecting: activating && displayed == item ? memberToReveal : nil)
+                   selecting: memberToReveal)
         } else if activating {
-            activate(owner.id, selecting: displayed == item ? memberToReveal : nil)
+            activate(owner, in: current, selecting: memberToReveal)
         }
-    }
-
-    func selectMember(_ item: DockItem) {
-        let group = group(containing: item)
-        let composition = group?.composition(containing: item)
-        select(item, extending: composition != nil && group?.selected == composition?.item ? .preserve : .replace)
     }
 
     func isMemberCollapsed(_ item: DockItem, in compositionID: UUID) -> Bool {
@@ -868,34 +979,28 @@ final class DockWorkspaceModel {
     }
 
     private func canEmbed(_ item: DockItem, in group: DockGroup) -> Bool {
-        if item.isComposableTool { return true }
-        guard let id = item.tabID, group.browsingTabID != id else { return false }
-        return canComposeWorkTab(id)
+        if item.isWindowTool { return true }
+        guard let id = item.contentTabID else { return false }
+        return id != group.browsingTabID
     }
 
     func canCompose(_ source: DockItem, with target: DockItem) -> Bool {
         compositionGroups(source, with: target, in: root) != nil
     }
 
-    func embeddingPartners(for source: DockItem) -> [DockItem] {
-        let node = root
-        guard let group = node.group(containing: source), group.items.contains(source), canEmbed(source, in: group)
-        else { return [] }
-        return node.groups.flatMap(\.items).filter { compositionGroups(source, with: $0, in: node) != nil }
-    }
-
     @discardableResult
-    func compose(_ source: DockItem, with target: DockItem, axis: DockAxis) -> Bool {
+    func compose(_ source: DockItem, with target: DockItem) -> Bool {
         let current = root
         guard let groups = compositionGroups(source, with: target, in: current) else { return false }
         var composition: DockComposition
         if let existing = groups.existing {
             // Crossing into project ownership must not reuse the still-live window identity.
-            composition = existing.hasWorkMembers ? existing : DockComposition(
-                members: existing.members, axis: existing.axis, fraction: existing.fraction
-            )
+            composition = !existing.hasProjectMembers && source.contentTabID != nil
+                ? DockComposition(members: existing.members, fraction: existing.fraction,
+                                  hiddenTitles: existing.hiddenTitles ?? [])
+                : existing
         } else {
-            composition = DockComposition(members: [target], axis: axis)
+            composition = DockComposition(members: [target])
         }
         composition.members.append(source)
         var updated = current.editingGroup(groups.source.id) { $0.remove([source]) }
@@ -906,11 +1011,11 @@ final class DockWorkspaceModel {
             group.insertCompositions([composition])
             group.selected = composition.item
         }
-        if !composition.hasWorkMembers, groups.source.id != groups.target.id {
+        if !composition.hasProjectMembers, groups.source.id != groups.target.id {
             updated = updated.removingEmptyGroup(groups.source.id) ?? updated
         }
         let member = activeMember.flatMap { composition.members.contains($0) ? $0 : nil } ?? composition.members.first
-        return update(updated, from: current, activating: groups.target.id, changesLayout: !composition.hasWorkMembers,
+        return update(updated, from: current, activating: groups.target.id, changesLayout: !composition.hasProjectMembers,
                       selecting: member)
     }
 
@@ -923,17 +1028,12 @@ final class DockWorkspaceModel {
               let first = composition.members.first, composition.members.contains(item) else { return false }
         let remaining = composition.members.filter { $0 != item }
         let reduced = current.editingGroup(group.id) { $0.replace(composition, with: remaining) }
-        if composition.hasWorkMembers, item.isComposableTool {
+        if composition.hasProjectMembers, item.isWindowTool {
             let groupID = activeMember == item ? layout.root.group(containing: item)?.id : nil
             return update(reduced, from: current, activating: groupID)
         }
         let detached = DockGroup(items: [item])
-        let edge: DockEdge = switch (composition.axis, first == item) {
-        case (.horizontal, true): .left
-        case (.horizontal, false): .right
-        case (.vertical, true): .top
-        case (.vertical, false): .bottom
-        }
+        let edge: DockEdge = first == item ? .top : .bottom
         let updated = reduced.inserting(.group(detached), edge: edge, at: group.id)
         return update(updated, from: current, activating: activeMember == item ? detached.id : nil, changesLayout: true)
     }
@@ -943,9 +1043,9 @@ final class DockWorkspaceModel {
         let current = root
         let outer = DockItem.composition(compositionID)
         guard let group = current.group(containing: outer), let composition = group.composition(id: compositionID),
-              let last = composition.members.last, let index = group.items.firstIndex(of: outer) else { return false }
-        if !composition.hasWorkMembers { return detach(last, from: compositionID) }
-        let retained = composition.members.filter { $0.tabID != nil }
+              let index = group.items.firstIndex(of: outer) else { return false }
+        let retained = composition.hasProjectMembers
+            ? composition.members.filter { $0.contentTabID != nil } : composition.members
         let activeWorkMember = activeMember.flatMap { retained.contains($0) ? $0 : nil } ?? retained.first
         let updated = current.editingGroup(group.id) { group in
             let wasSelected = group.selected == outer
@@ -953,12 +1053,7 @@ final class DockWorkspaceModel {
             group.items.insert(contentsOf: retained, at: index)
             if wasSelected { group.selected = activeWorkMember }
         }
-        return update(updated, from: current)
-    }
-
-    @discardableResult
-    func setCompositionAxis(_ axis: DockAxis, for id: UUID) -> Bool {
-        editComposition(id) { $0.axis = axis }
+        return update(updated, from: current, changesLayout: !composition.hasProjectMembers)
     }
 
     @discardableResult
@@ -967,18 +1062,30 @@ final class DockWorkspaceModel {
         return editComposition(id) { $0.fraction = min(max(fraction, 0.1), 0.9) }
     }
 
+    @discardableResult
+    func setMemberTitleHidden(_ hidden: Bool, for member: DockItem, in id: UUID) -> Bool {
+        guard composition(containing: member)?.id == id else { return false }
+        return editComposition(id) { $0.setTitleHidden(hidden, for: member) }
+    }
+
     private func editComposition(_ id: UUID, _ edit: (inout DockComposition) -> Void) -> Bool {
         let current = root
-        guard let group = current.group(containing: .composition(id)),
-              var composition = group.composition(id: id) else { return false }
-        let previous = composition
+        let outer = DockItem.composition(id)
+        guard let presented = current.group(containing: outer)?.composition(id: id) else { return false }
+        let owner = presented.hasProjectMembers ? current : layout.root
+        guard let group = owner.group(containing: outer), let original = group.composition(id: id) else { return false }
+        var composition = original
         edit(&composition)
-        guard previous != composition else { return false }
-        let updated = current.editingGroup(group.id) { group in
-            guard let index = group.compositions?.firstIndex(where: { $0.id == id }) else { return }
-            group.compositions?[index] = composition
+        guard composition != original else { return false }
+        let updated = owner.editingGroup(group.id) { group in
+            if let index = group.compositions?.firstIndex(where: { $0.id == id }) {
+                group.compositions?[index] = composition
+            }
         }
-        return update(updated, from: current, changesLayout: !composition.hasWorkMembers)
+        if presented.hasProjectMembers { return update(updated, from: current) }
+        layout.root = updated
+        onSnapshotChange?()
+        return true
     }
 
     func reconcileLayout() {
@@ -1012,13 +1119,13 @@ final class DockWorkspaceModel {
             }
         }
         updated = updated.mappingGroups { group in
-            for composition in group.compositions ?? [] where composition.hasWorkMembers {
-                let remaining = composition.members.filter { item in item.tabID.map(allowed.contains) ?? true }
+            for composition in group.compositions ?? [] where composition.hasProjectMembers {
+                let remaining = composition.members.filter { item in item.contentTabID.map(allowed.contains) ?? true }
                 group.replace(composition, with: remaining)
             }
             group.items = group.items.filter { item in
                 if let composition = item.compositionID.flatMap(group.composition(id:)) {
-                    seen.formUnion(composition.members.filter { $0.tabID != nil })
+                    seen.formUnion(composition.members.filter { $0.contentTabID != nil })
                 }
                 if let id = item.contentTabID, !allowed.contains(id) { return false }
                 return seen.insert(item).inserted
@@ -1084,7 +1191,13 @@ final class DockWorkspaceModel {
         }
         guard update(updated, from: current, activating: targetID, changesLayout: true) else { return false }
         extendedSelections[source.id] = nil
-        extendedSelections[targetID] = moving.count > 1 ? ExtendedSelection(items: movingSet, anchor: item) : nil
+        if moving.count > 1, let target = root.group(id: targetID) {
+            let retained = movingSet.intersection(target.items)
+            extendedSelections[targetID] = retained.count > 1
+                ? ExtendedSelection(items: retained, anchor: retained.contains(item) ? item : target.selected) : nil
+        } else {
+            extendedSelections[targetID] = nil
+        }
         return true
     }
 
@@ -1093,48 +1206,31 @@ final class DockWorkspaceModel {
         let current = root
         guard current.group(id: groupID) != nil else { return false }
         if current.group(containing: item) != nil { return move(item, into: groupID) }
-        guard item.compositionID == nil else { return false }
+        guard item.compositionID == nil, !item.isWorkspaceBlank else { return false }
         return update(current.editingGroup(groupID) { group in
             group.items.append(item)
             group.selected = item
         }, from: current, activating: groupID, changesLayout: item.contentTabID == nil)
     }
 
-    /// The same work object falls back to an ordinary tab if its presentation changes.
-    func releaseWorkMember(_ id: UUID) {
-        let item = DockItem.tab(id)
-        let current = root
-        guard let group = current.group(containing: item), let composition = group.composition(containing: item),
-              let index = group.items.firstIndex(of: composition.item) else { return }
-        let wasActive = activeMember == item
-        let updated = current.editingGroup(group.id) { group in
-            group.replace(composition, with: composition.members.filter { $0 != item })
-            let insertion = group.items.firstIndex(of: composition.item).map { $0 + 1 } ?? min(index + 1, group.items.count)
-            group.items.insert(item, at: insertion)
-            if wasActive || group.selected == nil { group.selected = item }
-        }
-        update(updated, from: current)
-    }
-
     func removeWorkComposition(_ composition: DockComposition, in groupID: UUID) {
         let current = root
         let closedPreviews = Set(composition.members.compactMap { $0.tabID.map(DockItem.filePreview) })
         let updated = current.mappingGroups { group in
-            group.remove(closedPreviews)
             if group.id == groupID { group.remove([composition.item]) }
+            group.removeMembers(closedPreviews)
         }
         update(updated, from: current)
     }
 
-    func removeTool(_ item: DockItem) {
-        if case .tab = item { return }
-        if case .filePreview(let id) = item {
-            setFilePreview(of: id, visible: false)
-            return
-        }
+    func closeLayoutItems(_ items: Set<DockItem>) {
         let current = root
-        let remaining = removingOuter(item, from: current)
-        if remaining != current { update(remaining, from: current, changesLayout: true) }
+        let closed = current.groups.reduce(into: Set<DockItem>()) { result, group in
+            result.formUnion(group.items.filter { $0.tabID == nil && items.contains($0) })
+        }
+        guard !closed.isEmpty else { return }
+        let remaining = current.closingLayoutItems(closed, hidden: hiddenGroupIDs(in: current))
+        update(remaining, from: current, changesLayout: closed.contains { $0.contentTabID == nil })
     }
 
     private func removingOuter(_ item: DockItem, from current: DockNode) -> DockNode {
@@ -1152,11 +1248,18 @@ final class DockWorkspaceModel {
             guard current.group(containing: item) == nil else { return }
             let preview = DockNode.group(DockGroup(items: [item]))
             update(current.inserting(preview, edge: .right, at: sourceGroup.id), from: current, changesLayout: true)
-        } else if current.group(containing: item) != nil {
-            var updated = removingOuter(item, from: current)
-            let destination = activeGroup?.selected == item ? sourceGroup.id : nil
-            if let destination { updated = updated.editingGroup(destination) { $0.selected = .tab(tabID) } }
-            update(updated, from: current, activating: destination, changesLayout: true)
+        } else if let previewGroup = current.group(containing: item) {
+            let embedded = previewGroup.composition(containing: item) != nil
+            var updated = embedded
+                ? current.editingGroup(previewGroup.id) { $0.removeMembers([item]) }
+                : removingOuter(item, from: current)
+            let source = DockItem.tab(tabID)
+            let destination = activeMember == item ? sourceGroup.id : nil
+            if let destination {
+                updated = updated.editingGroup(destination) { $0.selected = $0.outerItem(containing: source) }
+            }
+            update(updated, from: current, activating: destination, changesLayout: !embedded,
+                   selecting: destination == nil ? nil : source)
         }
     }
 
@@ -1165,7 +1268,7 @@ final class DockWorkspaceModel {
             .map { DockSavedGroup($0, tabIDs: tabIDs) }
     }
 
-    func restore(_ saved: [DockSavedGroup], tabIDs: [UUID], eligibleWork: Set<UUID> = []) {
+    func restore(_ saved: [DockSavedGroup], tabIDs: [UUID]) {
         extendedSelections.removeAll()
         collapsedSides.removeAll()
         compositionPresentation.removeAll()
@@ -1174,7 +1277,7 @@ final class DockWorkspaceModel {
         var seenCompositions = Set(windowGroups.flatMap { ($0.compositions ?? []).map(\.id) })
         contents = saved.compactMap { group in
             guard seenGroups.insert(group.id).inserted else { return nil }
-            return group.restore(tabIDs: tabIDs, eligibleWork: eligibleWork, seenCompositions: &seenCompositions)
+            return group.restore(tabIDs: tabIDs, seenCompositions: &seenCompositions)
         }
         preferredGroupID = windowGroups.first?.id
         syncTabs(tabIDs, near: nil)
@@ -1184,21 +1287,23 @@ final class DockWorkspaceModel {
         root.groups.flatMap { group in
             group.items.compactMap { item in
                 if let id = item.tabID { return DockWorkEntry(id: item, tabIDs: [id], displayedWhenSelected: [id]) }
-                guard let id = item.compositionID, let composition = group.composition(id: id) else { return nil }
-                let members = composition.members.compactMap(\.tabID)
-                guard !members.isEmpty else { return nil }
-                return DockWorkEntry(id: item, tabIDs: members,
-                                     displayedWhenSelected: members.filter { !isMemberCollapsed(.tab($0), in: id) })
+                return item.compositionID.flatMap(group.composition(id:)).flatMap(workEntry(for:))
             }
         }
     }
 
-    var workItemsInOrder: [DockItem] { workEntries.map(\.id) }
+    private func workEntry(for composition: DockComposition) -> DockWorkEntry? {
+        let members = composition.members.compactMap(\.tabID)
+        guard !members.isEmpty else { return nil }
+        return DockWorkEntry(id: composition.item, tabIDs: members, displayedWhenSelected: members.filter {
+            !isMemberCollapsed(.tab($0), in: composition.id)
+        })
+    }
 
     var activeWorkItem: DockItem? {
         guard let group = activeGroup, let selected = group.selected else { return nil }
         if group.isWorkItem(selected) { return selected }
-        if case .filePreview(let id) = selected { return self.group(containing: .tab(id))?.outerItem(containing: .tab(id)) }
+        if case .filePreview(let id)? = activeMember { return self.group(containing: .tab(id))?.outerItem(containing: .tab(id)) }
         return nil
     }
 

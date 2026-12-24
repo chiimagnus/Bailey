@@ -190,19 +190,6 @@ final class FileTab: nonisolated Identifiable {
     var sourceGitBackend: WorkspaceBackend { backend }
     var canShowSourceGitChanges: Bool { !isRetired && readOnlyReason == nil }
 
-    var canEmbedSourceEditor: Bool {
-        guard case .text = content, readOnlyReason == nil else { return false }
-        return canRetainEmbeddedSourceEditor
-    }
-
-    var canRetainEmbeddedSourceEditor: Bool {
-        guard !isRetired, versionResource == nil, !isMediaFile, !showsFilePreview else { return false }
-        switch content {
-        case .loading, .text: return true
-        case .unavailable: return readOnlyReason != nil
-        case .image, .media, .document: return false
-        }
-    }
     @ObservationIgnored var preparedLineWidths: (font: NSFont, widths: NativeMeasuredLineWidths.Prepared)?
 
     /// Clear the retired native generation before dropping or replacing its owner.
@@ -458,8 +445,25 @@ final class FileTab: nonisolated Identifiable {
     )?
     private weak var delimitedEditingGrid: DelimitedGrid?
     private(set) var delimitedEditTask: Task<Bool, Never>?
-    private(set) var delimitedDraft: DelimitedDraft?
-    var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
+    private(set) var delimitedDraft: DelimitedDraft? {
+        didSet { delimitedDraftRevision &+= 1 }
+    }
+    @ObservationIgnored private var delimitedDraftRevision: UInt = 0
+    var hasQueuedDelimitedInput: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil }
+    var hasPendingDelimitedEdit: Bool { hasQueuedDelimitedInput || delimitedDraft != nil }
+
+    struct DraftRevision: Equatable {
+        let source: String
+        let table: UInt
+        let annotation: ObjectIdentifier?
+        let annotationEdits: UInt?
+    }
+
+    var draftRevision: DraftRevision {
+        DraftRevision(source: textPreviewRequestID, table: delimitedDraftRevision,
+                      annotation: imageAnnotations.map(ObjectIdentifier.init),
+                      annotationEdits: imageAnnotations?.editRevision)
+    }
 
     /// Uncommitted input is owned by the native editor, not the saved text buffer.
     var hasMarkedSourceText: Bool {

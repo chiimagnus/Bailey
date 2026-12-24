@@ -720,6 +720,35 @@ final class MarkdownResourceScopeTests: XCTestCase {
         XCTAssertFalse(target.isDirty)
     }
 
+    func testMarkdownLocationTargetsExistingSourceMemberInsideDockStack() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let readme = root.appending(path: "README.md")
+        let guide = root.appending(path: "Guide.txt")
+        try Data("# Navigation".utf8).write(to: readme)
+        let bytes = Data("first\r\n🧪second\r\nlast".utf8)
+        try bytes.write(to: guide)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openLocalFile(guide.path)
+        let target = try XCTUnwrap(project.focusedTab)
+        guard case .file(let editor) = target.content else { return XCTFail("Missing target") }
+        XCTAssertTrue(project.dock.compose(.git, with: .tab(target.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .tab(target.id)))
+
+        project.openLocalFile(readme.path)
+        guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
+        try await source.waitForText()
+        let opened = await openLink(try XCTUnwrap(URL(string: "./Guide.txt:2:3")), from: source, in: project)
+        XCTAssertTrue(opened)
+        XCTAssertTrue(project.focusedTab === target)
+        XCTAssertEqual(project.dock.activeGroup?.selected, stack.item)
+        XCTAssertEqual(project.dock.activeMember, .tab(target.id))
+        XCTAssertEqual(editor.pendingMarkdownSource?.offset, 9)
+        XCTAssertEqual(try Data(contentsOf: guide), bytes)
+    }
+
     func testMarkdownDestinationOwnsLocationAfterReaderUnmountCancelsSourceTask() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

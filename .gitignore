@@ -2,7 +2,7 @@
 /.build/
 
 # Local feature audits
-/.github/features/*/audit-p*.md
+/.github/features/
 
 # macOS
 .DS_Store

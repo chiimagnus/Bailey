@@ -29,8 +29,11 @@ struct DockLayout {
     }
 
     var emptyProjectPaneID: UUID? {
-        let candidates = panes.filter { $0.group.selected != .plugins }
-        return (candidates.first { $0.group.items.isEmpty }
+        let candidates = panes.filter { pane in
+            guard let plugins = pane.group.outerItem(containing: .plugins) else { return true }
+            return pane.group.selected != plugins
+        }
+        return (candidates.first { $0.group.isVacant }
             ?? candidates.first { !$0.group.contains(.files) }
             ?? candidates.first)?.id
     }
@@ -95,70 +98,47 @@ struct DockCompositionLayout {
         let resizable: Bool
     }
 
-    let axis: DockAxis
     let members: [Member]
     let dividers: [Divider]
-    let hiddenMembers: [DockItem]
     let available: CGFloat
     let fraction: Double
     let fractionRange: ClosedRange<Double>
 
-    private static func columnMinimum(for metrics: DockMetrics) -> CGFloat {
-        // Allow six native toolbar hit areas and their standard spacing.
-        6 * metrics.itemHeight + 5 * metrics.itemSpacing
-    }
-
     init(_ composition: DockComposition, in bounds: CGRect, metrics: DockMetrics,
-         preview: (axis: DockAxis, fraction: Double)? = nil, collapsed: Set<DockItem>) {
-        let shown = composition.members.filter { !collapsed.contains($0) }
-        let minimum = Self.columnMinimum(for: metrics)
-        let horizontal = composition.axis == .horizontal
-            && bounds.width >= CGFloat(shown.count) * minimum + CGFloat(max(0, shown.count - 1))
-        let effectiveAxis: DockAxis = horizontal ? .horizontal : .vertical
-        axis = effectiveAxis
-        hiddenMembers = horizontal ? composition.members.filter(collapsed.contains) : []
-        let positioned = horizontal ? shown : composition.members
-        let header = metrics.headerHeight
-        let separators = CGFloat(max(0, positioned.count - 1))
-        let reserves = horizontal ? 0 : CGFloat(positioned.count) * header
-        available = max(0, (horizontal ? bounds.width : bounds.height) - reserves - separators)
-        // A narrow horizontal panel falls back before imposing these limits;
-        // its persisted horizontal preference and proportion never change.
-        let bodyMinimum = horizontal ? minimum : metrics.itemHeight * 2
-        let resolvedRange: ClosedRange<Double>
-        if available <= 0 || shown.count < 2 {
-            resolvedRange = 0.5...0.5
-        } else {
-            let minShare = min(1 / Double(shown.count), max(0.1, Double(bodyMinimum / available)))
-            resolvedRange = minShare...max(minShare, 1 - minShare * Double(shown.count - 1))
+         preview: Double? = nil, collapsed: Set<DockItem>) {
+        let items = composition.members
+        let shown = items.filter { !collapsed.contains($0) }
+        let titleHeights = items.map { item in
+            !collapsed.contains(item) && composition.isTitleHidden(item) ? 0 : metrics.headerHeight
         }
-        fractionRange = resolvedRange
-        let desired = preview.flatMap {
-            $0.axis == effectiveAxis && effectiveAxis == composition.axis ? $0.fraction : nil
-        } ?? composition.fraction
-        let displayFraction = min(max(desired, resolvedRange.lowerBound), resolvedRange.upperBound)
-        fraction = displayFraction
-        let edge: CGRectEdge = horizontal ? .minXEdge : .minYEdge
+        available = max(0, bounds.height - titleHeights.reduce(0, +) - CGFloat(max(0, items.count - 1)))
+        if available <= 0 || shown.count < 2 {
+            fractionRange = 0.5...0.5
+        } else {
+            let minimum = min(1 / Double(shown.count), max(0.1, Double(metrics.itemHeight * 2 / available)))
+            fractionRange = minimum...max(minimum, 1 - minimum * Double(shown.count - 1))
+        }
+        fraction = Self.clamped(preview ?? composition.fraction, to: fractionRange)
+
+        let allowsResize = items.count == 2 && shown.count == 2 && fractionRange.lowerBound < fractionRange.upperBound
         var remainder = bounds
         var entries: [Member] = []
         var boundaries: [Divider] = []
-        for (index, item) in positioned.enumerated() {
+        for (index, item) in items.enumerated() {
             let folded = collapsed.contains(item)
-            let share: CGFloat
+            let header = min(titleHeights[index], remainder.height)
+            let share: Double
             if folded { share = 0 }
-            else if shown.count <= 1 { share = 1 }
-            else if item == shown.first { share = CGFloat(displayFraction) }
-            else { share = CGFloat(1 - displayFraction) / CGFloat(shown.count - 1) }
-            let length = horizontal ? available * share : header + available * share
-            let (section, rest) = remainder.divided(atDistance: length, from: edge)
+            else if shown.count == 1 { share = 1 }
+            else if item == shown.first { share = fraction }
+            else { share = (1 - fraction) / Double(shown.count - 1) }
+            let height = min(header + available * CGFloat(share), remainder.height)
+            let (section, rest) = remainder.divided(atDistance: height, from: .minYEdge)
             let (heading, body) = section.divided(atDistance: header, from: .minYEdge)
             entries.append(Member(id: item, header: heading, body: body, collapsed: folded))
-            if index < positioned.count - 1 {
-                let (divider, next) = rest.divided(atDistance: 1, from: edge)
-                boundaries.append(Divider(id: index, frame: divider,
-                    resizable: axis == composition.axis && shown.count == 2 && !folded
-                        && !collapsed.contains(positioned[index + 1])
-                        && resolvedRange.lowerBound < resolvedRange.upperBound))
+            if index < items.count - 1 {
+                let (divider, next) = rest.divided(atDistance: min(1, rest.height), from: .minYEdge)
+                boundaries.append(Divider(id: index, frame: divider, resizable: allowsResize))
                 remainder = next
             }
         }
@@ -166,17 +146,18 @@ struct DockCompositionLayout {
         dividers = boundaries
     }
 
-    func fraction(from start: Double, after translation: CGSize) -> Double {
-        let lower = fractionRange.lowerBound
-        let upper = fractionRange.upperBound
-        let original = min(max(start, lower), upper)
+    func fraction(from start: Double, after verticalOffset: CGFloat) -> Double {
+        let original = Self.clamped(start, to: fractionRange)
         guard available > 0 else { return original }
-        let delta = axis == .horizontal ? translation.width : translation.height
-        return min(max(original + Double(delta / available), lower), upper)
+        return Self.clamped(original + Double(verticalOffset / available), to: fractionRange)
     }
 
     func hitFrame(for divider: Divider) -> CGRect {
-        divider.frame.insetBy(dx: axis == .horizontal ? -3 : 0, dy: axis == .vertical ? -3 : 0)
+        divider.frame.insetBy(dx: 0, dy: -3)
+    }
+
+    private static func clamped(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        min(max(value, range.lowerBound), range.upperBound)
     }
 }
 
@@ -193,34 +174,18 @@ final class DockTabDragCoordinator {
         let hiddenGroupIDs: Set<UUID>
     }
 
-    struct EmbeddingTarget: Identifiable, Equatable {
+    struct EmbeddingTarget: Equatable {
         let target: DockItem
-        let axis: DockAxis
         let frame: CGRect
-        var id: DockAxis { axis }
 
-        static func inBody(_ body: CGRect, target: DockItem, headerHeight: CGFloat,
-                           joining axis: DockAxis? = nil) -> [Self] {
-            // Leave the pane edges and the space between markers available
-            // for the existing split and same-strip targets.
-            let center = body.insetBy(dx: 0.22 * body.width, dy: 0.22 * body.height)
-            let gap = headerHeight / 8
-            let width = min(3 * headerHeight, axis == nil ? (center.width - gap) / 2 : center.width)
-            let height = min(1.2 * headerHeight, center.height)
-            guard width >= headerHeight, height >= headerHeight * 0.7 else { return [] }
-            if let axis {
-                return [Self(target: target, axis: axis, frame: CGRect(
-                    x: body.midX - width / 2, y: body.midY - height / 2, width: width, height: height
-                ))]
-            }
-            return [
-                Self(target: target, axis: .vertical,
-                     frame: CGRect(x: body.midX - gap / 2 - width, y: body.midY - height / 2,
-                                   width: width, height: height)),
-                Self(target: target, axis: .horizontal,
-                     frame: CGRect(x: body.midX + gap / 2, y: body.midY - height / 2,
-                                   width: width, height: height))
-            ]
+        static func inBody(_ body: CGRect, target: DockItem, headerHeight: CGFloat) -> Self? {
+            // Keep the single stack target clear of the ordinary edge splits.
+            let width = min(3 * headerHeight, 0.56 * body.width)
+            let height = min(1.2 * headerHeight, 0.56 * body.height)
+            guard width >= headerHeight, height >= headerHeight * 0.7 else { return nil }
+            return Self(target: target, frame: CGRect(
+                x: body.midX - width / 2, y: body.midY - height / 2, width: width, height: height
+            ))
         }
     }
 
@@ -233,8 +198,8 @@ final class DockTabDragCoordinator {
         let destinationFrame: CGRect?
         let edge: DockEdge?
         let index: Int?
-        let embeddingTargets: [EmbeddingTarget]
-        var embedding: EmbeddingTarget? { embeddingTargets.first { $0.frame.contains(location) } }
+        let embeddingTarget: EmbeddingTarget?
+        var embedding: EmbeddingTarget? { embeddingTarget.flatMap { $0.frame.contains(location) ? $0 : nil } }
     }
 
     private(set) var position: Position?
@@ -334,20 +299,18 @@ final class DockTabDragCoordinator {
         guard hidden == source.hiddenGroupIDs else { cancel(); return }
         let hit = DockLayout(current, in: rootFrame, hiddenGroupIDs: hidden).panes.first { $0.frame.contains(location) }
         if let previous = position, hit?.id == previous.destination,
-           let marker = previous.embeddingTargets.first(where: { $0.frame.contains(location) }),
+           let marker = previous.embeddingTarget, marker.frame.contains(location),
            hit?.group.selected != marker.target { cancel(); return }
         var edge: DockEdge?
         var insertIndex: Int?
-        var embeddingTargets: [EmbeddingTarget] = []
+        var embeddingTarget: EmbeddingTarget?
         if let hit {
             let target = hit.group
             let frame = hit.frame
             edge = DockDropHitTest.edge(at: location, in: frame, headerHeight: headerHeight)
             if source.items.count == 1, let selected = target.selected, dock.canCompose(item, with: selected) {
                 let body = frame.divided(atDistance: headerHeight, from: .minYEdge).remainder
-                let existing = selected.compositionID.flatMap(target.composition(id:))
-                embeddingTargets = EmbeddingTarget.inBody(body, target: selected, headerHeight: headerHeight,
-                                                          joining: existing?.axis)
+                embeddingTarget = EmbeddingTarget.inBody(body, target: selected, headerHeight: headerHeight)
             }
             if edge == nil {
                 if location.y < frame.minY + headerHeight {
@@ -364,13 +327,11 @@ final class DockTabDragCoordinator {
         position = Position(
             source: source, location: location,
             destination: hit?.id, destinationFrame: hit?.frame, edge: edge, index: insertIndex,
-            embeddingTargets: embeddingTargets
+            embeddingTarget: embeddingTarget
         )
     }
 
-    /// Returns whether a new composition was created; ordinary moves retain
-    /// their own focus handoff.
-    /// Returns true only when the release creates a composition.
+    /// Only releasing in the shown stack target uses the composition path.
     @discardableResult
     func finish(project: Project, at release: CGPoint? = nil) -> Bool {
         defer { cancel() }
@@ -383,9 +344,9 @@ final class DockTabDragCoordinator {
         let hidden = project.dock.hiddenGroupIDs(in: current)
         guard hidden == position.source.hiddenGroupIDs, !hidden.contains(destination) else { return false }
         if let embedding = position.embedding, preview?.destination == destination,
-           preview?.embeddingTargets.contains(embedding) == true {
+           preview?.embeddingTarget == embedding {
             guard current.group(id: destination)?.selected == embedding.target else { return false }
-            return project.dock.compose(position.item, with: embedding.target, axis: embedding.axis)
+            return project.dock.compose(position.item, with: embedding.target)
         }
         project.movePanels(
             position.item, into: destination,
@@ -470,6 +431,7 @@ extension DockItem {
         case .files: "folder"
         case .git: "arrow.triangle.branch"
         case .plugins: "puzzlepiece.extension"
+        case .workspaceBlank: "rectangle"
         case .tab: "terminal"
         case .filePreview: "doc.richtext"
         case .composition: "rectangle.split.1x2"
@@ -481,6 +443,7 @@ extension DockItem {
         case .files: "files"
         case .git: "git"
         case .plugins: "plugins"
+        case .workspaceBlank: "blank"
         case .filePreview: "markdown-preview"
         case .tab: "tab"
         case .composition: "composition"
@@ -492,6 +455,7 @@ extension DockItem {
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
         case .plugins: String(localized: "Plugin Center", table: "Interface")
+        case .workspaceBlank: String(localized: "Blank Tab", table: "Interface")
         case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
         case .composition(let id):
@@ -521,7 +485,7 @@ private struct DockTreeView: View {
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
     @GestureState private var resizing: (id: UUID, fraction: Double)?
-    private typealias CompositionResize = (id: UUID, axis: DockAxis, fraction: Double)
+    private typealias CompositionResize = (id: UUID, fraction: Double)
     @GestureState private var resizingComposition: CompositionResize?
     @State private var hoveredTool: DockItem?
 
@@ -533,7 +497,6 @@ private struct DockTreeView: View {
 
     private struct CompositionDividerIdentity: Hashable {
         let compositionID: UUID
-        let axis: DockAxis
         let pane: CGRect
     }
 
@@ -547,21 +510,19 @@ private struct DockTreeView: View {
         @State private var keyboard = TreeKeyboardOwner()
         @State private var keyboardFocused = false
 
-        private var horizontal: Bool { layout.axis == .horizontal }
-
         var body: some View {
             Rectangle()
                 .fill(.clear)
                 .frame(width: hit.width, height: hit.height)
                 .contentShape(Rectangle())
-                .pointerStyle(horizontal ? .columnResize : .rowResize)
+                .pointerStyle(.rowResize)
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .updating(preview) { value, state, _ in
-                        state = (composition.id, layout.axis,
-                                 layout.fraction(from: composition.fraction, after: value.translation))
+                        state = (composition.id,
+                                 layout.fraction(from: composition.fraction, after: value.translation.height))
                     }
                     .onEnded { value in
-                        commit(layout.fraction(from: composition.fraction, after: value.translation))
+                        commit(layout.fraction(from: composition.fraction, after: value.translation.height))
                     }
                     .exclusively(before: TapGesture().onEnded { _ in focusDivider() }))
                 .background {
@@ -574,7 +535,7 @@ private struct DockTreeView: View {
                 .overlay {
                     if keyboardFocused {
                         Rectangle().fill(Color.accentColor)
-                            .frame(width: horizontal ? 2 : nil, height: horizontal ? nil : 2)
+                            .frame(height: 2)
                             .allowsHitTesting(false)
                     }
                 }
@@ -594,9 +555,9 @@ private struct DockTreeView: View {
             guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
                 return false
             }
-            if event.keyCode == (horizontal ? 123 : 126) {
+            if event.keyCode == 126 {
                 step(false)
-            } else if event.keyCode == (horizontal ? 124 : 125) {
+            } else if event.keyCode == 125 {
                 step(true)
             } else { return false }
             return true
@@ -628,7 +589,7 @@ private struct DockTreeView: View {
             let tools = project.map { toolPlacements(in: layout, dock: $0.dock, compositions: compositions) } ?? []
             let hostedTabs = actuallyDisplayedTabs(in: visiblePanes, compositions: compositions)
             ZStack(alignment: .topLeading) {
-                let emptyBodyID = project?.tabs.isEmpty != false ? layout.emptyProjectPaneID : nil
+                let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
                 // Keep folded tool views mounted, outside the visible partition,
                 // so their native tree, scroll and local editing state survive.
                 ForEach(layout.allPanes) { pane in
@@ -643,13 +604,9 @@ private struct DockTreeView: View {
                             DockTabGroupView(
                                 group: pane.group, project: project, manager: manager,
                                 git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
-                                showsProjectIdentity: pane.id == emptyBodyID,
                                 isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
                                 compositionLayout: compositions[pane.id]?.layout,
-                                showsWorkBody: visible && pane.frame.width > 0 && pane.frame.height > metrics.headerHeight,
-                                isResizingComposition: resizingComposition.map {
-                                    $0.id == compositions[pane.id]?.composition.id
-                                } ?? false
+                                showsWorkBody: visible && pane.frame.width > 0 && pane.frame.height > metrics.headerHeight
                             )
                         } else {
                             EmptyDockGroup(
@@ -672,7 +629,7 @@ private struct DockTreeView: View {
                             toolSurface(tool, project: project)
                         }
                             .frame(width: tool.frame.width, height: tool.frame.height)
-                            .background(DockToolFocusScope(manager: manager, item: tool.id))
+                            .background(DockPanelFocusScope(manager: manager, item: tool.id, groupID: tool.groupID))
                             .contentShape(Rectangle())
                             .onHover { hovering in
                                 if hovering && tool.isVisible { hoveredTool = tool.id }
@@ -705,9 +662,9 @@ private struct DockTreeView: View {
                         let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
                         dropPreview(in: body, edge: drag.edge)
                     }
-                    let origin = geometry.frame(in: .global).origin
-                    ForEach(drag.embeddingTargets) { marker in
-                        embeddingMarker(marker, active: drag.embedding?.axis == marker.axis)
+                    if let marker = drag.embeddingTarget {
+                        let origin = geometry.frame(in: .global).origin
+                        embeddingMarker(marker, active: drag.embedding != nil)
                             .position(x: marker.frame.midX - origin.x, y: marker.frame.midY - origin.y)
                     }
                 }
@@ -722,6 +679,9 @@ private struct DockTreeView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .background(DockPressReader { point, window in
+                preparePress(at: point, in: window, panes: visiblePanes, compositions: compositions)
+            })
             .overlay(alignment: .topLeading) {
                 DockTerminalParking(manager: manager, hostedTabs: hostedTabs)
                     .frame(width: 1, height: 1)
@@ -751,6 +711,33 @@ private struct DockTreeView: View {
         }
     }
 
+    private func preparePress(at point: CGPoint, in window: NSWindow, panes: [DockLayout.Pane],
+                              compositions: [UUID: CompositionPlacement]) -> (() -> Void)? {
+        guard let project, manager.selectedProject === project, manager.attachedWindow === window,
+              !manager.workspaceInputCovered, window.attachedSheet == nil else { return nil }
+        manager.cancelDockToolFocusRequest()
+        project.dock.clearContextTarget()
+        guard dragging.position == nil, resizing == nil,
+              let pane = panes.first(where: { $0.frame.contains(point) }),
+              point.y >= pane.frame.minY + metrics.headerHeight,
+              let selected = pane.group.selected else { return nil }
+        let item: DockItem
+        if let placement = compositions[pane.id] {
+            let local = CGPoint(x: point.x - placement.frame.minX, y: point.y - placement.frame.minY)
+            let layout = placement.layout
+            guard resizingComposition?.id != placement.composition.id,
+                  !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(local) }),
+                  let member = layout.members.first(where: { $0.body.contains(local) }) else { return nil }
+            item = member.id
+        } else {
+            item = selected
+        }
+        return { [weak manager, weak project, weak window, weak dragging, groupID = pane.id] in
+            guard let manager, let project, let window, let dragging, dragging.position == nil else { return }
+            manager.activateDockBody(item, in: groupID, project: project, window: window, fromPress: true)
+        }
+    }
+
     private func compositionPlacements(in panes: [DockLayout.Pane], dock: DockWorkspaceModel) -> [UUID: CompositionPlacement] {
         Dictionary(uniqueKeysWithValues: panes.compactMap { pane in
             guard let id = pane.group.selected?.compositionID, let composition = pane.group.composition(id: id)
@@ -758,9 +745,7 @@ private struct DockTreeView: View {
             let frame = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
             let bounds = CGRect(origin: .zero, size: frame.size)
             let collapsed = Set(composition.members.filter { dock.isMemberCollapsed($0, in: id) })
-            let preview: (axis: DockAxis, fraction: Double)? = resizingComposition.flatMap { resize in
-                resize.id == id ? (axis: resize.axis, fraction: resize.fraction) : nil
-            }
+            let preview = resizingComposition.flatMap { $0.id == id ? $0.fraction : nil }
             let geometry = DockCompositionLayout(composition, in: bounds, metrics: metrics,
                                                  preview: preview, collapsed: collapsed)
             return (pane.id, CompositionPlacement(composition: composition, frame: frame, layout: geometry))
@@ -783,7 +768,7 @@ private struct DockTreeView: View {
 
     private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel,
                                 compositions: [UUID: CompositionPlacement]) -> [ToolPlacement] {
-        [DockItem.files, .git].compactMap { item in
+        DockItem.windowTools.compactMap { item in
             guard let pane = layout.allPanes.first(where: { $0.group.contains(item) }) else { return nil }
             let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
             let displayed = pane.isVisible && dock.isMemberDisplayed(item, in: pane.group)
@@ -800,34 +785,26 @@ private struct DockTreeView: View {
 
     @ViewBuilder
     private func toolSurface(_ tool: ToolPlacement, project: Project) -> some View {
-        if tool.id == .files {
+        switch tool.id {
+        case .files:
             ProjectFilesPanel(manager: manager, git: git)
-        } else {
+        case .plugins:
+            PluginCenterView(copyText: manager.application.copyText)
+        case .git:
             ToolPanelView(manager: manager, git: git, isVisible: tool.isVisible)
                 .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
                     manager: manager,
                     destination: (projectID: project.id, groupID: tool.groupID)
                 ))
+        default: EmptyView()
         }
     }
 
     private func embeddingMarker(_ marker: DockTabDragCoordinator.EmbeddingTarget, active: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 5 * metrics.scale)
-        let title: String
-        let icon: String
-        if marker.target.compositionID != nil {
-            title = String(localized: "Add to Panel Group", table: "Sidebar")
-            icon = "plus.rectangle.on.rectangle"
-        } else if marker.axis == .vertical {
-            title = String(localized: "Stack Panels", table: "Sidebar")
-            icon = "rectangle.split.1x2"
-        } else {
-            title = String(localized: "Side by Side", table: "Sidebar")
-            icon = "rectangle.split.2x1"
-        }
         return ViewThatFits(in: .horizontal) {
-            Label(title, systemImage: icon).fixedSize()
-            Image(systemName: icon)
+            Label(String(localized: "Stack Panels", table: "Sidebar"), systemImage: "rectangle.split.1x2").fixedSize()
+            Image(systemName: "rectangle.split.1x2")
         }
         .font(.system(size: 11 * metrics.scale, weight: .medium))
         .foregroundStyle(active ? Color(nsColor: Theme.accent) : .primary)
@@ -878,8 +855,7 @@ private struct DockTreeView: View {
             .allowsHitTesting(false)
         if divider.resizable {
             let hit = layout.hitFrame(for: divider)
-            let identity = CompositionDividerIdentity(compositionID: placement.composition.id,
-                                                      axis: layout.axis, pane: placement.frame)
+            let identity = CompositionDividerIdentity(compositionID: placement.composition.id, pane: placement.frame)
             CompositionDividerInput(composition: placement.composition, layout: layout, hit: hit,
                                     preview: $resizingComposition, commit: { fraction in
                 updateCompositionFraction(placement: placement, groupID: groupID, project: project) {
@@ -913,7 +889,7 @@ private struct DockTreeView: View {
               !dock.hiddenGroupIDs(in: root).contains(groupID),
               group.selected == placement.composition.item,
               let current = group.composition(id: placement.composition.id),
-              current.members == placement.composition.members, current.axis == placement.layout.axis,
+              current.members == placement.composition.members,
               !current.members.contains(where: { dock.isMemberCollapsed($0, in: current.id) }),
               let fraction = propose(current) else { return }
         _ = dock.setCompositionFraction(fraction, for: current.id)
@@ -975,24 +951,25 @@ private struct EmptyDockGroup: View {
     let showsAddProject: Bool
 
     var body: some View {
+        let pluginEntry = group.outerItem(containing: .plugins)
         VStack(spacing: 0) {
             HStack(spacing: metrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
-                    if item == .plugins || (item == .files && group.items.contains(.plugins)) {
+                    if item.isWorkspaceBlank || item == pluginEntry || (item == .files && pluginEntry != nil) {
                         HStack(spacing: 0) {
                             Button {
-                                manager.selectEmptyWorkspaceTool(item)
+                                manager.selectEmptyWorkspaceTab(item)
                             } label: {
                                 tabLabel(item, selected: group.selected == item)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
-                            if item == .plugins {
+                            if (item.isWorkspaceBlank && manager.dockLayout.root.groups.count > 1) || item == pluginEntry {
                                 ChromeIconButton(
                                     systemImage: "xmark",
                                     tooltip: String(localized: "Close Tab", table: "Interface"),
                                     fontSize: 10, fontWeight: .semibold,
-                                    action: manager.closeEmptyWorkspacePluginCenter
+                                    action: { manager.closeEmptyWorkspaceTab(item.isWorkspaceBlank ? item : .plugins) }
                                 )
                                 .accessibilityLabel(String(localized: "Close Tab", table: "Interface"))
                             }
@@ -1010,13 +987,18 @@ private struct EmptyDockGroup: View {
             .frame(height: metrics.headerHeight)
             let hasFilesPanel = group.contains(.files)
             ZStack {
-                if group.selected == .plugins { PluginCenterView(copyText: manager.application.copyText) }
+                if let pluginEntry, group.selected == pluginEntry { PluginCenterView(copyText: manager.application.copyText) }
                 else if hasFilesPanel { ProjectFilesPanel(manager: manager, git: manager.git) }
                 else { Color.clear }
                 if showsAddProject {
+                    let space = AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil
                     WorkspaceEmptyState(
-                        subject: .workspace(AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil)
+                        title: space?.displayName ?? String(localized: "No open projects", table: "Interface"),
+                        hint: String(localized: "Drop a folder here to add it as a project.", table: "Interface")
                     ) {
+                        if let space { SpaceGlyph(icon: space.icon, size: 27) }
+                        else { emptyStateFolderIcon(.local) }
+                    } action: {
                         Button(String(localized: "Add Projects…", table: "Interface"), action: manager.chooseFolders)
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("bailey.emptyState.addFolder")
@@ -1043,57 +1025,32 @@ private struct EmptyDockGroup: View {
     }
 }
 
-private struct WorkspaceEmptyState<Action: View>: View {
-    enum Subject {
-        case workspace(WorkspaceWindowModel.Space?)
-        case project(name: String, isRemote: Bool)
+private func emptyStateFolderIcon(_ kind: TreeRowStyle.FolderKind) -> some View {
+    Image(systemName: kind.symbol(expanded: true))
+        .font(.system(size: 27, weight: .light))
+}
 
-        var title: String {
-            switch self {
-            case .workspace(let space): space?.displayName ?? String(localized: "No open projects", table: "Interface")
-            case .project(let name, _): name
-            }
-        }
-
-        var hint: String {
-            switch self {
-            case .workspace: String(localized: "Drop a folder here to add it as a project.", table: "Interface")
-            case .project: String(localized: "Drag a Tab Here or Open a New Tab", table: "Interface")
-            }
-        }
-    }
-
-    let subject: Subject
+private struct WorkspaceEmptyState<Icon: View, Action: View>: View {
+    let title: String
+    var hint: String? = nil
+    @ViewBuilder let icon: () -> Icon
     @ViewBuilder let action: () -> Action
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             VStack(spacing: 14) {
                 VStack(spacing: 7) {
-                    Group {
-                        if case .workspace(let space?) = subject {
-                            SpaceGlyph(icon: space.icon, size: 27)
-                        } else {
-                            let kind: TreeRowStyle.FolderKind = {
-                                if case .project(_, true) = subject { return .remote }
-                                return .local
-                            }()
-                            Image(systemName: kind.symbol(expanded: true))
-                                .font(.system(size: 27, weight: .light))
-                        }
-                    }
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                    .padding(.bottom, 4)
+                    icon()
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                        .padding(.bottom, 4)
 
-                    Text(subject.title)
+                    Text(verbatim: title)
                         .font(.title3.weight(.semibold))
                         .lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("bailey.emptyState.title")
-                    Text(subject.hint)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    if let hint { Text(hint).font(.callout).foregroundStyle(.secondary) }
                 }
                 .multilineTextAlignment(.center)
                 action()
@@ -1132,12 +1089,10 @@ struct DockTabGroupView: View {
     let dragging: DockTabDragCoordinator
     var leadingInset = DockMetrics.standard.itemSpacing
     var trailingInset = DockMetrics.standard.itemSpacing
-    var showsProjectIdentity = false
     var isToolBodyHovered = false
     var compositionLayout: DockCompositionLayout?
     var showsWorkBody = true
-    var isResizingComposition = false
-    @State private var showingNewTabPicker = false
+    @State private var newTabAnchor: NewTabAnchor?
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
     @FocusState private var focusedHeaderAction: HeaderAction?
@@ -1153,6 +1108,7 @@ struct DockTabGroupView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private enum HeaderAction: Hashable { case newTab, diffLayout }
+    private enum NewTabAnchor { case header, blankPage }
 
     private nonisolated struct TabFrame: Equatable, Sendable {
         let projectID: UUID
@@ -1162,12 +1118,12 @@ struct DockTabGroupView: View {
     private var active: DockItem? { group.selected }
 
     private var showsHeaderActions: Bool {
-        showingNewTabPicker
+        newTabAnchor != nil
             || (isProjectActive && (isFocused || isGroupHovered || isToolBodyHovered
                 || tabKeyboardFocused || focusedHeaderAction != nil))
     }
     // Appearance follows reactive window and Dock state; commands revalidate
-    // their current target, while canFocusGroup grants native input separately.
+    // their current target, while DockInputScope grants native input separately.
     private var isProjectActive: Bool {
         controlActiveState == .key && manager.selectedProject === project
             && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
@@ -1177,51 +1133,13 @@ struct DockTabGroupView: View {
         isProjectActive && project.dock.activeGroupID == group.id
     }
 
-    private var canFocusProject: () -> Bool {
-        { [weak manager, weak project] in
-            guard let manager, let project else { return false }
-            return manager.selectedProject === project
-                && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
-                && !manager.workspaceInputCovered && manager.attachedWindow?.attachedSheet == nil
-        }
-    }
-
-    private var canFocusGroup: () -> Bool {
-        { [weak project, groupID = group.id, canFocusProject] in
-            canFocusProject() && project?.dock.activeGroupID == groupID
-        }
+    private var inputScope: DockInputScope {
+        DockInputScope(manager: manager, projectID: project.id, groupID: group.id)
     }
 
     private var displayedComposition: DockComposition? {
         guard case .composition(let id)? = active else { return nil }
         return group.composition(id: id)
-    }
-
-    private var compositionBodyClick: ((CGPoint, CGSize) -> Void)? {
-        guard displayedComposition != nil, let layout = compositionLayout else { return nil }
-        return { point, _ in
-            guard manager.selectedProject === project, !manager.workspaceInputCovered,
-                  manager.attachedWindow?.attachedSheet == nil,
-                  !project.dock.hiddenGroupIDs.contains(group.id),
-                  !tabKeyboardFocused, dragging.position == nil else { return }
-            guard !isResizingComposition, !layout.dividers.contains(where: { $0.resizable && layout.hitFrame(for: $0).contains(point) })
-            else { return }
-            if let member = layout.members.first(where: { $0.body.contains(point) && !$0.collapsed }) {
-                if let id = member.id.tabID { project.focusVisibleWorkMember(id, in: group.id) }
-                else { manager.activateDockToolFromBodyClick(member.id, in: project) }
-            }
-        }
-    }
-
-    private func focusGroup() {
-        guard manager.selectedProject === project, !manager.workspaceInputCovered,
-              manager.attachedWindow?.attachedSheet == nil,
-              !project.dock.hiddenGroupIDs.contains(group.id) else { return }
-        project.dock.activate(group.id)
-        if case .tab(let id)? = project.dock.root.group(id: group.id)?.selected,
-           project.selectedTabID != id {
-            project.selectTab(id, extending: .preserve)
-        }
     }
 
     var body: some View {
@@ -1250,25 +1168,20 @@ struct DockTabGroupView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DockGroupFocusReader(
-            groupID: group.id, headerHeight: metrics.headerHeight,
-            isActive: isFocused,
-            focusesEmptySpace: active?.tabID == nil && displayedComposition == nil,
-            canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
-            onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
-            onPrimaryClick: {
-                manager.cancelDockToolFocusRequest()
-                if !manager.workspaceInputCovered { project.dock.clearContextTarget() }
-            },
-            onBodyClick: compositionBodyClick
+            wantsFocus: isFocused && displayedComposition == nil && active?.contentTabID == nil,
+            canFocus: { inputScope.allowsGroupKeyboard() && dragging.position == nil && !tabKeyboardFocused }
         ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
         .onChange(of: project.id) {
-            showingNewTabPicker = false
+            newTabAnchor = nil
             focusedHeaderAction = nil
             markdownOutlineTab = nil
             dragGestureItem = nil
             tabCursor = tabKeyboardFocused ? active : nil
+        }
+        .onChange(of: active) {
+            if newTabAnchor == .blankPage { newTabAnchor = nil }
         }
     }
 
@@ -1277,30 +1190,20 @@ struct DockTabGroupView: View {
             let spacing = metrics.itemSpacing
             let buttonSlot = metrics.itemHeight + spacing
             let available = max(0, geometry.size.width - leadingInset - trailingInset)
-            let minimumTabWidth = group.items.isEmpty ? 0 : TabItemChrome.minimumWidth(for: metrics)
+            let minimumTabWidth = TabItemChrome.minimumWidth(for: metrics)
             let comparison = displayedComparison
             let capacity = max(0, Int((available - minimumTabWidth) / buttonSlot))
-            let restore = Array((compositionLayout?.hiddenMembers ?? []).prefix(capacity))
             // A narrow pane gives the scrollable tab first claim on the available width.
-            let remaining = capacity - restore.count
-            let fitsAdd = remaining >= 1
-            let fitsDiff = comparison != nil && remaining >= 2
-            let actionsWidth = CGFloat(restore.count + (fitsAdd ? 1 : 0) + (fitsDiff ? 1 : 0)) * buttonSlot
+            let fitsAdd = capacity >= 1
+            let fitsDiff = comparison != nil && capacity >= 2
+            let actionsWidth = CGFloat((fitsAdd ? 1 : 0) + (fitsDiff ? 1 : 0)) * buttonSlot
             let maxTabWidth = available - actionsWidth
-            let tabWidth = group.items.isEmpty ? 0
-                : tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
+            let tabWidth = tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
             HStack(spacing: 0) {
                 tabStrip(maxWidth: tabWidth)
                 WindowDragArea()
                     .frame(maxWidth: .infinity)
                     .frame(height: metrics.headerHeight)
-                if let composition = displayedComposition {
-                    ForEach(restore, id: \.self) { member in
-                        restoreMemberButton(member, in: composition)
-                            .frame(width: metrics.itemHeight, height: metrics.itemHeight)
-                            .padding(.leading, spacing)
-                    }
-                }
                 if fitsDiff, let (tabID, diff) = comparison {
                     headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
                         .padding(.leading, spacing)
@@ -1332,7 +1235,9 @@ struct DockTabGroupView: View {
     }
 
     private var displayedHeaderTab: PaneTab? {
-        guard case .tab(let id)? = active else { return nil }
+        let member = active?.compositionID != nil && project.dock.activeGroupID == group.id
+            ? project.dock.activeMember : active
+        guard let id = member?.tabID else { return nil }
         return project.tabs.first { $0.id == id }
     }
 
@@ -1352,7 +1257,7 @@ struct DockTabGroupView: View {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
                   manager.selectedProject === project, !manager.isCommandPaletteVisible,
                   !manager.isSSHFolderPickerVisible,
-                  project.dock.root.group(id: group.id)?.selected == .tab(tabID),
+                  showsContent(.tab(tabID)),
                   let tab = project.tabs.first(where: { $0.id == tabID }),
                   case .diff(let current) = tab.content, current.canChangeLayout else { return }
             current.setDiffStyle(current.preferences.diffStyle.otherLayout)
@@ -1367,12 +1272,19 @@ struct DockTabGroupView: View {
             systemImage: "plus",
             tooltip: String(localized: "New Tab", table: "Interface"),
             fontSize: 10, fontWeight: .semibold
-        ) { showingNewTabPicker.toggle() }
+        ) { newTabAnchor = newTabAnchor == .header ? nil : .header }
         .accessibilityLabel(String(localized: "New Tab", table: "Interface"))
         .accessibilityIdentifier("bailey.dock.newTab")
-        .popover(isPresented: $showingNewTabPicker, arrowEdge: .bottom) {
-            newTabPicker { showingNewTabPicker = false }
+        .popover(isPresented: pickerPresentation(at: .header), arrowEdge: .bottom) {
+            newTabPicker
         }
+    }
+
+    private func pickerPresentation(at anchor: NewTabAnchor) -> Binding<Bool> {
+        Binding(get: { newTabAnchor == anchor }, set: { presented in
+            if presented { newTabAnchor = anchor }
+            else if newTabAnchor == anchor { newTabAnchor = nil }
+        })
     }
 
     private var canUseNewTabPicker: Bool {
@@ -1380,22 +1292,22 @@ struct DockTabGroupView: View {
             && !project.dock.hiddenGroupIDs.contains(group.id)
     }
 
-    private func newTabPicker(dismiss: @escaping () -> Void) -> some View {
+    private var newTabPicker: some View {
         VStack(spacing: 2) {
             newTabChoice(String(localized: "Open File…", table: "Interface"),
-                         symbol: "doc", command: .openFile, dismiss: dismiss) {
+                         symbol: "doc", command: .openFile) {
                 manager.chooseFiles(inGroup: (projectID: project.id, groupID: group.id))
             }
-            newItemButton(isDirectory: false, dismiss: dismiss)
-            newItemButton(isDirectory: true, dismiss: dismiss)
+            newItemButton(isDirectory: false)
+            newItemButton(isDirectory: true)
             newTabChoice(String(localized: "New Terminal", table: "Interface"),
-                         symbol: "terminal", command: .newTerminal, dismiss: dismiss) {
+                         symbol: "terminal", command: .newTerminal) {
                 project.newSession(inGroup: group.id)
             }
             let tools = manager.dockLayout.availableTools
             if !tools.isEmpty { Divider() }
             ForEach(tools, id: \.self) { item in
-                newTabChoice(item.label(project: project), symbol: item.symbol, dismiss: dismiss) {
+                newTabChoice(item.label(project: project), symbol: item.symbol) {
                     guard manager.dockLayout.availableTools.contains(item) else { return }
                     project.dock.place(item, in: group.id)
                 }
@@ -1412,13 +1324,13 @@ struct DockTabGroupView: View {
                 .focused($newTabPickerFocus)
         }
         .defaultFocus($newTabPickerFocus, true)
-        .onExitCommand(perform: dismiss)
+        .onExitCommand { newTabAnchor = nil }
     }
 
     private func newTabChoice(_ title: String, symbol: String, command: ShortcutCommand? = nil,
-                              dismiss: @escaping () -> Void, action: @escaping () -> Void) -> some View {
+                              action: @escaping () -> Void) -> some View {
         Button {
-            dismiss()
+            newTabAnchor = nil
             guard canUseNewTabPicker else { return }
             action()
         } label: {
@@ -1436,12 +1348,12 @@ struct DockTabGroupView: View {
         .pointerStyle(.link)
     }
 
-    private func newItemButton(isDirectory: Bool, dismiss: @escaping () -> Void) -> some View {
+    private func newItemButton(isDirectory: Bool) -> some View {
         newTabChoice(
             isDirectory ? String(localized: "New Folder…", table: "Sidebar")
                 : String(localized: "New File…", table: "Sidebar"),
             symbol: isDirectory ? "folder.badge.plus" : "doc.badge.plus",
-            command: isDirectory ? .newFolder : .newFile, dismiss: dismiss
+            command: isDirectory ? .newFolder : .newFile
         ) {
             Task {
                 guard canUseNewTabPicker else { return }
@@ -1449,10 +1361,6 @@ struct DockTabGroupView: View {
                 else { await manager.newFile() }
             }
         }
-    }
-
-    private var emptyNewTabButton: some View {
-        DockEmptyNewTabButton { dismiss in newTabPicker(dismiss: dismiss) }
     }
 
     private struct TabReference {
@@ -1587,7 +1495,7 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item, mountsTooltip: isMounted,
-                    close: project.isClosingPanels ? nil : { close(item) },
+                    close: canClose(item) ? { close(item) } : nil,
                     closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
                     select: {
                         let modifiers = NSEvent.modifierFlags
@@ -1606,9 +1514,9 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item, isDirty: groupHasDraft,
-                    close: project.isClosingPanels ? nil : { close(item) },
+                    close: canClose(item) ? { close(item) } : nil,
                     closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
-                    accessibilityID: "bailey.dock.\(item.accessibilityName)",
+                    accessibilityID: item.isWorkspaceBlank ? "bailey.tab.blank" : "bailey.dock.\(item.accessibilityName)",
                     select: { select(item, extending: selectionChange(NSEvent.modifierFlags)) }
                 )
             }
@@ -1657,7 +1565,7 @@ struct DockTabGroupView: View {
                     if let id = paneID, let tab = currentMenuTab(id), case .file(let file) = tab.content {
                         let mode = project.filePreviewMode(for: tab)
                         let usesSource = mode == .source || (mode == .sideBySide
-                            && project.dock.activeGroup?.selected != .filePreview(id))
+                            && project.dock.activeMember != .filePreview(id))
                         MarkdownOutlineView(file: file, usesSource: usesSource,
                             availableSize: manager.attachedWindow?.contentLayoutRect.size) { heading in
                             guard let current = currentMenuTab(id), case .file(let file) = current.content else { return }
@@ -1695,11 +1603,11 @@ struct DockTabGroupView: View {
     private func contentPathActions(for tab: PaneTab, isValid: (() -> Bool)? = nil) -> FocusedPathActions? {
         switch tab.content {
         case .file(let file):
-            return FocusedPathActions.file(file, in: project, isValid: isValid ?? canFocusGroup)
+            return FocusedPathActions.file(file, in: project, isValid: isValid ?? inputScope.allowsGroupKeyboard)
         case .diff(let diff) where diff.source == .worktree || diff.source == .staged:
             let id = tab.id
             return .worktree(in: project) {
-                guard canFocusGroup(), let path = diffMenuPath(id: id) else { return [] }
+                guard inputScope.allowsGroupKeyboard(), let path = diffMenuPath(id: id) else { return [] }
                 return [path]
             }
         default:
@@ -1755,15 +1663,7 @@ struct DockTabGroupView: View {
     private func select(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .replace) {
         guard manager.selectedProject === project else { return }
         tabCursor = item
-        if case .tab(let id) = item { project.selectTab(id, extending: change) }
-        else {
-            let wasActive = project.dock.activeGroup?.id == group.id
-                && project.dock.activeGroup?.selected == item
-            project.dock.select(item, extending: change, preferred: project.tabsByRecency.map { .tab($0.id) })
-            if case .composition = item, !wasActive, project.dock.activeGroup?.selected == item {
-                manager.requestDockToolFocus(in: project)
-            }
-        }
+        manager.selectPanel(item, extending: change)
     }
 
     private func handleTabKey(_ event: NSEvent) -> Bool {
@@ -1842,38 +1742,33 @@ struct DockTabGroupView: View {
             close(item)
         }
         .keyboardShortcut("w", modifiers: .command)
-        .disabled(project.isClosingPanels)
+        .disabled(!canClose(item))
     }
 
-    private func restoreMemberButton(_ member: DockItem, in composition: DockComposition) -> some View {
-        let title = member.label(project: project)
-        let show = String(localized: "Show \(title)", table: "Sidebar")
-        return ChromeIconButton(systemImage: member.symbol, tooltip: show) {
-            _ = manager.setDockMemberCollapsed(member, in: composition.id, collapsed: false, project: project)
-        }
-        .accessibilityLabel(show)
-        .accessibilityIdentifier("bailey.dock.composition.restore.\(member.accessibilityName)")
-        .onHover { manager.attachedWindow?.isMovable = !$0 }
+    private func canClose(_ item: DockItem) -> Bool {
+        guard !project.isClosingPanels else { return false }
+        guard item.isWorkspaceBlank else { return true }
+        let hidden = project.dock.hiddenGroupIDs
+        return project.dock.root.groups.contains { $0.id != group.id && !hidden.contains($0.id) }
     }
 
     @ViewBuilder
     private func compositionMenu(for item: DockItem) -> some View {
-        if case .composition(let id) = item, let composition = group.composition(id: id) {
-            Button(composition.axis == .vertical
-                   ? String(localized: "Arrange Side by Side", table: "Sidebar")
-                   : String(localized: "Arrange Vertically", table: "Sidebar")) {
-                guard isValidMenuTarget(item) else { return }
-                _ = project.dock.setCompositionAxis(composition.axis == .vertical ? .horizontal : .vertical, for: id)
-            }
-            ForEach(composition.members.filter { project.dock.isMemberCollapsed($0, in: id) }, id: \.self) { member in
-                let title = member.label(project: project)
-                Button(String(localized: "Show \(title)", table: "Sidebar")) {
-                    guard isValidMenuTarget(item) else { return }
-                    if group.selected != item { project.dock.select(item, activating: false) }
-                    _ = manager.setDockMemberCollapsed(member, in: id, collapsed: false, project: project)
+        if let id = item.compositionID, let composition = group.composition(id: id) {
+            let titles = composition.members.map { $0.label(project: project) }
+            let repeated = Dictionary(grouping: titles, by: { $0 })
+            Menu(String(localized: "Panel Title Rows", table: "Sidebar")) {
+                ForEach(Array(composition.members.enumerated()), id: \.element) { index, member in
+                    let title = titles[index]
+                    Toggle(isOn: Binding(get: { !composition.isTitleHidden(member) }, set: { shown in
+                        guard isValidMenuTarget(item), !project.isClosingPanels else { return }
+                        project.dock.setMemberTitleHidden(!shown, for: member, in: id)
+                    })) {
+                        Text(verbatim: repeated[title, default: []].count > 1 ? "\(index + 1). \(title)" : title)
+                    }
                 }
             }
-            Divider()
+            .disabled(project.isClosingPanels)
             ForEach(composition.members, id: \.self) { member in
                 detachButton(member, from: id)
             }
@@ -1882,52 +1777,6 @@ struct DockTabGroupView: View {
                 _ = project.dock.disband(id)
             }
             Divider()
-        } else {
-            let partners = project.dock.embeddingPartners(for: item)
-            let groups = partners.filter { $0.compositionID != nil }
-            let standalone = partners.filter { $0.compositionID == nil }
-            let direct = item.isComposableTool ? standalone.first(where: \.isComposableTool) : nil
-            if let simple = direct ?? (standalone.count == 1 ? standalone.first : nil) {
-                let title = simple.label(project: project)
-                Button(String(localized: "Embed Vertically with \(title)", table: "Sidebar")) {
-                    embed(item, with: simple, axis: .vertical)
-                }
-                Button(String(localized: "Embed Side by Side with \(title)", table: "Sidebar")) {
-                    embed(item, with: simple, axis: .horizontal)
-                }
-            }
-            let others = standalone.count == 1 ? [] : standalone.filter { $0 != direct }
-            if !others.isEmpty {
-                Menu(String(localized: "Embed Vertically", table: "Sidebar")) {
-                    embeddingMenu(others, source: item, axis: .vertical)
-                }
-                Menu(String(localized: "Embed Side by Side", table: "Sidebar")) {
-                    embeddingMenu(others, source: item, axis: .horizontal)
-                }
-            }
-            if let only = groups.first, groups.count == 1 {
-                let name = only.label(project: project)
-                Button(String(localized: "Add to \(name)", table: "Sidebar")) { embed(item, with: only, axis: .horizontal) }
-            } else if !groups.isEmpty {
-                Menu(String(localized: "Add to Panel Group", table: "Sidebar")) {
-                    embeddingMenu(groups, source: item, axis: .horizontal)
-                }
-            }
-            if !partners.isEmpty { Divider() }
-        }
-    }
-
-    private func embeddingMenu(_ partners: [DockItem], source: DockItem, axis: DockAxis) -> some View {
-        ForEach(partners, id: \.self) { partner in
-            Button(partner.label(project: project)) { embed(source, with: partner, axis: axis) }
-        }
-    }
-
-    private func embed(_ item: DockItem, with partner: DockItem, axis: DockAxis) {
-        guard isValidMenuTarget(item) else { return }
-        let previous = project.dock.activeMember
-        if project.dock.compose(item, with: partner, axis: axis), project.dock.activeMember != previous {
-            manager.requestDockToolFocus(in: project)
         }
     }
 
@@ -1941,7 +1790,7 @@ struct DockTabGroupView: View {
 
     private func compositionChrome(_ composition: DockComposition, layout: DockCompositionLayout) -> some View {
         ZStack(alignment: .topLeading) {
-            ForEach(layout.members) { section in
+            ForEach(layout.members.filter { !$0.header.isEmpty }) { section in
                 let title = section.id.label(project: project)
                 Button {
                     guard isValidMenuTarget(.composition(composition.id)) else { return }
@@ -1979,101 +1828,121 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private var content: some View {
         switch active {
-        case .files, .git:
+        case .files, .git, .plugins:
             Color.clear
         case .composition(let id):
             if let composition = group.composition(id: id), let compositionLayout {
                 ZStack(alignment: .topLeading) {
                     compositionChrome(composition, layout: compositionLayout)
                     ForEach(compositionLayout.members) { member in
-                        if let tabID = member.id.tabID, !member.collapsed, !member.body.isEmpty {
-                            let usable = project.canRetainEmbeddedWorkTab(tabID)
-                            Group {
-                                if usable { panelContent(member.id, tabID: tabID) }
-                                else { Color.clear }
+                        if let tabID = member.id.contentTabID, !member.collapsed, !member.body.isEmpty {
+                            DockMemberViewport { viewport in
+                                panelContent(member.id, tabID: tabID, viewport: viewport)
                             }
-                                .onChange(of: usable, initial: true) {
-                                    if !usable { project.dock.releaseWorkMember(tabID) }
-                                }
-                                .frame(width: member.body.width, height: member.body.height)
-                                .clipped()
-                                .position(x: member.body.midX, y: member.body.midY)
+                            .frame(width: member.body.width, height: member.body.height)
+                            .background(DockPanelFocusScope(manager: manager, item: member.id, groupID: group.id))
+                            .clipped()
+                            .position(x: member.body.midX, y: member.body.midY)
                         }
                     }
                 }
                 .clipped()
             }
-        case .plugins:
-            PluginCenterView(copyText: manager.application.copyText)
         case .tab(let id):
             if showsWorkBody { panelContent(.tab(id), tabID: id) }
+        case .workspaceBlank:
+            if showsWorkBody { blankPage }
         case .filePreview(let id): panelContent(.filePreview(id), tabID: id)
-        case nil: emptyGroup
+        case nil:
+            EmptyView()
         }
     }
 
+    private var finderDrop: FinderWindowDrop {
+        FinderWindowDrop(manager: manager, destination: (projectID: project.id, groupID: group.id))
+    }
+
+    private var blankPage: some View {
+        WorkspaceEmptyState(title: project.name) {
+            emptyStateFolderIcon(project.sshHost == nil ? .local : .remote)
+        } action: {
+            Button(String(localized: "New Tab", table: "Interface")) { newTabAnchor = .blankPage }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("bailey.blankTab.newTab")
+                .popover(isPresented: pickerPresentation(at: .blankPage), arrowEdge: .bottom) {
+                    newTabPicker
+                }
+        }
+        .contentShape(Rectangle())
+        .onDrop(of: [UTType.fileURL.identifier], delegate: finderDrop)
+    }
+
     private func showsContent(_ item: DockItem) -> Bool {
-        guard let owner = project.dock.group(containing: item), owner.id == group.id else { return false }
-        return project.dock.isMemberVisible(item)
+        inputScope.shows(item)
     }
 
     @ViewBuilder
-    private func panelContent(_ origin: DockItem, tabID id: UUID) -> some View {
+    private func panelContent(_ origin: DockItem, tabID id: UUID, viewport: PDFPaneHost? = nil) -> some View {
         if let tab = project.tabs.first(where: { $0.id == id }) {
-            let focused = { canFocusGroup() && project.dock.isMemberActive(origin) && showsContent(origin) }
-            PanelContentView(
-                    tab: tab,
-                    isFocused: isFocused && project.dock.isMemberActive(origin),
-                    canFocus: focused,
-                    onFocused: {
-                        guard canFocusProject(), showsContent(origin) else { return }
-                        if origin.tabID != nil { project.focusVisibleWorkMember(id, in: group.id) }
-                        else { focusGroup() }
-                    },
-                    onNewBrowserTab: {
-                        guard manager.selectedProject === project else { return }
-                        manager.newBrowserTab(initialURL: $0)
-                    },
-                    onNewFileTab: {
-                        guard manager.selectedProject === project, showsContent(origin) else { return }
-                        project.openLocalFile($0, inGroup: group.id)
-                    },
-                    presentationWindow: { [weak manager] in manager?.attachedWindow },
-                    resourceDirectory: resourceDirectory(for: tab),
-                    rendersOnlyPreview: origin == .filePreview(id),
-                    pdfPaneHost: pdfPaneHost,
-                    onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
-                        guard let project else { return false }
-                        return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
-                                                       isCurrent: canFocusProject)
-                    },
-                    onPDFLink: { [weak project] file, url in
-                        guard let project, focused(), origin == .tab(id),
-                              let tab = project.tabs.first(where: { $0.id == id }),
-                              case .file(let current) = tab.content, current === file else { return }
-                        _ = project.openWebLink(url)
-                    },
-                    onRevealFileSource: {
-                        guard manager.selectedProject === project,
-                              project.tabs.contains(where: { $0.id == id }) else { return }
-                        project.selectTab(id)
-                    },
-                    onFileHistory: { [weak project, weak manager] file in
-                        guard let project, let manager, origin == .tab(id), showsContent(origin),
-                              let current = project.tabs.first(where: { $0.id == id }),
-                              case .file(let live) = current.content, live === file,
-                              file.workspaceIdentity == project.workspaceIdentity else { return }
-                        manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
-                                                tabID: id)
-                    },
-                    onDiffHunk: hunkAction(for: tab),
-                    onExternalFilesDropped: { FinderWindowDrop.receive(
-                        $0, preferred: manager,
-                        destination: (projectID: project.id, groupID: group.id)
-                    ) }
-                )
-            .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: focused))
-            .id(tab.id)
+            if origin == .filePreview(id), case .file(let file) = tab.content, file.previewKind == nil {
+                Color.clear.onAppear {
+                    guard manager.selectedProject === project, file.previewKind == nil else { return }
+                    project.dock.setFilePreview(of: id, visible: false)
+                }
+            } else {
+                let scope = inputScope
+                let canFocus = { scope.allowsKeyboard(for: origin) }
+                PanelContentView(
+                        tab: tab,
+                        isFocused: isFocused && project.dock.isMemberActive(origin),
+                        canFocus: canFocus,
+                        isDisplayed: { scope.shows(origin) },
+                        onFocused: { scope.reportFocus(of: origin) },
+                        onNewBrowserTab: {
+                            guard manager.selectedProject === project, showsContent(origin) else { return }
+                            manager.newBrowserTab(initialURL: $0)
+                        },
+                        onNewFileTab: {
+                            guard manager.selectedProject === project, showsContent(origin) else { return }
+                            project.openLocalFile($0, inGroup: group.id)
+                        },
+                        presentationWindow: { scope.window },
+                        resourceDirectory: resourceDirectory(for: tab),
+                        rendersOnlyPreview: origin == .filePreview(id),
+                        pdfPaneHost: viewport ?? pdfPaneHost,
+                        onMarkdownLink: { file, url in
+                            guard let project = scope.project else { return false }
+                            return await project.openMarkdownLink(url, from: file, origin: origin, in: scope.groupID,
+                                                                  isCurrent: scope.allowsProjectKeyboard)
+                        },
+                        onPDFLink: { file, url in
+                            guard let project = scope.project, canFocus(), origin == .tab(id),
+                                  let tab = project.tabs.first(where: { $0.id == id }),
+                                  case .file(let current) = tab.content, current === file else { return }
+                            _ = project.openWebLink(url)
+                        },
+                        onRevealFileSource: {
+                            guard manager.selectedProject === project,
+                                  project.tabs.contains(where: { $0.id == id }) else { return }
+                            project.selectTab(id)
+                        },
+                        onFileHistory: { [weak project, weak manager] file in
+                            guard let project, let manager, origin == .tab(id), showsContent(origin),
+                                  let current = project.tabs.first(where: { $0.id == id }),
+                                  case .file(let live) = current.content, live === file,
+                                  file.workspaceIdentity == project.workspaceIdentity else { return }
+                            manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
+                                                    tabID: id)
+                        },
+                        onDiffHunk: hunkAction(for: tab),
+                        onExternalFilesDropped: { FinderWindowDrop.receive(
+                            $0, preferred: manager,
+                            destination: (projectID: project.id, groupID: group.id)
+                        ) }
+                    )
+                .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: canFocus))
+                .id(tab.id)
+            }
         }
     }
 
@@ -2099,7 +1968,7 @@ struct DockTabGroupView: View {
         let panelIdentity = project.panelContext.identity
         let visible: @MainActor () -> Bool = {
             manager.attachedWindow === window && manager.selectedProject === project
-                && project.dock.root.group(id: group.id)?.selected == .tab(tabID)
+                && showsContent(.tab(tabID))
         }
         let current: @MainActor () -> Bool = {
             visible() && matchesHunkTarget(target, diff: diff, panel: panelIdentity)
@@ -2111,7 +1980,7 @@ struct DockTabGroupView: View {
             let success: Bool
             if request.action == .restore {
                 success = await diff.restoreHunk(request, isCurrent: {
-                    current() && canFocusProject() && !git.isBusy
+                    current() && inputScope.allowsProjectKeyboard() && !git.isBusy
                 })
                 if !success, visible() { diff.reload() }
             } else {
@@ -2133,28 +2002,6 @@ struct DockTabGroupView: View {
         }
     }
 
-    private var emptyGroup: some View {
-        Group {
-            if showsProjectIdentity {
-                WorkspaceEmptyState(subject: .project(name: project.name, isRemote: project.sshHost != nil)) {
-                    emptyNewTabButton
-                }
-            } else {
-                VStack(spacing: 10) {
-                    Text(String(localized: "Drag a Tab Here or Open a New Tab", table: "Interface"))
-                        .foregroundStyle(.secondary)
-                    emptyNewTabButton
-                }
-                .font(.system(size: 12 * metrics.scale))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
-            manager: manager,
-            destination: (projectID: project.id, groupID: group.id)
-        ))
-    }
-
     private func resourceDirectory(for tab: PaneTab) -> String? {
         guard case .file(let file) = tab.content,
               file.workspaceIdentity == project.workspaceIdentity else { return nil }
@@ -2165,7 +2012,6 @@ struct DockTabGroupView: View {
     private func projectTabMenu(_ tab: PaneTab, closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
         let settings = AppSettings.shared
         let tabID = tab.id
-        compositionMenu(for: .tab(tabID))
         let previewToggle = project.filePreviewToggle(for: tab)
         let hasActiveDocument = previewToggle != nil && isProjectActive && project.focusedTab?.id == tabID
         if case .diff(let diff) = tab.content, diff.workspaceIdentity == project.workspaceIdentity,
@@ -2340,71 +2186,111 @@ struct DockTabGroupView: View {
 
 }
 
-/// Each empty-state layout owns its actual anchor's presentation.
-private struct DockEmptyNewTabButton<Picker: View>: View {
-    @State private var isPresented = false
-    @ViewBuilder let picker: (@escaping () -> Void) -> Picker
+private struct DockPressReader: NSViewRepresentable {
+    let preparePress: (CGPoint, NSWindow) -> (() -> Void)?
 
-    var body: some View {
-        Button(String(localized: "New Tab", table: "Interface")) { isPresented = true }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("bailey.emptyState.newTab")
-            .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-                picker { isPresented = false }
-            }
+    func makeNSView(context: Context) -> DockPressView { DockPressView(frame: .zero) }
+
+    func updateNSView(_ view: DockPressView, context: Context) {
+        view.preparePress = preparePress
+    }
+
+    static func dismantleNSView(_ view: DockPressView, coordinator: ()) {
+        view.stopMonitoring()
+        view.preparePress = nil
     }
 }
 
-private struct DockGroupFocusReader: NSViewRepresentable {
-    let groupID: UUID
-    let headerHeight: CGFloat
-    let isActive: Bool
-    let focusesEmptySpace: Bool
-    let canFocus: () -> Bool
-    let onFocused: () -> Void
-    let onPrimaryClick: () -> Void
-    let onBodyClick: ((CGPoint, CGSize) -> Void)?
+final class DockPressView: NSView {
+    var preparePress: ((CGPoint, NSWindow) -> (() -> Void)?)?
+    private var monitor: Any?
+    private var pendingPress: (() -> Void)?
 
-    func makeNSView(context: Context) -> DockGroupFocusView {
-        DockGroupFocusView(groupID: groupID)
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopMonitoring()
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            self.pendingPress = nil
+            guard event.type == .leftMouseDown, !event.modifierFlags.contains(.control),
+                  !self.isHiddenOrHasHiddenAncestor else { return event }
+            let location = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(location), let press = self.preparePress?(location, window) else { return event }
+            self.pendingPress = press
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let press = self.pendingPress else { return }
+                    self.pendingPress = nil
+                    guard self.window?.inLiveResize == false else { return }
+                    press()
+                }
+            }
+            return event
+        }
     }
 
+    override func viewWillStartLiveResize() {
+        pendingPress = nil
+        super.viewWillStartLiveResize()
+    }
+
+    func stopMonitoring() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        pendingPress = nil
+    }
+
+    isolated deinit { stopMonitoring() }
+}
+
+private struct DockGroupFocusReader: NSViewRepresentable {
+    let wantsFocus: Bool
+    let canFocus: () -> Bool
+
+    func makeNSView(context: Context) -> DockGroupFocusView { DockGroupFocusView(frame: .zero) }
+
     func updateNSView(_ view: DockGroupFocusView, context: Context) {
-        view.headerHeight = headerHeight
         view.canFocus = canFocus
-        view.onFocused = onFocused
-        view.onPrimaryClick = onPrimaryClick
-        view.onBodyClick = onBodyClick
-        let becameActive = isActive && !view.isActive
-        view.isActive = isActive
-        view.focusesEmptySpace = focusesEmptySpace
-        if becameActive && focusesEmptySpace { view.requestFocusAfterClick() }
+        let needsFocus = wantsFocus && !view.wantsFocus
+        view.wantsFocus = wantsFocus
+        if needsFocus { view.requestFocusAfterClick() }
     }
 
     static func dismantleNSView(_ view: DockGroupFocusView, coordinator: ()) {
-        view.stopMonitoring()
-        view.onFocused = nil
-        view.onPrimaryClick = nil
-        view.onBodyClick = nil
         view.canFocus = nil
     }
 }
 
-private struct DockToolFocusScope: NSViewRepresentable {
+/// Separate PDF views belong to simultaneously displayed rectangles, not the group tab bar.
+private struct DockMemberViewport<Content: View>: View {
+    @State private var pdfHost = PDFPaneHost()
+    @ViewBuilder let content: (PDFPaneHost) -> Content
+
+    var body: some View { content(pdfHost) }
+}
+
+private struct DockPanelFocusScope: NSViewRepresentable {
     let manager: WorkspaceWindowModel
     let item: DockItem
+    let groupID: UUID
 
     func makeNSView(context: Context) -> ScopeView { ScopeView() }
 
     func updateNSView(_ view: ScopeView, context: Context) {
         view.manager = manager
         view.item = item
+        view.groupID = groupID
         view.register()
     }
 
     final class ScopeView: NSView {
         weak var manager: WorkspaceWindowModel?
         var item: DockItem?
+        var groupID: UUID?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -2414,27 +2300,18 @@ private struct DockToolFocusScope: NSViewRepresentable {
         }
 
         func register() {
-            guard let item, let window, manager?.attachedWindow === window else { return }
-            manager?.registerDockToolFocusScope(self, for: item)
+            guard let item, let groupID, let window, manager?.attachedWindow === window else { return }
+            manager?.registerDockFocusScope(self, for: item, groupID: groupID)
         }
     }
 }
 
 final class DockGroupFocusView: NSView {
-    let groupID: UUID
-    var headerHeight = DockMetrics.standard.headerHeight
-    var isActive = false
-    var focusesEmptySpace = true
+    var wantsFocus = false
     var canFocus: (() -> Bool)?
-    var onFocused: (() -> Void)?
-    var onPrimaryClick: (() -> Void)?
-    var onBodyClick: ((CGPoint, CGSize) -> Void)?
-    private var monitor: Any?
-    private var leftMousePressedHere = false
 
-    init(groupID: UUID) {
-        self.groupID = groupID
-        super.init(frame: .zero)
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         setAccessibilityElement(false)
     }
 
@@ -2444,73 +2321,16 @@ final class DockGroupFocusView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func becomeFirstResponder() -> Bool {
-        let became = super.becomeFirstResponder()
-        if became { onFocused?() }
-        return became
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        stopMonitoring()
-        guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .keyDown]
-        ) { [weak self] event in
-            guard let self, let window = self.window, event.window === window,
-                  !self.isHiddenOrHasHiddenAncestor else { return event }
-            if event.type == .rightMouseDown ||
-               (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
-                self.leftMousePressedHere = false
-            } else if event.type == .leftMouseDown {
-                self.leftMousePressedHere = self.bounds.contains(
-                    self.convert(event.locationInWindow, from: nil))
-            } else if event.type == .keyDown {
-                if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-                   self.containsResponder(window.firstResponder) { self.onFocused?() }
-            } else {
-                if event.type == .leftMouseUp {
-                    let pressedHere = self.leftMousePressedHere
-                    self.leftMousePressedHere = false
-                    guard pressedHere else { return event }
-                }
-                if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
-                    self.onPrimaryClick?()
-                    let location = self.convert(event.locationInWindow, from: nil)
-                    guard location.y < self.bounds.maxY - self.headerHeight else { return event }
-                    if let onBodyClick = self.onBodyClick {
-                        let bodyHeight = self.bounds.height - self.headerHeight
-                        let point = CGPoint(x: location.x - self.bounds.minX,
-                                            y: self.bounds.maxY - location.y - self.headerHeight)
-                        onBodyClick(point, CGSize(width: self.bounds.width, height: bodyHeight))
-                    } else {
-                        self.onFocused?()
-                        if self.focusesEmptySpace { self.requestFocusAfterClick() }
-                    }
-                }
-            }
-            return event
-        }
-        if isActive && focusesEmptySpace { requestFocusAfterClick() }
-    }
-
-    override func viewWillStartLiveResize() {
-        // AppKit owns this press through mouse-up; it was not a Dock click.
-        leftMousePressedHere = false
-        super.viewWillStartLiveResize()
-    }
-
-    func stopMonitoring() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        leftMousePressedHere = false
+        if wantsFocus { requestFocusAfterClick() }
     }
 
     func requestFocusAfterClick() {
         // Allow the clicked native control to become first responder before
         // empty space in a tool pane can release the previous editor.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isActive, self.focusesEmptySpace else { return }
+            guard let self, self.wantsFocus else { return }
             self.focusIfNeeded()
         }
     }

@@ -84,6 +84,7 @@ final class BrowserWebView: WKWebView {
     var onFocused: (() -> Void)?
     var onNewBrowserTab: ((String?) -> Void)?
     var onFocusReady: (() -> Void)?
+    var isDisplayed: (() -> Bool)?
     weak var focusOwner: AnyObject?
     weak var linkHoverStatus: LinkHoverStatus?
     var linkHoverDestination: ((URL) -> String?)? = nil
@@ -222,6 +223,7 @@ final class BrowserWebView: WKWebView {
         onFocused = nil
         onNewBrowserTab = nil
         onFocusReady = nil
+        isDisplayed = nil
     }
 
     @objc private func openLinkInNewTab(_ sender: NSMenuItem) {
@@ -868,6 +870,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     private func canPresentPageDialog(_ webView: WKWebView, in window: NSWindow) -> Bool {
         !isRetired && webView === preparedWebView && webView.window === window
             && window.isVisible && !webView.isHiddenOrHasHiddenAncestor
+            && (webView as? BrowserWebView)?.isDisplayed?() == true
     }
 
     private func presentPageDecision(
@@ -952,6 +955,7 @@ struct BrowserView: View {
     var canFocus: () -> Bool = { true }
     let onFocused: () -> Void
     let onNewBrowserTab: (String?) -> Void
+    var isDisplayed: () -> Bool = { true }
     var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
 
     private let themeChanges = Theme.changes
@@ -975,7 +979,8 @@ struct BrowserView: View {
                     onFocused: onFocused,
                     onNewBrowserTab: onNewBrowserTab,
                     focusRequest: webContentFocusRequest,
-                    canFocus: canFocus
+                    canFocus: canFocus,
+                    isDisplayed: isDisplayed
                 )
                 .linkHoverStatus()
 
@@ -1472,6 +1477,7 @@ struct BrowserPageSurface: NSViewRepresentable {
     var onNewBrowserTab: ((String?) -> Void)? = nil
     var focusRequest: UInt = 0
     var canFocus: () -> Bool = { true }
+    var isDisplayed: () -> Bool = { true }
     var onDetach: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
@@ -1484,6 +1490,7 @@ struct BrowserPageSurface: NSViewRepresentable {
         let coordinator = context.coordinator
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
+        webView.isDisplayed = isDisplayed
         webView.focusOwner = coordinator
         webView.linkHoverStatus?.clear(from: webView)
         webView.linkHoverStatus = linkHoverStatus
@@ -1512,6 +1519,7 @@ struct BrowserPageSurface: NSViewRepresentable {
         webView.linkHoverStatus = linkHoverStatus
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
+        webView.isDisplayed = isDisplayed
         context.coordinator.attach(webView)
         context.coordinator.requestFocus(focusRequest)
     }

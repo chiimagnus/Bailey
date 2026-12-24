@@ -115,10 +115,10 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(originalText.undoManager?.canUndo == true)
         originalText.setSelectedRange(NSRange(location: 29, length: 3))
 
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: originalItem, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: originalItem))
         let composition = try XCTUnwrap(project.dock.composition(containing: originalItem))
-        XCTAssertTrue(project.dock.compose(.files, with: composition.item, axis: .horizontal))
-        XCTAssertTrue(project.dock.compose(.tab(secondShell.id), with: composition.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.files, with: composition.item))
+        XCTAssertTrue(project.dock.compose(.tab(secondShell.id), with: composition.item))
         try await settle {
             host.layoutSubtreeIfNeeded()
             return file.editorView?.window === window && terminal.surface.superview is TerminalContainerView
@@ -154,7 +154,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(terminal.surface === originalTerminal)
         XCTAssertEqual(terminal.shellPid, pid)
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: composition.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: composition.item))
         try await settle { host.layoutSubtreeIfNeeded(); return terminal.surface.superview is TerminalContainerView }
         XCTAssertEqual(project.dock.composition(containing: .tab(shell.id))?.id, composition.id)
         XCTAssertEqual(terminal.shellPid, pid)
@@ -185,13 +185,13 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let document = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = document.content else { return XCTFail("Expected source editor") }
         try await file.waitForText()
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(document.id), axis: .vertical))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(document.id)))
         let work = try XCTUnwrap(project.dock.composition(containing: .tab(document.id)))
-        XCTAssertTrue(project.dock.compose(.files, with: work.item, axis: .vertical))
+        XCTAssertTrue(project.dock.compose(.files, with: work.item))
         let outside = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         project.append(outside)
-        XCTAssertEqual(PanelMenuEntry.entries(for: project).map(\.id), project.dock.workItemsInOrder)
-        XCTAssertEqual(project.dock.workItemsInOrder.count, 2)
+        XCTAssertEqual(PanelMenuEntry.entries(for: project).map(\.id), project.dock.workEntries.map(\.id))
+        XCTAssertEqual(project.dock.workEntries.count, 2)
         project.selectTab(document.id)
         project.selectTab(outside.id)
         let switcher = manager.tabSwitcher
@@ -212,7 +212,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         switcher.finish()
         XCTAssertTrue(project.focusedTab === outside)
         XCTAssertFalse(switcher.isPresented)
-        XCTAssertEqual(project.dock.workItemsInOrder.count, 3)
+        XCTAssertEqual(project.dock.workEntries.count, 3)
     }
 
     func testParkingDropsObsoleteHostActionsBeforeDelayedDismantle() async throws {
@@ -319,7 +319,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(project.tabs.first === tab)
         project.close(tab)
         XCTAssertTrue(project.tabs.isEmpty)
-        XCTAssertTrue(project.dock.workItemsInOrder.compactMap(\.tabID).isEmpty)
+        XCTAssertTrue(project.dock.workEntries.compactMap { $0.id.tabID }.isEmpty)
         XCTAssertNil(project.selectedTabID)
     }
 
@@ -928,7 +928,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let model = app.makeWindow()
         defer { model.windowClosed() }
         let layout = DockWindowLayout().root
-        let pane = try XCTUnwrap(layout.groups.first(where: { $0.items.isEmpty }))
+        let pane = try XCTUnwrap(layout.groups.first(where: { $0.isVacant }))
         let group = DockSavedGroup(id: pane.id, items: tabs.indices.map { .tab($0) }, selected: .tab(4))
         let project = Saved(customDirectory: directory.path, tabs: tabs, selectedTabIndex: 4, groups: [group])
         XCTAssertTrue(model.restore(from: .init(projects: [project], selectedProjectIndex: 0, layout: layout),
@@ -1029,6 +1029,62 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertEqual(browser.focusAddressRequest, initialRequest + 2)
         try await settle { addressEditor.selectedRange().length == second.absoluteString.utf16.count }
         XCTAssertTrue(browser.webView === native)
+    }
+
+    func testDockStackRetainsTheLiveBrowserPageAndRejectsDialogsFromItsFoldedMember() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("notes.txt")
+        try "notes".write(to: file, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        project.openFile(file.path)
+        let editor = try XCTUnwrap(project.selectedTab)
+        let browser = project.newBrowserTab(initialFocus: .none)
+        let tab = try XCTUnwrap(project.selectedTab)
+        let item = DockItem.tab(tab.id)
+        let native = browser.webView
+
+        let window = NSWindow(contentRect: .init(x: -2200, y: -2200, width: 1100, height: 840),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window, content: ContentView(manager: manager))
+        window.orderBack(nil)
+        defer { manager.dialogs.cancelAll(); window.contentView = nil; window.close() }
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        native.loadHTMLString("<title>Stack fixture</title><input id='draft'>", baseURL: nil)
+        try await settle { native.title == "Stack fixture" && !native.isLoading }
+        _ = try await native.evaluateJavaScript("document.getElementById('draft').value = 'retained'")
+
+        XCTAssertTrue(project.dock.compose(item, with: .tab(editor.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: item))
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        project.selectTab(editor.id)
+        XCTAssertEqual(project.dock.activeMember, .tab(editor.id))
+        let confirmation = Task { try await native.evaluateJavaScript("confirm('Visible browser')") as? Bool }
+        try await chooseWorkspaceDialog(.confirm, in: window)
+        let accepted = try await confirmation.value
+        XCTAssertEqual(accepted, true, "A visible member does not need keyboard focus to show its own dialog")
+        try await settle { window.attachedSheet == nil }
+
+        XCTAssertTrue(manager.setDockMemberCollapsed(item, in: stack.id, collapsed: true, project: project))
+        XCTAssertNotEqual(native.isDisplayed?(), true, "Reject at logical fold, before SwiftUI detaches the page")
+        let hidden = try await native.evaluateJavaScript("confirm('Folded browser')") as? Bool
+        XCTAssertEqual(hidden, false)
+        XCTAssertNil(window.attachedSheet)
+
+        XCTAssertTrue(manager.setDockMemberCollapsed(item, in: stack.id, collapsed: false, project: project))
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        XCTAssertTrue(project.dock.detach(item, from: stack.id))
+        try await settle { native.window === window && native.isDisplayed?() == true }
+        XCTAssertTrue(browser.preparedWebView === native)
+        let draft = try await native.evaluateJavaScript("document.getElementById('draft').value") as? String
+        XCTAssertEqual(draft, "retained")
     }
 
     func testSharedBrowserSurfaceKeepsTheNewHostWhenMovingBetweenWindows() async throws {
@@ -1388,6 +1444,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             }
             project.closePanels(project.tabs.map { .tab($0.id) })
             XCTAssertTrue(project.tabs.isEmpty)
+            XCTAssertTrue(groups.allSatisfy { project.dock.root.group(id: $0.id)?.isVacant == true })
             XCTAssertTrue(cachedScrollViews.allSatisfy { $0.documentView == nil },
                           "Actual tab closure must retire document views even when AppKit caches old scroll views")
             try await settle { weakContents.allSatisfy { $0.file == nil } }
@@ -1396,6 +1453,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
 
             // Closing the whole project is another semantic close; the window
             // remains alive and AppKit may retain all five former scroll views.
+            project.tabs.forEach(project.close)
             for path in paths { project.openFile(path.path) }
             XCTAssertEqual(project.tabs.count, 5)
             project.dock.restore(groups, tabIDs: project.tabs.map(\.id))
@@ -2203,6 +2261,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
 
             project.closePanels(project.tabs.map { .tab($0.id) })
             XCTAssertTrue(project.tabs.isEmpty, "Closing the selected tabs must retire all five")
+            XCTAssertTrue(project.dock.activeMember?.isWorkspaceBlank == true)
             XCTAssertTrue(cachedScrollViews.allSatisfy { $0.documentView == nil })
             XCTAssertTrue(oldStorages.allSatisfy { $0.length == 0 },
                           "AppKit must not retain the retired text in cached views")
@@ -2213,6 +2272,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             }
             XCTAssertTrue(oldOwners.allSatisfy { $0.file == nil },
                           "Closing all tabs must release every FileTab")
+            project.tabs.forEach(project.close)
             host.removeFromSuperview()
             window.contentView = nil
             window.close()
@@ -2672,10 +2732,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let webView = browser.webView
         let source = try XCTUnwrap(project.dock.group(containing: .tab(pane.id)))
         XCTAssertTrue(project.dock.move(.files, into: source.id))
-        project.selectTab(pane.id)
-        project.selectTab(browserPane.id, extending: .toggle)
+        project.selectTab(browserPane.id)
         project.dock.select(.files, extending: .toggle)
-        project.selectTab(pane.id, extending: .preserve)
+        project.selectTab(pane.id, extending: .toggle)
         let host = NSHostingView(rootView: NativeSelectedFile(project: project))
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         host.frame = root.bounds
@@ -2724,7 +2783,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             return file.editorView === scroll && scroll.window === window
                 && scroll.bounds.height > 0 && scroll.bounds.height < heightBefore
         }
-        XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), [pane.id, browserPane.id])
+        XCTAssertEqual(project.dock.workEntries.compactMap { $0.id.tabID }, [pane.id, browserPane.id])
         XCTAssertEqual(project.dock.selection(in: try XCTUnwrap(project.dock.activeGroupID)), [.tab(pane.id), .tab(browserPane.id), .files])
         XCTAssertTrue(project.tabs.contains { $0 === browserPane })
         XCTAssertTrue(browser.webView === webView)
@@ -2879,7 +2938,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let presentation = MainMenuPresentation()
         let original = presentation.panelEntries(for: project)
         let last = try XCTUnwrap(original.last)
-        XCTAssertEqual(original.map(\.id), project.dock.workItemsInOrder.compactMap(\.tabID).map(DockItem.tab))
+        XCTAssertEqual(original.map(\.id), project.dock.workEntries.compactMap { $0.id.tabID }.map(DockItem.tab))
         XCTAssertEqual(last.index, 9)
         XCTAssertNil(ShortcutCommand.PositionFamily.tab.command(at: last.index))
         let target = try XCTUnwrap(project.dock.group(containing: last.id))
@@ -2892,7 +2951,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let first = try XCTUnwrap(after.first)
         XCTAssertEqual(first.id, last.id)
         XCTAssertEqual(ShortcutCommand.PositionFamily.tab.command(at: first.index)?.rawValue, "tab-position-1")
-        XCTAssertEqual(after.map(\.id), project.dock.workItemsInOrder.compactMap(\.tabID).map(DockItem.tab))
+        XCTAssertEqual(after.map(\.id), project.dock.workEntries.compactMap { $0.id.tabID }.map(DockItem.tab))
         XCTAssertEqual(after.count, 10)
         XCTAssertEqual(presentation.panelEntries(for: other).map(\.id), [.tab(otherTab.id)])
         XCTAssertEqual(presentation.panelEntries(for: other).map(\.index), [0])

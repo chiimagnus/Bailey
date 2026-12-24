@@ -1844,6 +1844,53 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sidecar), saved)
     }
 
+    func testDockCloseAndWindowCloseKeepUncommittedImageAnnotationText() async throws {
+        let root = try makeRoot()
+        let path = root.appendingPathComponent("annotation-stack.png")
+        let original = try png()
+        try original.write(to: path)
+        let file = try await open(path)
+        let document = try XCTUnwrap(file.imageAnnotations)
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: root.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        let image = PaneTab(content: .file(file))
+        project.append(image)
+        let browser = project.newBrowserTab(initialFocus: .none)
+        let tab = try XCTUnwrap(project.selectedTab)
+        XCTAssertTrue(project.dock.compose(.tab(tab.id), with: .tab(image.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .tab(image.id)))
+        document.begin()
+        document.tool = .text
+        let point = CGPoint(x: 34, y: 28)
+        document.commitGesture(from: point, to: point)
+        document.textEdit?.text = "draft note"
+        XCTAssertFalse(file.isDirty)
+        manager.closePanel(stack.item, in: project)
+        await Task.yield()
+        let canQuit = await manager.saveBeforeWindowClose()
+        XCTAssertFalse(canQuit)
+        XCTAssertEqual(document.textEdit?.text, "draft note")
+        XCTAssertTrue(project.tabs.contains { $0 === image })
+        XCTAssertFalse(browser.isRetired)
+
+        for _ in 0..<40 where project.isClosingPanels {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(document.canMutate, "Veto releases the close lease")
+        let before = file.draftRevision
+        document.commitText()
+        XCTAssertNotEqual(file.draftRevision, before)
+        XCTAssertNil(document.textEdit, document.textError ?? "Annotation remains open")
+        let committed = await manager.saveBeforeWindowClose()
+        XCTAssertTrue(committed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ImageAnnotationSidecar.path(for: path.path)))
+        XCTAssertEqual(try Data(contentsOf: path), original)
+    }
+
     func testSaveReopenUndoAndExportNeverChangeTheOriginalBytes() async throws {
         let root = try makeRoot()
         let path = root.appendingPathComponent("原图.png")

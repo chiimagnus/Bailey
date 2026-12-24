@@ -94,9 +94,9 @@ final class WindowCloseIntegrationTests: XCTestCase {
         defer { session.terminate() }
         let terminalTab = PaneTab(content: .session(session))
         for tab in [firstTab, secondTab, terminalTab] { project.append(tab) }
-        guard project.dock.compose(.tab(secondTab.id), with: .tab(firstTab.id), axis: .vertical),
+        guard project.dock.compose(.tab(secondTab.id), with: .tab(firstTab.id)),
               let composition = project.dock.composition(containing: .tab(firstTab.id)),
-              project.dock.compose(.tab(terminalTab.id), with: composition.item, axis: .vertical)
+              project.dock.compose(.tab(terminalTab.id), with: composition.item)
         else { return XCTFail("Two plain editors and a terminal must form one outer tab") }
 
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 920, height: 760),
@@ -151,7 +151,97 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertNil(project.dock.composition(containing: .tab(firstTab.id)))
         let finallySaved = await rejected.currentText()
         XCTAssertEqual(finallySaved, "retained unsaved edit")
-        XCTAssertEqual(publishedTabs, [[]], "Publish the final structure only after all members agree to close")
+        XCTAssertEqual(publishedTabs, [project.tabs.map(\.id)],
+                       "Publish the final structure only after all members agree to close")
+    }
+
+    func testDockCloseDiscardsOnlyTheCSVFailureDraftThatTheUserAccepted() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("grid.csv")
+        let bytes = Data("Name,Value\nrow,original\n".utf8)
+        try bytes.write(to: url)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectProject(id: project.id)
+        project.openFile(url.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected CSV owner") }
+        try await file.waitForText()
+        let parsed = try await file.delimitedSnapshot()
+        let snapshot = try XCTUnwrap(parsed)
+        let browser = project.newBrowserTab(initialFocus: .none)
+        let browserTab = try XCTUnwrap(project.selectedTab)
+        XCTAssertTrue(project.dock.compose(.tab(browserTab.id), with: .tab(tab.id)))
+        let stack = try XCTUnwrap(project.dock.composition(containing: .tab(tab.id)))
+        let grid = DelimitedGrid()
+        func retain(_ text: String) {
+            XCTAssertTrue(file.beginDelimitedEditing(in: grid, using: snapshot))
+            file.retainDelimitedEditing(in: grid, draft: .init(cell: .init(row: 1, column: 1), value: text,
+                                                               snapshot: snapshot, selection: nil))
+        }
+        retain("first native draft")
+        XCTAssertFalse(tab.content.hasUncommittedInput)
+        XCTAssertTrue(tab.content.hasUnresolvedSave)
+
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 980, height: 760),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window, content: ContentView(manager: manager))
+        window.orderBack(nil)
+        defer { manager.dialogs.cancelAll(); window.contentView = nil; window.close() }
+
+        manager.closePanel(stack.item, in: project)
+        try await wait { window.attachedSheet != nil }
+        let firstSheet = try XCTUnwrap(manager.dialogs.sheet?.id)
+        let firstRevision = file.draftRevision
+        file.discardDelimitedDraft()
+        retain("more recent native draft")
+        XCTAssertNotEqual(file.draftRevision, firstRevision)
+        try await chooseWorkspaceDialog(.destructive, in: window)
+        try await wait {
+            window.attachedSheet != nil && manager.dialogs.sheet?.id != firstSheet
+                && file.delimitedDraft?.value == "more recent native draft"
+        }
+        XCTAssertTrue(project.tabs.contains { $0 === tab })
+        XCTAssertFalse(browser.isRetired)
+        try await chooseWorkspaceDialog(.destructive, in: window)
+        try await wait { project.tabs.isEmpty && browser.isRetired }
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    func testClosingPreviewOnlyStackDoesNotRetireItsSourceOrOwnTheWindowTool() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let backend = WindowSaveFixture("unchanged bytes")
+        let project = Project(customDirectory: "/fixture/paired-preview", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let file = FileTab(path: "/fixture/paired-preview/guide.md", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        let tab = PaneTab(content: .file(file))
+        project.append(tab)
+        project.setFilePreviewMode(.sideBySide, for: tab)
+        let companion = DockItem.filePreview(tab.id)
+        let filesSlot = try XCTUnwrap(manager.dockLayout.root.group(containing: .files)?.id)
+        XCTAssertTrue(project.dock.compose(.files, with: companion))
+        let stack = try XCTUnwrap(project.dock.composition(containing: companion))
+        file.replaceFixtureText("unsaved Markdown")
+        file.refreshDirtyState()
+        XCTAssertTrue(file.isDirty)
+
+        manager.closePanel(stack.item, in: project)
+        try await wait { project.dock.group(containing: companion) == nil }
+        XCTAssertTrue(project.tabs.first === tab)
+        XCTAssertTrue(file.isDirty)
+        XCTAssertEqual(file.text, "unsaved Markdown")
+        let disk = await backend.currentText()
+        XCTAssertEqual(disk, "unchanged bytes")
+        XCTAssertEqual(project.dock.group(containing: .files)?.id, filesSlot)
     }
 
     func testQueuedCloseNeverAdoptsAnEditorAddedToTheSameCompositionBeforeExecution() async throws {
@@ -167,12 +257,12 @@ final class WindowCloseIntegrationTests: XCTestCase {
         let oldTab = PaneTab(content: .file(old)), newTab = PaneTab(content: .file(new))
         project.append(oldTab)
         project.append(newTab)
-        XCTAssertTrue(project.dock.compose(.files, with: .tab(oldTab.id), axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.files, with: .tab(oldTab.id)))
         let outer = try XCTUnwrap(project.dock.composition(containing: .tab(oldTab.id)))
         let originalTabs = project.tabs.map(\.id)
         manager.closePanel(outer.item, in: project)
         // Same turn, before the Close task can capture a different membership.
-        XCTAssertTrue(project.dock.compose(.tab(newTab.id), with: outer.item, axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(newTab.id), with: outer.item))
         let drained = expectation(description: "The queued close had a chance to run")
         DispatchQueue.main.async { drained.fulfill() }
         await fulfillment(of: [drained], timeout: 1)
@@ -196,7 +286,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         let shell = PaneTab(content: .session(TerminalSession(launchCommand: "exec /bin/sh -i")))
         let keep = PaneTab(content: .browser(BrowserTab(initialFocus: .none, deferNativeCreation: true)))
         for tab in [first, shell, keep] { project.append(tab) }
-        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(first.id), axis: .horizontal))
+        XCTAssertTrue(project.dock.compose(.tab(shell.id), with: .tab(first.id)))
         let group = try XCTUnwrap(project.dock.composition(containing: .tab(first.id)))
         file.replaceFixtureText("saved while still authorized")
         file.refreshDirtyState()
@@ -587,6 +677,40 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertNil(project.dock.group(containing: .files))
         let saved = await backend.currentText()
         XCTAssertEqual(saved, "unsaved 中文 😀")
+    }
+
+    func testDelayedTabCloseDoesNotRemoveAWindowToolAfterProjectSwitch() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/close source", layout: manager.dockLayout)
+        let other = Project(customDirectory: "/fixture/close destination", layout: manager.dockLayout)
+        manager.projects = [project, other]
+        manager.selectProject(id: project.id)
+        let backend = WindowSaveFixture("original")
+        await backend.permitWrites()
+        let file = FileTab(path: "/fixture/close source/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        let draft = PaneTab(content: .file(file))
+        project.append(draft)
+        let group = try XCTUnwrap(project.dock.group(containing: .tab(draft.id)))
+        XCTAssertTrue(project.dock.move(.files, into: group.id))
+        project.selectTab(draft.id)
+        project.dock.select(.files, extending: .toggle)
+        file.replaceFixtureText("save in the original project")
+        file.refreshDirtyState()
+        await backend.pauseOneWrite()
+        manager.closePanel(.files, in: project)
+        try await wait { await backend.awaitingWrite }
+
+        manager.selectProject(id: other.id)
+        await backend.releaseWrite()
+        try await wait { !project.isClosingPanels }
+
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "save in the original project")
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(other.dock.group(containing: .files)?.id, group.id)
+        XCTAssertTrue(other.tabs.isEmpty)
     }
 
     // Mount only native window attachment/close coordination.

@@ -6,6 +6,7 @@ struct PanelContentView: View {
     let tab: PaneTab
     var isFocused: Bool
     var canFocus: () -> Bool = { true }
+    var isDisplayed: () -> Bool = { true }
     var onFocused: () -> Void
     var onNewBrowserTab: (String?) -> Void
     var onNewFileTab: (String) -> Void
@@ -65,6 +66,7 @@ struct PanelContentView: View {
                     canFocus: canFocus,
                     onFocused: onFocused,
                     onNewBrowserTab: onNewBrowserTab,
+                    isDisplayed: isDisplayed,
                     onExternalFilesDropped: onExternalFilesDropped
                 )
             case .diff(let diff):

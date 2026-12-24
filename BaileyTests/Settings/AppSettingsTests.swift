@@ -776,9 +776,9 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [mounted], timeout: 3), .completed, page)
             let tips = anchors(in: host)
             XCTAssertEqual(tips.count, count, page)
-            XCTAssertEqual(Set(tips.map(\.text)).count, count, "Each setting has its own explanation: \(page)")
+            XCTAssertEqual(Set(tips.map(\.content.value)).count, count, "Each setting has its own explanation: \(page)")
             for tip in tips {
-                XCTAssertFalse(tip.text.isEmpty, page)
+                XCTAssertFalse(tip.content.value.isEmpty, page)
                 XCTAssertGreaterThan(tip.bounds.width, 0, page)
                 XCTAssertLessThan(tip.bounds.width, 30, "The hover target must be the icon, not the entire control: \(page)")
                 XCTAssertGreaterThan(tip.bounds.height, 0, page)

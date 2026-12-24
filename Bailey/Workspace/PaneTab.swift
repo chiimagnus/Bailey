@@ -69,6 +69,48 @@ enum PaneContent: nonisolated Identifiable {
         }
     }
 
+    enum DraftRevision: Equatable {
+        case file(FileTab.DraftRevision)
+        case diff(DiffTab.DraftRevision)
+    }
+
+    @MainActor var draftRevision: DraftRevision? {
+        switch self {
+        case .file(let file): .file(file.draftRevision)
+        case .diff(let diff): .diff(diff.draftRevision)
+        case .session, .browser: nil
+        }
+    }
+
+    @MainActor var hasProvisionalTextInput: Bool {
+        switch self {
+        case .file(let file): file.hasMarkedSourceText || file.imageAnnotations?.textEdit != nil
+        case .diff(let diff): diff.nativeSurface?.hasMarkedText == true
+        case .session, .browser: false
+        }
+    }
+
+    @MainActor var hasUncommittedInput: Bool {
+        if hasProvisionalTextInput { return true }
+        switch self {
+        case .file(let file): return file.hasQueuedDelimitedInput
+        case .diff(let diff): return diff.hasQueuedNativeEdit
+        case .session, .browser: return false
+        }
+    }
+
+    @MainActor func prepareInputForClose() async -> Bool {
+        guard !hasProvisionalTextInput else { return false }
+        switch self {
+        case .file(let file):
+            return file.finishDelimitedInput()
+        case .diff(let diff):
+            if diff.hasQueuedNativeEdit, await diff.nativeSurface?.awaitAcceptedEdits() != true { return false }
+            return !hasUncommittedInput
+        case .session, .browser: return true
+        }
+    }
+
     @MainActor var isSaving: Bool {
         switch self {
         case .file(let file): file.isSaving

@@ -685,6 +685,7 @@ final class ImageAnnotationDocument {
 
     let size: CGSize
     private(set) var state: ImageAnnotationState
+    @ObservationIgnored private(set) var editRevision: UInt = 0
     private(set) var savedState: ImageAnnotationState
     private(set) var sidecarVersion: WorkspaceFileVersion?
     @ObservationIgnored let undoManager = UndoManager()
@@ -1414,6 +1415,7 @@ final class ImageAnnotationDocument {
             MainActor.assumeIsolated { target.replace(with: previous) }
         }
         state = value
+        editRevision &+= 1
         selection.formIntersection(Set(state.layers.map(\.id)))
         if grouping { undoManager.endUndoGrouping() }
         onChange?()

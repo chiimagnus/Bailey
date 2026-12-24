@@ -552,7 +552,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch.waitForExistence(timeout: 12))
 
         func sample() throws -> [NSColor] {
             let data = try XCTUnwrap(main.screenshot().image.tiffRepresentation)
@@ -599,7 +598,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
     func testEmptyDockGroupRepaintsWhenSwitchingFromBuiltInToCatalogPalette() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        _ = try fixture.file("workspace/example.swift", text: "let stable = true\n")
+        let file = try fixture.file("workspace/example.swift", text: "let stable = true\n")
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             theme = "light"
             theme-light = "GitHub Light Default"
@@ -611,7 +610,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch.waitForExistence(timeout: 12))
+        let row = WorkspaceUITestSupport.fileRow(file, in: main)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
 
         func capture(_ title: String) throws -> (projects: NSColor, emptyDock: NSColor, files: NSColor) {
             let shot = main.screenshot()
@@ -654,7 +654,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertLessThan(distance(after.emptyDock, after.files), 0.012,
                           "Empty Dock group must repaint with the selected catalog palette")
         XCTAssertLessThan(distance(after.projects, after.files), 0.012)
-        XCTAssertTrue(main.descendants(matching: .any)["bailey.emptyState.newTab"].firstMatch.exists)
+        XCTAssertTrue(row.exists)
     }
 
     func testNoProjectWindowRepaintsAfterBuiltInAndCatalogThemeChanges() throws {
@@ -1572,6 +1572,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("project/neighbor.swift", text: "let untouched = true\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: file.deletingLastPathComponent())
@@ -1610,7 +1611,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         draft.typeText("P4T5 UNSAVED FORM")
         XCTAssertEqual(draft.value as? String, "P4T5 UNSAVED FORM")
 
-        WorkspaceUITestSupport.fileTab(file, in: window).click()
+        try WorkspaceUITestSupport.visibleDockTabPoint(
+            WorkspaceUITestSupport.fileTab(file, in: window), id: "bailey.tab.file", in: window
+        ).click()
         XCTAssertEqual(window.textViews.firstMatch.value as? String, "let untouched = true\n")
         let browserTab = window.buttons["P4T5 Browser Page"]
         XCTAssertTrue(browserTab.waitForExistence(timeout: 15))
@@ -1849,6 +1852,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testRealTerminalKeepsSameShellAcrossFileTabAndFind() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("workspace/neighbor.swift", text: "let terminalUntouched = true\n")
         let beforePID = fixture.root.appendingPathComponent("terminal-before.pid")
@@ -1860,8 +1864,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let window = app.windows.firstMatch
 
         app.typeKey("t", modifierFlags: .command)
-        let terminalCenter = window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.58))
-        terminalCenter.click()
+        let terminal = WorkspaceUITestSupport.element("bailey.tab.terminal", in: app)
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15))
         func send(_ command: String, marker: URL) throws {
             try WorkspaceUITestSupport.selectASCIIInputSource()
             app.typeText(command)
@@ -1885,8 +1889,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(window.textViews.firstMatch.value as? String,
                        "let terminalUntouched = true\n")
 
-        app.typeKey("[", modifierFlags: .command)
-        terminalCenter.click()
+        app.typeKey("a", modifierFlags: [])
+        XCTAssertNotEqual(window.textViews.firstMatch.value as? String, "let terminalUntouched = true\n",
+                          "The newly opened source tab must accept input without a body click")
+        app.typeKey("z", modifierFlags: .command)
+
+        try WorkspaceUITestSupport.visibleDockTabPoint(terminal, id: "bailey.tab.terminal", in: window).click()
         try send("printf '%s' $$ > '\(afterPID.path)'", marker: afterPID)
         XCTAssertEqual(try String(contentsOf: afterPID, encoding: .utf8), originalShell,
                        "Switching real App tabs must preserve the same shell process")
@@ -1894,8 +1902,13 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(window.textFields["bailey.find.query"].waitForExistence(timeout: 12),
                       "Terminal Find must mount the native find input")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        app.typeKey("]", modifierFlags: .command)
-        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).exists)
+        let editorTab = WorkspaceUITestSupport.fileTab(file, in: window)
+        try WorkspaceUITestSupport.visibleDockTabPoint(editorTab, id: "bailey.tab.file", in: window).click()
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, "let terminalUntouched = true\n")
+        app.typeKey("a", modifierFlags: [])
+        XCTAssertNotEqual(window.textViews.firstMatch.value as? String, "let terminalUntouched = true\n",
+                          "Clicking the source tab must transfer input back to TextKit")
+        app.typeKey("z", modifierFlags: .command)
         XCTAssertEqual(try Data(contentsOf: file), Data("let terminalUntouched = true\n".utf8))
     }
 

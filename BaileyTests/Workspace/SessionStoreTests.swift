@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import Observation
+import SwiftUI
 import XCTest
 @testable import Bailey
 
@@ -35,10 +37,85 @@ final class SessionStoreTests: XCTestCase {
         project.newSession(inGroup: project.dock.group(containing: .tab(editor.id))?.id)
         let shell = try XCTUnwrap(project.selectedTab)
         let dock = project.dock
-        XCTAssertTrue(dock.compose(.files, with: .tab(editor.id), axis: .vertical))
+        XCTAssertTrue(dock.compose(.files, with: .tab(editor.id)))
         let group = try XCTUnwrap(dock.composition(containing: .tab(editor.id)))
-        XCTAssertTrue(dock.compose(.tab(shell.id), with: group.item, axis: .vertical))
+        XCTAssertTrue(dock.compose(.tab(shell.id), with: group.item))
         XCTAssertTrue(dock.setCompositionFraction(0.61, for: group.id))
+        XCTAssertTrue(dock.setMemberTitleHidden(true, for: .tab(editor.id), in: group.id))
+        XCTAssertTrue(dock.setMemberTitleHidden(true, for: .files, in: group.id))
+
+        func offscreenWindow() -> NSWindow {
+            let window = NSWindow(contentRect: .init(x: -2200, y: -2200, width: 900, height: 640),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+
+        func realShell(in window: NSWindow, owner: WorkspaceWindowModel, project: Project,
+                       tab: PaneTab, marker: String) async throws -> Int32 {
+            guard case .session(let session) = tab.content else { throw WorkspaceError.notFound }
+            let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
+            let host = NSHostingView(rootView: ContentView(manager: owner))
+            host.sizingOptions = []
+            owner.attach(to: window)
+            window.contentView = host
+            window.orderBack(nil)
+            project.activateVisibleDockBody(.tab(tab.id), in: group.id)
+            let surface = session.surface
+            let clock = ContinuousClock()
+            let ready = clock.now + .seconds(10)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if surface.superview is TerminalContainerView,
+                   surface.window === window, !surface.bounds.isEmpty, session.shellPid != nil { break }
+                try await Task.sleep(for: .milliseconds(25))
+            } while clock.now < ready
+            XCTAssertTrue(surface.superview is TerminalContainerView, "The stacked shell must mount in its visible pane")
+            _ = try XCTUnwrap(session.shellPid)
+            // Ghostty reports the login process before its interactive shell has a prompt.
+            let promptDeadline = clock.now + .seconds(10)
+            var hasPrompt = false
+            repeat {
+                let output = await TerminalHistorySerializer.previewText(from: surface, maxLines: 8, maxColumns: 120)
+                if let last = output?.trimmingCharacters(in: .whitespacesAndNewlines).last,
+                   "%$#".contains(last) { hasPrompt = true; break }
+                try await Task.sleep(for: .milliseconds(25))
+            } while clock.now < promptDeadline
+            XCTAssertTrue(hasPrompt, "\(marker): native shell must display its prompt")
+            guard hasPrompt else { throw WorkspaceError.timedOut }
+            XCTAssertTrue(window.makeFirstResponder(surface))
+            let responder = try XCTUnwrap(window.firstResponder as? BaileyTerminalView)
+            XCTAssertTrue(responder === surface)
+            let receipt = directory.appendingPathComponent(marker)
+            responder.paste(text: "HISTFILE=/dev/null; printf '%s' $$ > '\(receipt.path)'")
+            let enter = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ))
+            responder.keyDown(with: enter)
+            let done = clock.now + .seconds(10)
+            repeat {
+                if let value = try? String(contentsOf: receipt, encoding: .utf8), let pid = Int32(value), pid > 1 {
+                    return pid
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            } while clock.now < done
+            XCTFail("\(marker): the active shell did not acknowledge the command")
+            throw WorkspaceError.timedOut
+        }
+
+        let originalWindow = offscreenWindow()
+        let reopenedWindow = offscreenWindow()
+        defer {
+            originalWindow.contentView = nil
+            reopenedWindow.contentView = nil
+            originalWindow.close()
+            reopenedWindow.close()
+        }
+        let originalPID = try await realShell(in: originalWindow, owner: owner, project: project,
+                                              tab: shell, marker: "before-reopen.pid")
         project.selectTab(editor.id)
         let captured = owner.makeWindowSnapshot()
         let bytes = try JSONEncoder().encode(captured.snapshot)
@@ -51,13 +128,17 @@ final class SessionStoreTests: XCTestCase {
         let restored = try XCTUnwrap(restoredOwner.selectedProject)
         let restoredGroup = try XCTUnwrap(restored.dock.composition(containing: .files))
         XCTAssertEqual(restoredGroup.id, group.id)
-        XCTAssertEqual(restoredGroup.axis, .vertical)
         XCTAssertEqual(restoredGroup.fraction, 0.61)
         let newEditor = try XCTUnwrap(restored.tabs.first { if case .file = $0.content { true } else { false } })
         let newShell = try XCTUnwrap(restored.tabs.first { if case .session = $0.content { true } else { false } })
         XCTAssertNotEqual(newEditor.id, editor.id)
         XCTAssertNotEqual(newShell.id, shell.id)
         XCTAssertEqual(restoredGroup.members, [.tab(newEditor.id), .files, .tab(newShell.id)])
+        XCTAssertEqual(restoredGroup.hiddenTitles, [.tab(newEditor.id), .files])
+        let resaved = restoredOwner.makeWindowSnapshot().snapshot
+        let record = try XCTUnwrap(resaved.projects[0].groups.flatMap { $0.workCompositions ?? [] }.first)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["id", "members", "fraction", "hiddenTitles"])
         XCTAssertTrue(restored.focusedTab === newEditor)
         XCTAssertNil(restoredOwner.projects[1].dock.composition(containing: .files))
         XCTAssertEqual(restoredOwner.projects[1].dock.group(containing: .files)?.id, owner.dockLayout.root.group(containing: .files)?.id)
@@ -65,18 +146,21 @@ final class SessionStoreTests: XCTestCase {
         try await fresh.waitForText()
         XCTAssertEqual(fresh.path, path.path)
         XCTAssertEqual(fresh.text, "a.txt fixture\n")
+        let newPID = try await realShell(in: reopenedWindow, owner: restoredOwner, project: restored,
+                                         tab: newShell, marker: "after-reopen.pid")
+        XCTAssertNotEqual(originalPID, newPID, "Reopening creates a new live process, not an old terminal replay")
     }
 
     func testWorkCompositionSkipsInvalidSavedReferencesWithoutRenumberingUnrelatedTabs() throws {
         let owner = workspaceApplication.makeWindow()
         defer { owner.windowClosed() }
-        let target = try XCTUnwrap(owner.dockLayout.root.groups.first(where: { $0.items.isEmpty }))
+        let target = try XCTUnwrap(owner.dockLayout.root.groups.first(where: { $0.isVacant }))
         let first = UUID(), second = UUID()
         let saved = DockSavedGroup(id: target.id, items: [.composition(first), .composition(second)],
             selected: .composition(first), workCompositions: [
                 .init(id: first, members: [.tab(-1), .tab(0), .tab(1), .tab(1), .files, .composition(second)],
-                      axis: .vertical, fraction: 0.4),
-                .init(id: second, members: [.tab(0), .tab(2), .git], axis: .horizontal, fraction: 2),
+                      fraction: 0.4),
+                .init(id: second, members: [.tab(0), .tab(2), .git], fraction: 2),
             ])
         let snapshot = SessionSnapshot(projects: [
             .init(customDirectory: "/fixture/model",
@@ -90,11 +174,12 @@ final class SessionStoreTests: XCTestCase {
         let project = try XCTUnwrap(owner.selectedProject)
         let composition = try XCTUnwrap(project.dock.composition(containing: .files))
         XCTAssertEqual(composition.id, first)
-        XCTAssertEqual(composition.members, [.tab(project.tabs[1].id), .files])
+        XCTAssertEqual(composition.members, [.tab(project.tabs[0].id), .tab(project.tabs[1].id), .files])
         XCTAssertNil(project.dock.composition(containing: .git))
-        XCTAssertNil(project.dock.composition(containing: .tab(project.tabs[0].id)))
         XCTAssertNil(project.dock.composition(containing: .tab(project.tabs[2].id)))
-        XCTAssertEqual(project.dock.workItemsInOrder.count, 3)
+        XCTAssertEqual(project.dock.workEntries.count, 2)
+        guard case .browser(let browser) = project.tabs[0].content else { return XCTFail("Expected browser") }
+        XCTAssertNil(browser.preparedWebView, "Restoring a saved stack does not eagerly start WebKit")
     }
 
     func testProjectCustomNameRoundTripsWithoutChangingIdentityOrTabs() throws {
@@ -767,6 +852,30 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(restored.projects.isEmpty)
     }
 
+    func testWindowWithoutProjectsOrBlankTabsRestoresLayoutAndGitFolders() throws {
+        let original = workspaceApplication.makeWindow()
+        let restored = workspaceApplication.makeWindow()
+        defer { original.windowClosed(); restored.windowClosed() }
+        let blank = try XCTUnwrap(original.dockLayout.root.groups.first { $0.isVacant }?.selected)
+        original.closeEmptyWorkspaceTab(blank)
+        original.showPanel(.plugins)
+        let folders: GitStatusModel.WorktreeFolderSnapshot = [
+            "local": ["/fixture/repository": ["Sources": .init(visible: [.unstaged], folded: [.unstaged])]]
+        ]
+        original.git.restoreWorktreeFolders(folders)
+        let saved = original.makeWindowSnapshot().snapshot
+        XCTAssertTrue(saved.projects.isEmpty)
+        XCTAssertNil(saved.spaces)
+        XCTAssertFalse(saved.layout.groups.contains(where: \.isVacant))
+        XCTAssertNotNil(saved.layout.group(containing: .plugins))
+        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(saved))
+
+        XCTAssertTrue(restored.restore(from: decoded, histories: [:]))
+        XCTAssertEqual(restored.dockLayout.root, saved.layout)
+        XCTAssertEqual(restored.git.worktreeFolderSnapshot, folders)
+        XCTAssertNil(restored.selectedProject)
+    }
+
     func testWindowSnapshotRestoresToolCompositionWithoutTemporaryMemberVisibility() throws {
         let owner = workspaceApplication.makeWindow()
         let restored = workspaceApplication.makeWindow()
@@ -774,7 +883,9 @@ final class SessionStoreTests: XCTestCase {
         let project = Project(customDirectory: "/fixture/composed-tools", layout: owner.dockLayout)
         owner.projects = [project]
         owner.selectProject(id: project.id)
-        XCTAssertTrue(project.dock.compose(.git, with: .files, axis: .vertical))
+        XCTAssertTrue(project.dock.compose(.git, with: .files))
+        let id = try XCTUnwrap(project.dock.composition(containing: .git)?.id)
+        XCTAssertTrue(project.dock.setMemberTitleHidden(true, for: .git, in: id))
         let composition = try XCTUnwrap(project.dock.composition(containing: .git))
         XCTAssertTrue(project.dock.setMemberCollapsed(.git, in: composition.id, collapsed: true))
         XCTAssertNil(restored.dockLayout.root.group(containing: .composition(composition.id)))
@@ -785,6 +896,7 @@ final class SessionStoreTests: XCTestCase {
         let dock = try XCTUnwrap(restored.selectedProject?.dock)
         let actual = try XCTUnwrap(dock.composition(containing: .files))
         XCTAssertEqual(actual, composition)
+        XCTAssertTrue(actual.isTitleHidden(.git))
         XCTAssertEqual(dock.group(containing: .git)?.items, [.composition(composition.id)])
         XCTAssertTrue(dock.isMemberVisible(.git))
         XCTAssertFalse(dock.isMemberCollapsed(.git, in: composition.id))
@@ -822,7 +934,7 @@ final class SessionStoreTests: XCTestCase {
                 let tab = try XCTUnwrap(project.tabs.first)
                 XCTAssertEqual(project.selectedTabID, tab.id)
                 let savedOrder = [project.tabs[2].id, tab.id, project.tabs[1].id]
-                XCTAssertEqual(project.dock.workItemsInOrder.compactMap(\.tabID), savedOrder)
+                XCTAssertEqual(project.dock.workEntries.compactMap { $0.id.tabID }, savedOrder)
                 XCTAssertEqual(project.tabsByRecency.map(\.id), project.tabs.map(\.id),
                                "Restore must not count transient construction as visits")
                 XCTAssertEqual(project.dock.root.groups.map(\.id), [left.id, right.id])
@@ -1188,7 +1300,7 @@ final class SessionStoreTests: XCTestCase {
 
         let ids = [UUID()]
         var seen = Set<UUID>()
-        let restored = placement.restore(tabIDs: ids, eligibleWork: [], seenCompositions: &seen)
+        let restored = placement.restore(tabIDs: ids, seenCompositions: &seen)
         XCTAssertEqual(restored.items, [.tab(ids[0])])
         XCTAssertEqual(restored.selected, .tab(ids[0]))
         XCTAssertEqual(decoded.windows.first?.layout, layout)
