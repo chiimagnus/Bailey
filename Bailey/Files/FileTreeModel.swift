@@ -975,13 +975,30 @@ final class FileTreeModel {
     }
 
     func toggle(_ item: Item) async {
-        guard item.isDirectory, let index = presentation.positions[item.path],
-              presentation.rows[index].isDirectory else { return }
+        guard item.isDirectory else { return }
+        await setExpanded(!isExpanded(item), paths: [item.path])
+    }
+
+    func disclosureDirectories(in paths: Set<String>) -> [Item] {
+        paths.compactMap { path in
+            guard let item = visibleItem(at: path), item.isDirectory else { return nil }
+            return item
+        }
+    }
+
+    func setExpanded(_ opening: Bool, paths: Set<String>) async {
+        let changed = paths.filter { path in
+            visibleItem(at: path)?.isDirectory == true && expanded.contains(path) != opening
+        }
+        guard !changed.isEmpty else { return }
         interactionRevision &+= 1
-        let opening = expanded.insert(item.path).inserted
-        if !opening { expanded.remove(item.path) }
-        // Publish the disclosure immediately, independently of listing latency.
-        presentation.rows[index].isExpanded = opening
+        if opening { expanded.formUnion(changed) }
+        else { expanded.subtract(changed) }
+        var visible = presentation
+        for path in changed {
+            if let index = visible.positions[path] { visible.rows[index].isExpanded = opening }
+        }
+        presentation = visible
         await rebuild()
     }
 

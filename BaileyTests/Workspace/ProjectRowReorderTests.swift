@@ -1,9 +1,29 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class ProjectRowReorderTests: XCTestCase {
     private let application = WorkspaceApplication()
+
+    func testTreeDisclosureNativeMenuOffersOnlyDirectionsThatChangeTheTargets() {
+        let expand = String(localized: "Expand Selected", table: "Sidebar")
+        let collapse = String(localized: "Collapse Selected", table: "Sidebar")
+        for (states, titles, expected) in [
+            ([false, true], [expand, collapse], [true, false]),
+            ([false, false], [expand], [true]),
+            ([true, true], [collapse], [false]),
+            ([], [], [])
+        ] {
+            var delivered: [Bool] = []
+            let menu = NSHostingMenu(rootView: TreeDisclosureMenu(states: states) { delivered.append($0) })
+            menu.update()
+            XCTAssertEqual(menu.items.map(\.title), titles)
+            for index in menu.items.indices { menu.performActionForItem(at: index) }
+            XCTAssertEqual(delivered, expected)
+        }
+    }
 
     func testProjectRowsPreviewAndCommitTheSameOrder() {
         let owner = application.makeWindow()

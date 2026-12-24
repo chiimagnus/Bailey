@@ -2712,6 +2712,114 @@ final class GitStatusModelTests: GitStatusFixture {
 
 @MainActor
 final class GitStatusProjectionTests: GitStatusFixture {
+    func testFolderBatchSpansSectionsAndHistoryWithoutMutatingGit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Disclosure fixture", email: "disclosure@invalid")
+        let replaced = root.appendingPathComponent("staged")
+        try Data("old file\n".utf8).write(to: replaced)
+        for args in [["add", "--", "staged"], ["commit", "-qm", "Original file"]] {
+            let result = GitCommandExecution.run(args, in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        try FileManager.default.removeItem(at: replaced)
+        for folder in ["staged", "目录"] {
+            let url = root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data("test\n".utf8).write(to: url.appendingPathComponent("item.txt"))
+        }
+        XCTAssertEqual(GitCommandExecution.run(["add", "--", "staged"], in: root.path).status, 0)
+        let status = GitCommandExecution.run(["status", "--porcelain=v1", "-z"], in: root.path)
+        XCTAssertEqual(status.status, 0, status.stderr)
+        let model = GitStatusModel()
+        model.setLocalFileEventsForeground(false)
+        model.sync(root: root.path)
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        let before = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertEqual(Set(before.navigation.filter(\.row.isDirectory).map(\.row.path)), ["staged", "目录"])
+        let overlapping = before.selections.filter { $0.path == "staged" }
+        XCTAssertEqual(Set(overlapping.map(\.isDirectory)), [true, false])
+        let oldFile = try XCTUnwrap(overlapping.first { !$0.isDirectory })
+        XCTAssertTrue(before.folders(in: [oldFile]).isEmpty)
+        model.selectAllChanges(visible: before.selections)
+        let selected = model.selectedChanges
+        let folders = before.folders(in: selected)
+        XCTAssertEqual(Set(folders.map(\.kind)), [.staged, .unstaged])
+        let keys = Set(folders.map { $0.kind.folderPrefix(in: model.repoRoot) + $0.row.path })
+        let history = GitStatusModel.historyFolderPrefix(model.repoRoot) + "commit:目录"
+        let stale = GitStatusModel.historyFolderPrefix("/other") + "commit:目录"
+        let notAFolder = GitStatusModel.ChangeSection.staged.folderPrefix(in: model.repoRoot) + "staged/item.txt"
+        let batch = keys.union([history, stale, notAFolder])
+        var writes = 0
+        model.onWorktreeFolderSnapshotChange = { writes += 1 }
+        model.toggleChangeFolder("staged", section: .staged)
+        model.setFolderExpansion(false, keys: batch)
+        XCTAssertEqual(model.collapsedFolders, keys.union([history]))
+        XCTAssertEqual(writes, 2)
+        let folded = model.displayChanges(mode: .tree, closed: [])
+        XCTAssertTrue(folded.navigation.filter(\.row.isDirectory).allSatisfy { !$0.row.isExpanded })
+        XCTAssertEqual(folded.navigation.compactMap(\.entry).map(\.path), ["staged"])
+        model.setFolderExpansion(false, keys: batch)
+        XCTAssertEqual(writes, 2)
+        model.setFolderExpansion(true, keys: keys)
+        XCTAssertEqual(writes, 3, "One batch publishes and persists once even across sections")
+        XCTAssertEqual(model.collapsedFolders, [history])
+        XCTAssertEqual(model.displayChanges(mode: .tree, closed: []).selections.keys, before.selections.keys)
+        XCTAssertEqual(model.selectedChanges, selected)
+        let after = GitCommandExecution.run(["status", "--porcelain=v1", "-z"], in: root.path)
+        XCTAssertEqual(after.status, 0, after.stderr)
+        XCTAssertEqual(after.stdout, status.stdout)
+    }
+
+    func testCollapsingLargeGraphSelectionCancelsInflightAndQueuedReads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try initializeGitFixture(in: root, name: "Batch history", email: "history@invalid")
+        for index in 0..<12 {
+            let result = GitCommandExecution.run(["commit", "--allow-empty", "-qm", "Commit \(index)"], in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        let backend = SuspendedGitStatusBackend(delay: .seconds(20),
+            passthrough: DiscardRemoteWorkspaceFixture(), blockedSubcommand: "show")
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:batch-disclosure")
+        try await wait { model.hasCurrentHistory && !model.isRefreshing }
+        let ids = Set(model.recentCommits.map(\.id))
+        XCTAssertEqual(ids.count, 12)
+        model.expandedCommitIDs = ids
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while await backend.counts().started < 4 && .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let started = await backend.counts()
+        XCTAssertEqual(started.running, 4)
+        XCTAssertEqual(model.historicalFilesByOID.count, 4)
+        model.expandedCommitIDs.removeAll()
+        while await backend.counts().running != 0 && .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let ended = await backend.counts()
+        XCTAssertEqual(ended.running, 0)
+        XCTAssertEqual(ended.cancelled, 4)
+        XCTAssertEqual(ended.started, 4)
+        model.loadExpandedHistoryFiles()
+        XCTAssertTrue(model.historicalFilesByOID.isEmpty)
+        model.expandedCommitIDs = [try XCTUnwrap(model.recentCommits.last?.id)]
+        XCTAssertEqual(model.historicalFilesByOID.count, 1, "Re-expansion must not revive the cancelled queue")
+        model.releaseHistoryDetails()
+
+        let local = GitStatusModel()
+        local.setLocalFileEventsForeground(false)
+        local.sync(root: root.path)
+        try await wait { local.hasCurrentHistory && !local.isRefreshing }
+        XCTAssertEqual(Set(local.recentCommits.map(\.id)), ids)
+        local.expandedCommitIDs = ids
+        try await wait { local.recentCommits.allSatisfy { local.historicalFiles(for: $0) == [] } }
+        XCTAssertEqual(Set(local.historicalFilesByOID.keys), ids, "Pending reads must advance past the first batch")
+    }
+
     func testRemoteURLParserUsesFetchAddressesAndSupportsCRLF() {
         let output = """
         origin\thttps://github.com/team/repo.git (fetch)

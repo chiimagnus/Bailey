@@ -140,7 +140,7 @@ struct RecentCommitsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding private var expandedCommitIDs: Set<String>
     private let readCollapsedFolders: () -> Set<String>
-    private let toggleFolder: (String) -> Void
+    private let setFolderExpansion: (Bool, Set<String>) -> Void
     @State private var requestedLastCommit: String?
     @State private var viewportWidth: CGFloat = 0
     @State private var displayCache = GraphDisplayCache()
@@ -235,7 +235,7 @@ struct RecentCommitsView: View {
         isBinaryFile: @escaping (Commit, Commit.FileChange) -> Bool,
         expandedCommitIDs: Binding<Set<String>>,
         collapsedFolders: @escaping () -> Set<String>,
-        toggleFolder: @escaping (String) -> Void,
+        setFolderExpansion: @escaping (Bool, Set<String>) -> Void,
         viewMode: GitViewMode,
         fontScale: CGFloat,
         hasMoreCommits: Bool,
@@ -293,7 +293,7 @@ struct RecentCommitsView: View {
         self.isBinaryFile = isBinaryFile
         _expandedCommitIDs = expandedCommitIDs
         self.readCollapsedFolders = collapsedFolders
-        self.toggleFolder = toggleFolder
+        self.setFolderExpansion = setFolderExpansion
         self.viewMode = viewMode
         self.fontScale = fontScale
         self.hasMoreCommits = hasMoreCommits
@@ -452,6 +452,11 @@ struct RecentCommitsView: View {
         .tint(Color(nsColor: currentTheme.accentNSColor))
     }
 
+    nonisolated struct GraphDisclosure: Hashable, Sendable {
+        let commitID: String
+        var folderKey: String? = nil
+    }
+
     nonisolated struct GraphRow: Identifiable, Sendable {
         enum Content: Sendable {
             case commit(expanded: Bool)
@@ -504,10 +509,11 @@ struct RecentCommitsView: View {
             }
         }
 
-        var isExpandable: Bool {
+        func disclosure(in commit: Commit) -> GraphDisclosure? {
             switch content {
-            case .commit, .folder: true
-            default: false
+            case .commit: GraphDisclosure(commitID: commit.id)
+            case .folder(_, let key): GraphDisclosure(commitID: commit.id, folderKey: key)
+            default: nil
             }
         }
     }
@@ -634,6 +640,14 @@ struct RecentCommitsView: View {
             let key: GraphDisplayKey
             let display: GraphDisplay
             let layout: CommitGraphLayout
+
+            func disclosures(in ids: Set<String>) -> Set<GraphDisclosure> {
+                Set(ids.compactMap { id in
+                    guard let position = display.positions[id] else { return nil }
+                    let row = display.navigation[position.navigationIndex]
+                    return row.disclosure(in: key.commits[row.commitIndex])
+                })
+            }
         }
 
         private var cached: Presentation?
@@ -957,15 +971,18 @@ struct RecentCommitsView: View {
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                 if height > 0 { messageRowHeights[commit.hash] = height }
             }
-        case .folder(let node, let key):
+        case .folder(let node, _):
             TreeFolderRow(
                 row: node, scale: fontScale, leadingInset: inset,
-                focusRing: isFocusedRow(row.id), isSelected: selection.ids.contains(row.id),
+                focusRing: isFocusedRow(row.id), contextRing: contextRowID == row.id,
+                isSelected: selection.ids.contains(row.id),
                 listActive: listFocused
             ) {
-                if !selectRow(row.id) { toggleFolder(key) }
+                if !selectRow(row.id) { activate(row, commit: commit) }
             }
             .background { fileRails(layout.bottomRails, spacing: spacing) }
+            .background { contextTarget(for: row.id) }
+            .contextMenu { disclosureMenu(for: row.id) }
         case .historicalFile(let file, let node, let showDirectory):
             changedFile(file, row: node, in: commit, showDirectory: showDirectory, inset: inset)
                 .background { fileRails(layout.bottomRails, spacing: spacing) }
@@ -1110,20 +1127,49 @@ struct RecentCommitsView: View {
         )
     }
 
-    private func isRequestedExpanded(_ row: GraphRow, commit: Commit) -> Bool {
-        switch row.content {
-        case .commit: expandedCommitIDs.contains(commit.id)
-        case .folder(_, let key): !readCollapsedFolders().contains(key)
-        default: false
+    private func applyDisclosure(_ expanded: Bool, to targets: Set<GraphDisclosure>) {
+        guard isCurrentTarget(), !targets.isEmpty else { return }
+        let live = targets.count > 1 ? Set(commits.map(\.id)) : nil
+        var commitIDs: Set<String> = []
+        var folders: Set<String> = []
+        for target in targets where live?.contains(target.commitID)
+            ?? commits.contains(where: { $0.id == target.commitID }) {
+            if let key = target.folderKey {
+                if viewMode == .tree, expandedCommitIDs.contains(target.commitID) {
+                    folders.insert(key)
+                }
+            } else {
+                commitIDs.insert(target.commitID)
+            }
         }
+        if !folders.isEmpty { setFolderExpansion(expanded, folders) }
+        let next = expanded ? expandedCommitIDs.union(commitIDs) : expandedCommitIDs.subtracting(commitIDs)
+        if next != expandedCommitIDs { expandedCommitIDs = next }
+    }
+
+    private func disclosureMenu(for id: String) -> TreeDisclosureMenu {
+        let ids = TreeDisclosure.targets(at: id, in: selection.ids)
+        let targets = graphPresentation?.disclosures(in: ids) ?? []
+        let collapsed = readCollapsedFolders()
+        return TreeDisclosureMenu(states: targets.map { target in
+            target.folderKey.map { !collapsed.contains($0) } ?? expandedCommitIDs.contains(target.commitID)
+        }) { expanded in
+            guard let presentation = graphPresentation,
+                  presentation.disclosures(in: ids) == targets else { return }
+            applyDisclosure(expanded, to: targets)
+        }
+    }
+
+    private func isRequestedExpanded(_ target: GraphDisclosure) -> Bool {
+        target.folderKey.map { !readCollapsedFolders().contains($0) } ?? expandedCommitIDs.contains(target.commitID)
     }
 
     private func activate(_ row: GraphRow, commit: Commit) {
         switch row.content {
-        case .commit:
-            toggle(commit)
-        case .folder(_, let key):
-            toggleFolder(key)
+        case .commit, .folder:
+            if let target = row.disclosure(in: commit) {
+                applyDisclosure(!isRequestedExpanded(target), to: [target])
+            }
         case .historicalFile(let file, _, _):
             openDiff(commit, file)
         case .worktreeFile(let worktree, let entry, _, _, let staged, _):
@@ -1178,12 +1224,18 @@ struct RecentCommitsView: View {
                     layout: presentation.layout
                   ) else { return false }
             moveKeyboardCursor(to: commitRowID(next), direction: event.keyCode == 125 ? 1 : -1)
-            if commits.contains(where: { $0.id == next.id }) {
-                expandedCommitIDs.insert(next.id)
-            }
+            applyDisclosure(true, to: [GraphDisclosure(commitID: next.id)])
             return true
         }
         let extending = event.modifierFlags.contains(.shift)
+        if !extending, let batch = TreeDisclosure.keyboardBatch(event.keyCode, cursor: focusedRowID,
+                                                               selection: selection.ids) {
+            let targets = presentation.disclosures(in: batch.targets)
+            if !targets.isEmpty {
+                applyDisclosure(batch.expanded, to: targets)
+                return true
+            }
+        }
         switch event.keyCode {
         case 125, 126: // Down / Up: Shift extends the selection, plain arrows move focus only.
             let start = current ?? (event.keyCode == 125 ? -1 : rows.count)
@@ -1203,8 +1255,8 @@ struct RecentCommitsView: View {
             guard !extending, let current else { return false }
             let row = rows[current]
             let commit = presentation.key.commits[row.commitIndex]
-            if row.isExpandable && !isRequestedExpanded(row, commit: commit) {
-                activate(row, commit: commit)
+            if let target = row.disclosure(in: commit), !isRequestedExpanded(target) {
+                applyDisclosure(true, to: [target])
             } else if rows.indices.contains(current + 1), rows[current + 1].parent == row.id {
                 moveKeyboardCursor(to: rows[current + 1].id, direction: 1)
             } else { return false }
@@ -1212,8 +1264,8 @@ struct RecentCommitsView: View {
             guard !extending, let current else { return false }
             let row = rows[current]
             let commit = presentation.key.commits[row.commitIndex]
-            if row.isExpandable && isRequestedExpanded(row, commit: commit) {
-                activate(row, commit: commit)
+            if let target = row.disclosure(in: commit), isRequestedExpanded(target) {
+                applyDisclosure(false, to: [target])
             } else if let parent = row.parent {
                 moveKeyboardCursor(to: parent, direction: -1)
             } else { return false }
@@ -1260,7 +1312,9 @@ struct RecentCommitsView: View {
 
     private func selectAndToggle(_ commit: Commit) {
         let isRealCommit = commit.stash == nil && commit.worktree == nil
-        if !selectRow(commitRowID(commit), commit: isRealCommit) { toggle(commit) }
+        if !selectRow(commitRowID(commit), commit: isRealCommit) {
+            applyDisclosure(!expandedCommitIDs.contains(commit.id), to: [GraphDisclosure(commitID: commit.id)])
+        }
     }
 
     private var selectedHistoryCommits: [Commit] {
@@ -1271,13 +1325,6 @@ struct RecentCommitsView: View {
 
     private func isMultipleSelection(for id: String) -> Bool {
         selection.ids.count > 1 && selection.ids.contains(id)
-    }
-
-    private func toggle(_ commit: Commit) {
-        guard commits.contains(where: { $0.id == commit.id }) else { return }
-        if !expandedCommitIDs.insert(commit.id).inserted {
-            expandedCommitIDs.remove(commit.id)
-        }
     }
 
     static func nodeHelp(_ commit: Commit, inHeadHistory: Bool) -> String {
@@ -1449,13 +1496,9 @@ struct RecentCommitsView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { selectAndToggle(commit) }
-        if commit.worktree == nil {
-            content
-                .background { contextTarget(for: id) }
-                .contextMenu { commitContextMenu(commit) }
-        } else {
-            content
-        }
+        content
+            .background { contextTarget(for: id) }
+            .contextMenu { commitContextMenu(commit) }
     }
 
     private func graphNodeButton(
@@ -1482,6 +1525,7 @@ struct RecentCommitsView: View {
 
     @ViewBuilder
     private func commitContextMenu(_ commit: Commit) -> some View {
+        disclosureMenu(for: commitRowID(commit))
         if isMultipleSelection(for: commitRowID(commit)) {
             multipleSelectionMenu()
         } else if let stash = commit.stash {
@@ -1717,6 +1761,7 @@ struct RecentCommitsView: View {
             contextTarget(for: commitRowID(commit))
         }
         .contextMenu {
+            disclosureMenu(for: commitRowID(commit))
             if isMultipleSelection(for: commitRowID(commit)) {
                 multipleSelectionMenu()
             } else if let head = commit.references.first(where: { $0.kind == .detachedHead }) {
@@ -1790,6 +1835,7 @@ struct RecentCommitsView: View {
             contextTarget(for: commitRowID(commit))
         }
         .contextMenu {
+            disclosureMenu(for: commitRowID(commit))
             if isMultipleSelection(for: commitRowID(commit)) {
                 multipleSelectionMenu()
             } else {
@@ -1847,7 +1893,10 @@ struct RecentCommitsView: View {
                 if isMultipleSelection(for: commitRowID(commit)) {
                     referencesMenu
                         .background { contextTarget(for: commitRowID(commit)) }
-                        .contextMenu { multipleSelectionMenu() }
+                        .contextMenu {
+                            disclosureMenu(for: commitRowID(commit))
+                            multipleSelectionMenu()
+                        }
                 } else {
                     referencesMenu
                 }
@@ -1914,6 +1963,7 @@ struct RecentCommitsView: View {
             contextTarget(for: commitRowID(commit))
         }
         .contextMenu {
+            disclosureMenu(for: commitRowID(commit))
             if isMultipleSelection(for: commitRowID(commit)) {
                 multipleSelectionMenu()
             } else {
@@ -2076,6 +2126,8 @@ struct RecentCommitsView: View {
                 if !selectRow(id) { openWorktreeDiff(worktree, entry, staged) }
             }
         ) { _ in EmptyView() }
+        .background { if isMultipleSelection(for: id) { contextTarget(for: id) } }
+        .contextMenu { if isMultipleSelection(for: id) { disclosureMenu(for: id) } }
     }
 
     @ViewBuilder
@@ -2099,11 +2151,13 @@ struct RecentCommitsView: View {
                 if !selectRow(id) { openDiff(commit, file) }
             }
         ) { _ in EmptyView() }
-        if file.status != "D" && commit.stash == nil {
+        let hasFileActions = file.status != "D" && commit.stash == nil
+        if hasFileActions || isMultipleSelection(for: id) {
             content
                 .background { contextTarget(for: id) }
                 .contextMenu {
-                    if !isMultipleSelection(for: id) {
+                    disclosureMenu(for: id)
+                    if hasFileActions && !isMultipleSelection(for: id) {
                         Button(String(localized: "Open File", table: "Sidebar")) {
                             fileAction(commit, file, .workingFile(.open))
                         }

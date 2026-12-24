@@ -92,7 +92,7 @@ struct ProjectRootSelection {
         if let anchor, !valid.contains(anchor) { self.anchor = nil }
     }
 
-    func contextIDs(for id: UUID) -> Set<UUID> { ids.contains(id) ? ids : [id] }
+    func contextIDs(for id: UUID) -> Set<UUID> { TreeDisclosure.targets(at: id, in: ids) }
 }
 
 /// One scroll viewport and one keyboard responder for roots and all descendants.
@@ -488,6 +488,14 @@ struct ProjectFilesPanel: View {
             return keyboardActions(for: project).handleKey(event, focusParentRoot: { focusRoot(project) })
         }
         guard modifiers.isEmpty else { return false }
+        if let batch = TreeDisclosure.keyboardBatch(event.keyCode, cursor: project.id,
+                                                    selection: rootSelection.ids) {
+            for target in projects where batch.targets.contains(target.id)
+                && (target.filesRootExpanded == true) != batch.expanded {
+                target.filesRootExpanded = batch.expanded
+            }
+            return true
+        }
         switch event.keyCode {
         case 124:
             if project.filesRootExpanded != true { project.filesRootExpanded = true }
@@ -672,10 +680,17 @@ private struct ProjectRootMenu: View {
                 Task { await newFolder() }
             }
             .keyboardShortcut(settings.shortcut(for: .newFolder, allowingScopedOverrides: true))
-            Button(project.filesRootExpanded == true
-                   ? String(localized: "Collapse Project", table: "Sidebar")
-                   : String(localized: "Expand Project", table: "Sidebar")) {
-                project.filesRootExpanded = project.filesRootExpanded != true
+        }
+        let identities = projects.map { $0.panelContext.identity }
+        TreeDisclosureMenu(states: projects.map { $0.filesRootExpanded == true },
+            singleTitles: (String(localized: "Expand Project", table: "Sidebar"),
+                           String(localized: "Collapse Project", table: "Sidebar"))
+        ) { expanded in
+            guard !manager.isClosed, zip(projects, identities).allSatisfy({ project, identity in
+                project.matchesPanelTarget(identity) && manager.displayedProjects.contains { $0 === project }
+            }) else { return }
+            for project in projects where (project.filesRootExpanded == true) != expanded {
+                project.filesRootExpanded = expanded
             }
         }
         if !paths.revealablePaths().isEmpty {

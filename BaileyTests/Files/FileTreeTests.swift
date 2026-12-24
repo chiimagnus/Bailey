@@ -3788,6 +3788,54 @@ final class FileTreeProjectionTests: FileTreeFixture {
 
 @MainActor
 final class FileTreeSelectionTests: FileTreeFixture {
+    func testDisclosureArrowsApplyOneDirectionToTheMixedSelection() async throws {
+        let first = fixture.appendingPathComponent("alpha")
+        let second = fixture.appendingPathComponent("目录")
+        let outside = fixture.appendingPathComponent("outside")
+        let leaf = fixture.appendingPathComponent("readme.txt")
+        for directory in [first, second, outside] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data().write(to: directory.appendingPathComponent("child.txt"))
+        }
+        try Data().write(to: leaf)
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: fixture.path, backend: backend)
+        let firstRow = try XCTUnwrap(tree.visibleItem(at: first.path))
+        let secondRow = try XCTUnwrap(tree.visibleItem(at: second.path))
+        let fileRow = try XCTUnwrap(tree.visibleItem(at: leaf.path))
+        await tree.toggle(firstRow)
+        tree.select(firstRow)
+        tree.select(secondRow, toggling: true)
+        tree.select(fileRow, toggling: true)
+        let actions = FileTreeKeyboardActions(model: tree, sshHost: nil, isAvailable: { true },
+            isCurrent: { true }, activateTarget: { true }, openFile: { _, _ in XCTFail("Disclosing must not open files") },
+            canPasteFiles: { false }, onCommand: { _ in XCTFail("Disclosing must not mutate files") })
+        func press(_ keyCode: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: keyCode))
+            XCTAssertTrue(actions.handleKey(event, focusParentRoot: { XCTFail("Batch must not move the cursor") }))
+        }
+
+        XCTAssertTrue(tree.isExpanded(firstRow))
+        XCTAssertFalse(tree.isExpanded(secondRow))
+        try press(124)
+        try await waitForCondition("Both selected directories should show their children") {
+            [first, second].allSatisfy { tree.visibleItem(at: $0.appendingPathComponent("child.txt").path) != nil }
+        }
+        let opened = await backend.lastBatch
+        XCTAssertEqual(opened, [second.path])
+        try press(123)
+        try await waitForCondition("Both selected directories should hide their children") {
+            [first, second].allSatisfy { tree.visibleItem(at: $0.appendingPathComponent("child.txt").path) == nil }
+        }
+        XCTAssertEqual(tree.selectedPaths, [first.path, second.path, leaf.path])
+        XCTAssertEqual(tree.selectedPath, leaf.path)
+        let requests = await backend.requests
+        XCTAssertNil(requests[outside.path])
+    }
+
     func testAutomaticFileRevealCannotReplaceNewerManualMultiSelection() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

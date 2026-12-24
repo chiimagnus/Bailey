@@ -1472,6 +1472,22 @@ final class GitPanelVisibilityTests: XCTestCase {
             return frame.intersection(viewport).height > 4
         }
         XCTAssertTrue(window.firstResponder === original)
+
+        try press("\u{F700}", keyCode: 126)
+        original.selectAll(nil)
+        try press("\u{F703}", keyCode: 124)
+        let commits = manager.git.recentCommits
+        let heads = Set(commits.map(\.id))
+        try await settle("Right must open all selected commits and load their real details") {
+            manager.git.expandedCommitIDs == heads
+                && commits.allSatisfy { manager.git.historicalFiles(for: $0)?.map(\.path) == ["input.txt"] }
+        }
+        try press("\u{F702}", keyCode: 123)
+        try await settle("Left must fold the same selection and release the details") {
+            manager.git.expandedCommitIDs.isEmpty && manager.git.historicalFilesByOID.isEmpty
+                && find(from: host) { attribute($0, "accessibilityIdentifier") as? String == "bailey.git.history.file" } == nil
+        }
+        XCTAssertTrue(window.firstResponder === original)
     }
 
     func testFoldedGitPanelRetainsNativeGraphWithoutStartingSSHPolls() async throws {
@@ -2466,6 +2482,34 @@ final class GitPanelVisibilityTests: XCTestCase {
                     XCTAssertEqual(model.changeCursor, key)
                     XCTAssertTrue(model.selectedChanges.isEmpty)
                     XCTAssertEqual(opened, 0)
+                }
+                if mode == .tree {
+                    let folderKeys = display.selections.filter(\.isDirectory)
+                    let folderPaths = Set(folderKeys.map(\.path))
+                    for (index, key) in folderKeys.enumerated() {
+                        model.selectChange(key, visible: display.selections, toggling: index > 0)
+                    }
+                    func press(_ keyCode: UInt16) throws {
+                        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                            context: nil, characters: "", charactersIgnoringModifiers: "",
+                            isARepeat: false, keyCode: keyCode))
+                        XCTAssertTrue(keyboard.onKeyDown(event))
+                    }
+                    try press(123)
+                    try await wait("Closing Changes folders should hide every selected subtree") {
+                        let rows = model.displayChanges(mode: .tree, closed: []).navigation
+                        return rows.count == folderKeys.count && Set(rows.map(\.row.path)) == folderPaths
+                            && rows.allSatisfy { !$0.row.isExpanded }
+                    }
+                    try press(124)
+                    try await wait("Opening Changes folders should restore all staged and unstaged rows") {
+                        model.displayChanges(mode: .tree, closed: []).selections.keys == display.selections.keys
+                    }
+                    XCTAssertEqual(model.selectedChanges, Set(folderKeys))
+                    XCTAssertTrue(window.firstResponder === keyboard)
+                    XCTAssertEqual(opened, 0)
+                    model.clearChangeSelection()
                 }
                 XCTAssertTrue(views(host).contains { $0 === scroll })
             }

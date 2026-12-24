@@ -27,6 +27,23 @@ final class GitGraphPresentationTests: XCTestCase {
         return try XCTUnwrap(prepared)
     }
 
+    func testMixedDisclosureTargetsKeepCommitAndDirectoryIdentitiesAndIgnoreFiles() async throws {
+        let commits = [commit("head", parents: ["base"]), commit("base")]
+        let input = key(commits, expanded: ["head"], historicalFiles: ["head": .loaded([
+            .init(status: "M", path: "目录/item.txt", originalPath: nil)
+        ])])
+        let cache = try await prepare(input)
+        let presentation = try XCTUnwrap(cache.presentation(for: input))
+        let rows = presentation.display.navigation
+        XCTAssertEqual(rows.count, 4)
+        let directoryKey = GitStatusModel.historyFolderPrefix("/repo") + "head:目录"
+        let selection = Set(rows.dropFirst().map(\.id))
+        XCTAssertEqual(presentation.disclosures(in: selection.union(["stale"])), [
+            .init(commitID: "head", folderKey: directoryKey), .init(commitID: "base")
+        ])
+        XCTAssertEqual(presentation.disclosures(in: [try XCTUnwrap(rows.first).id]), [.init(commitID: "head")])
+    }
+
     func testGraphKeepsCompleteRenderedSnapshotUntilSameRepositoryUpdateIsReady() async throws {
         let commits = [commit("head", parents: ["base"]), commit("base")]
         let initial = key(commits)
