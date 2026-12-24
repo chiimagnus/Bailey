@@ -89,7 +89,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertEqual(app.windows.count, 2)
         XCTAssertTrue(app.buttons.matching(identifier: "bailey.emptyState.addFolder").count >= 2)
 
-        app.typeKey("w", modifierFlags: .command)
+        app.windows.firstMatch.buttons["_XCUI:CloseWindow"].click()
         let oneWindow = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "count == 1"), object: app.windows
         )
@@ -123,10 +123,11 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertTrue(tab.exists && owner.exists)
         if sheet.exists { app.typeKey(XCUIKeyboardKey.escape, modifierFlags: []) }
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.state, .runningForeground, "Bailey Dev must own the keyboard after dismissing its sheet")
 
         app.typeKey(",", modifierFlags: .command)
         let settings = WorkspaceUITestSupport.settingsContent(in: app)
-        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        XCTAssertTrue(settings.waitForExistence(timeout: 12), owner.debugDescription)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
         XCTAssertTrue(tab.exists && owner.exists)
@@ -134,12 +135,21 @@ final class WorkspaceWindowsUITests: XCTestCase {
         app.typeKey("n", modifierFlags: [.command, .shift])
         let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 12))
-        app.menuBarItems["File"].click()
-        let fileMenu = app.menuBarItems["File"]
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Open File…", in: fileMenu).exists,
-                      "After Settings closes, Bailey's other commands must remain in the native File menu")
-        fileMenu.menuItems["Close"].click()
-        XCTAssertTrue(empty.waitForNonExistence(timeout: 10))
+        let emptyWindow = app.windows.matching(identifier: empty.identifier).firstMatch
+        let blank = emptyWindow.buttons["bailey.tab.blank"]
+        XCTAssertTrue(blank.waitForExistence(timeout: 10))
+        app.typeKey("o", modifierFlags: .command)
+        let emptyPicker = emptyWindow.sheets.firstMatch
+        XCTAssertTrue(emptyPicker.waitForExistence(timeout: 10), "Open File must work without a project")
+        XCTAssertFalse(owner.sheets.firstMatch.exists)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(emptyPicker.waitForNonExistence(timeout: 10))
+        try WorkspaceUITestSupport.visibleDockTabPoint(blank, id: "bailey.tab.blank", in: emptyWindow).click()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(blank.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(emptyWindow.exists, "Close acts on the active Dock target before the window")
+        emptyWindow.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(emptyWindow.waitForNonExistence(timeout: 10))
         XCTAssertTrue(tab.exists && owner.exists)
 
         try WorkspaceUITestSupport.clickVisible(tab, in: owner)

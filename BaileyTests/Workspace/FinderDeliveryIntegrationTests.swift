@@ -37,13 +37,18 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         let other = try XCTUnwrap(window.selectedProject)
         let intendedSpace = try XCTUnwrap(window.addSpace(named: "Empty"))
         window.selectSpace(intendedSpace)
-        XCTAssertEqual(window.openExternalLocalItems([elsewhere, incoming]), [incoming])
+        XCTAssertTrue(window.openExternalLocalItems([elsewhere, incoming]).isEmpty)
         XCTAssertTrue(other.tabs.isEmpty)
-        window.selectSpace(intendedSpace)
-        XCTAssertTrue(window.openExternalLocalItems([current, elsewhere, incoming]).isEmpty)
+        XCTAssertEqual(window.selectedSpaceID, intendedSpace)
+        XCTAssertTrue(window.activeTabWorkspace === window.windowTabs)
+        XCTAssertEqual(window.windowTabs.selectedTab?.content.title, incoming.lastPathComponent)
+
+        let another = current.appendingPathComponent("another.txt")
+        try "fixture".write(to: another, atomically: true, encoding: .utf8)
+        XCTAssertTrue(window.openExternalLocalItems([current, elsewhere, another]).isEmpty)
         XCTAssertEqual(window.selectedSpaceID, intendedSpace)
         XCTAssertEqual(window.selectedProject?.customDirectory, current.path)
-        XCTAssertEqual(window.selectedProject?.selectedTab?.content.title, incoming.lastPathComponent)
+        XCTAssertEqual(window.selectedProject?.selectedTab?.content.title, another.lastPathComponent)
         XCTAssertTrue(other.tabs.isEmpty)
     }
 
@@ -153,7 +158,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
 
         XCTAssertTrue(FinderWindowDrop.receive(
             [NSItemProvider(object: incoming as NSURL)], preferred: manager,
-            destination: (projectID: project.id, groupID: group.id)
+            destination: (workspaceID: project.id, groupID: group.id)
         ))
         try await wait { project.tabs.count == 1 }
         let tab = try XCTUnwrap(project.tabs.first)
@@ -192,7 +197,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         defer { window.close() }
         manager.attach(to: window)
 
-        let target = (projectID: project.id, groupID: left.id)
+        let target = (workspaceID: project.id, groupID: left.id)
         var responses: [Bool] = []
         self.workspaceApplication.openExternalFiles(Array(files[2...3]), preferred: manager, destination: target) {
             responses.append($0)
@@ -247,7 +252,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         manager.attach(to: window)
-        let destination = (projectID: first.id, groupID: empty.id)
+        let destination = (workspaceID: first.id, groupID: empty.id)
         XCTAssertTrue(FinderWindowDrop.receive(
             [NSItemProvider(object: firstFile as NSURL)],
             preferred: manager, destination: destination
@@ -353,7 +358,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         owner.addLocalFolders([directory])
         let project = try XCTUnwrap(receiver.selectedProject)
         let target = try XCTUnwrap(project.dock.group(containing: .files))
-        let destination = (projectID: project.id, groupID: target.id)
+        let destination = (workspaceID: project.id, groupID: target.id)
         let ownerProject = try XCTUnwrap(owner.selectedProject)
         ownerProject.openLocalFile(existing.path)
         let originalFile = try XCTUnwrap(ownerProject.selectedTab)
@@ -521,18 +526,15 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         defer { window.close() }
         owner.attach(to: window)
 
-        // The ordinary Finder contract must remain unchanged.
-        XCTAssertEqual(owner.openExternalLocalItems([config]), [config])
-        XCTAssertTrue(owner.projects.isEmpty)
         var replies: [Bool] = []
-        workspaceApplication.openExternalFiles([config], preferred: owner, openContainingFolderIfNeeded: true) {
+        workspaceApplication.openExternalFiles([config], preferred: owner) {
             replies.append($0)
         }
         XCTAssertEqual(replies, [true])
-        let project = try XCTUnwrap(owner.selectedProject)
-        XCTAssertEqual(project.customDirectory, root.path)
-        guard case .file(let file) = try XCTUnwrap(project.selectedTab).content else {
-            return XCTFail("The configuration must use an ordinary FileTab")
+        XCTAssertTrue(owner.projects.isEmpty)
+        XCTAssertNil(owner.selectedProject)
+        guard case .file(let file) = try XCTUnwrap(owner.windowTabs.selectedTab).content else {
+            return XCTFail("The configuration must use an ordinary window FileTab")
         }
         try await file.waitForText()
         XCTAssertEqual(file.text, "font-size = 19\n")
@@ -547,17 +549,48 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         otherWindow.isReleasedWhenClosed = false
         defer { otherWindow.close() }
         other.attach(to: otherWindow)
-        workspaceApplication.openExternalFiles([config], preferred: other, openContainingFolderIfNeeded: true) {
+        workspaceApplication.openExternalFiles([config], preferred: other) {
             replies.append($0)
         }
         XCTAssertEqual(replies, [true, true])
         XCTAssertTrue(other.projects.isEmpty, "A repeated open must not create a duplicate project or buffer")
-        XCTAssertEqual(project.tabs.count, 1)
+        XCTAssertEqual(owner.windowTabs.tabs.count, 1)
+        XCTAssertTrue(other.windowTabs.tabs.isEmpty)
         XCTAssertTrue(file.isDirty)
         XCTAssertEqual(file.text, "font-size = 21\n")
         await file.save()
         XCTAssertFalse(file.isDirty)
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), "font-size = 21\n")
+    }
+
+    func testWindowDockDestinationRejectsHiddenGroupsAndProjectSwitches() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("standalone.txt")
+        try "fixture".write(to: file, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let dock = manager.windowTabs.dock
+        let group = try XCTUnwrap(dock.root.group(containing: .git))
+        let target = (workspaceID: manager.windowTabs.id, groupID: group.id)
+        dock.toggleSide(.right)
+        XCTAssertTrue(dock.hiddenGroupIDs.contains(group.id))
+        XCTAssertEqual(manager.openExternalLocalItems([file], destination: target), [file])
+        XCTAssertTrue(manager.windowTabs.tabs.isEmpty)
+        dock.toggleSide(.right)
+        XCTAssertFalse(dock.hiddenGroupIDs.contains(group.id))
+
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        XCTAssertEqual(manager.openExternalLocalItems([file], destination: target), [file])
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertTrue(manager.windowTabs.tabs.isEmpty)
+        manager.showWindowTabs()
+        XCTAssertTrue(manager.openExternalLocalItems([file], destination: target).isEmpty)
+        let opened = try XCTUnwrap(manager.windowTabs.selectedTab)
+        XCTAssertEqual(manager.windowTabs.dock.group(containing: .tab(opened.id))?.id, group.id)
+        XCTAssertNil(manager.selectedProject)
     }
 
     func testExternalBatchRoutesToFileBuffersWithoutDuplication() async throws {

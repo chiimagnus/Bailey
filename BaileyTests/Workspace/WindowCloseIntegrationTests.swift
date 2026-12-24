@@ -71,6 +71,31 @@ private final class ModalFallbackWitness {
 final class WindowCloseIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testWindowCloseSavesAWindowDocumentParkedBehindAProject() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("window-note.txt")
+        try "on disk".write(to: url, atomically: true, encoding: .utf8)
+
+        let owner = workspaceApplication.makeWindow()
+        defer { owner.windowClosed() }
+        XCTAssertTrue(owner.openExternalLocalItems([url]).isEmpty)
+        guard case .file(let document) = try XCTUnwrap(owner.windowTabs.selectedTab).content else {
+            return XCTFail("Expected a local window document")
+        }
+        try await document.waitForText()
+        owner.addLocalFolders([directory])
+        XCTAssertNotNil(owner.selectedProject)
+        document.replaceFixtureText("save from the parked workspace")
+        document.refreshDirtyState()
+        XCTAssertTrue(owner.hasUnsavedEditorsInWindow)
+        let allowed = await owner.prepareForNativeClose()
+        XCTAssertTrue(allowed)
+        XCTAssertFalse(owner.hasUnsavedEditorsInWindow)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "save from the parked workspace")
+    }
+
     func testClosingACompositionRetainsTheEarlierSavedEditorAndLivePTYIfLaterDraftIsCancelled() async throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }

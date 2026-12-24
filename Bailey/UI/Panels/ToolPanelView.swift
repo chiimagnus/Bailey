@@ -182,9 +182,8 @@ struct ProjectFilesTarget {
 
     var isPresented: Bool {
         guard !manager.isClosed, project.filesRootExpanded == true,
-              manager.displayedProjects.contains(where: { $0 === project }),
-              let dock = manager.selectedProject?.dock else { return false }
-        return dock.isMemberVisible(.files)
+              manager.displayedProjects.contains(where: { $0 === project }) else { return false }
+        return manager.activeTabWorkspace.dock.isMemberVisible(.files)
     }
 
     private var hasCurrentTree: Bool {

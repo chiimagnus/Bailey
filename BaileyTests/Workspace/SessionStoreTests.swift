@@ -857,7 +857,7 @@ final class SessionStoreTests: XCTestCase {
         let restored = workspaceApplication.makeWindow()
         defer { original.windowClosed(); restored.windowClosed() }
         let blank = try XCTUnwrap(original.dockLayout.root.groups.first { $0.isVacant }?.selected)
-        original.closeEmptyWorkspaceTab(blank)
+        original.closePanel(blank, in: original.windowTabs)
         original.showPanel(.plugins)
         let folders: GitStatusModel.WorktreeFolderSnapshot = [
             "local": ["/fixture/repository": ["Sources": .init(visible: [.unstaged], folded: [.unstaged])]]
@@ -874,6 +874,70 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(restored.dockLayout.root, saved.layout)
         XCTAssertEqual(restored.git.worktreeFolderSnapshot, folders)
         XCTAssertNil(restored.selectedProject)
+    }
+
+    func testWindowTabsRoundTripSeparatelyFromTheSelectedProject() throws {
+        let settings = AppSettings.shared
+        let previous = settings.restoreTerminalHistory
+        settings.restoreTerminalHistory = true
+        defer { settings.restoreTerminalHistory = previous }
+        let original = workspaceApplication.makeWindow()
+        let restored = workspaceApplication.makeWindow()
+        let restoredWindowTabs = workspaceApplication.makeWindow()
+        defer { original.windowClosed(); restored.windowClosed(); restoredWindowTabs.windowClosed() }
+        let group = try XCTUnwrap(original.windowTabs.dock.root.groups.first(where: \.isVacant))
+        let historyKey = UUID().uuidString
+        let transcript = "window-only history\n"
+        let terminal = try XCTUnwrap(original.windowTabs.restoreTabs(
+            from: [.init(content: .session(workingDirectory: NSHomeDirectory()), historyKey: historyKey)],
+            histories: [historyKey: transcript]
+        ).first)
+        original.windowTabs.selectTab(terminal.id)
+        original.newBrowserTab(inGroup: group.id)
+        original.showPanel(.settings)
+        let browser = try XCTUnwrap(original.windowTabs.selectedTab)
+        let dock = original.windowTabs.dock
+        XCTAssertTrue(dock.compose(.settings, with: .tab(browser.id)))
+        let stack = try XCTUnwrap(dock.composition(containing: .settings))
+        XCTAssertTrue(dock.setCompositionFraction(0.6, for: stack.id))
+
+        let project = Project(customDirectory: "/fixture/restored-window-tabs", layout: original.dockLayout)
+        original.projects.append(project)
+        original.selectProject(id: project.id)
+        let (snapshot, histories) = original.makeWindowSnapshot()
+        XCTAssertEqual(snapshot.projects.count, 1)
+        XCTAssertTrue(snapshot.projects[0].tabs.isEmpty)
+        XCTAssertEqual(histories[historyKey], transcript)
+        let pruned = SessionStore.State(windows: [snapshot], histories: [:]).withAvailableHistories()
+        XCTAssertNil(pruned.windows[0].windowTabs?.tabs.first?.historyKey)
+
+        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertTrue(restored.restore(from: decoded, histories: histories))
+        XCTAssertEqual(restored.selectedProject?.customDirectory, project.customDirectory)
+        restored.showWindowTabs()
+        XCTAssertNil(restored.selectedProject)
+        XCTAssertEqual(restored.windowTabs.sessions.first?.historyPersistenceKey, historyKey)
+        XCTAssertEqual(restored.windowTabs.sessions.first?.persistedHistory, transcript)
+        XCTAssertEqual(restored.windowTabs.tabs.count, 2)
+        XCTAssertEqual(restored.windowTabs.dock.composition(containing: .settings)?.fraction, 0.6)
+        XCTAssertEqual(restored.windowTabs.dock.activeGroupID, group.id)
+        let active = restored.makeWindowSnapshot()
+        XCTAssertTrue(restoredWindowTabs.restore(from: active.snapshot, histories: active.histories))
+        XCTAssertNil(restoredWindowTabs.selectedProject)
+        XCTAssertEqual(restoredWindowTabs.projects.count, 1)
+        XCTAssertEqual(restoredWindowTabs.windowTabs.dock.activeGroupID, group.id)
+    }
+
+    func testInvalidStandaloneBackendDoesNotRestoreARemoteFileAsLocal() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let snapshot = SessionSnapshot(
+            projects: [], selectedProjectIndex: nil, layout: manager.dockLayout.root,
+            windowTabs: .init(tabs: [.init(content: .file(path: "/fixture/remote", editorState: nil))],
+                              groups: [])
+        )
+        XCTAssertFalse(manager.restore(from: snapshot, histories: [:]))
+        XCTAssertTrue(manager.windowTabs.tabs.isEmpty)
     }
 
     func testWindowSnapshotRestoresToolCompositionWithoutTemporaryMemberVisibility() throws {

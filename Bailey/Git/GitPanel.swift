@@ -243,7 +243,7 @@ struct GitPanel: View {
             clearGitPresentation()
         }
         .onChange(of: manager.dockToolFocusRequest, initial: true) { _, request in
-            guard let request, request.item == .git, request.projectID == project?.id else { return }
+            guard let request, request.item == .git, request.workspaceID == project?.id else { return }
             focusGitChanges()
         }
         .onDisappear(perform: clearGitPresentation)

@@ -15,43 +15,43 @@ enum ToolPanel {
 @MainActor
 struct DockInputScope {
     private weak var manager: WorkspaceWindowModel?
-    private let projectID: UUID
+    private let workspaceID: UUID
     let groupID: UUID
 
-    init(manager: WorkspaceWindowModel, projectID: UUID, groupID: UUID) {
+    init(manager: WorkspaceWindowModel, workspaceID: UUID, groupID: UUID) {
         self.manager = manager
-        self.projectID = projectID
+        self.workspaceID = workspaceID
         self.groupID = groupID
     }
 
-    var project: Project? {
-        guard let project = manager?.selectedProject, project.id == projectID else { return nil }
-        return project
+    var workspace: TabWorkspace? {
+        guard let workspace = manager?.activeTabWorkspace, workspace.id == workspaceID else { return nil }
+        return workspace
     }
 
-    var window: NSWindow? { project == nil ? nil : manager?.attachedWindow }
+    var window: NSWindow? { workspace == nil ? nil : manager?.attachedWindow }
 
-    private var keyboardProject: Project? {
+    private var keyboardWorkspace: TabWorkspace? {
         guard let manager, let window = manager.attachedWindow, manager.acceptsDockKeyboard(in: window)
         else { return nil }
-        return project
+        return workspace
     }
 
-    func allowsProjectKeyboard() -> Bool { keyboardProject != nil }
+    func allowsWorkspaceKeyboard() -> Bool { keyboardWorkspace != nil }
 
-    func allowsGroupKeyboard() -> Bool { keyboardProject?.dock.activeGroupID == groupID }
+    func allowsGroupKeyboard() -> Bool { keyboardWorkspace?.dock.activeGroupID == groupID }
 
     func allowsKeyboard(for item: DockItem) -> Bool {
-        keyboardProject?.dock.isMemberActive(item, in: groupID) == true
+        keyboardWorkspace?.dock.isMemberActive(item, in: groupID) == true
     }
 
     func shows(_ item: DockItem) -> Bool {
-        project?.dock.isMemberVisible(item, in: groupID) == true
+        workspace?.dock.isMemberVisible(item, in: groupID) == true
     }
 
     func reportFocus(of item: DockItem) {
-        guard NSApp.isActive, let manager, let project, let window = manager.attachedWindow else { return }
-        manager.activateDockBody(item, in: groupID, project: project, window: window)
+        guard NSApp.isActive, let manager, let workspace, let window = manager.attachedWindow else { return }
+        manager.activateDockBody(item, in: groupID, project: workspace, window: window)
     }
 }
 
@@ -61,7 +61,7 @@ struct DockInputScope {
 final class WorkspaceWindowModel {
     var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
-    private var activeEmptyWorkspaceItem: DockItem?
+    let windowTabs: TabWorkspace
     let settingsIdentity = UUID()
     let settingsPresentation = SettingsPresentation()
     struct Space: Identifiable {
@@ -153,12 +153,6 @@ final class WorkspaceWindowModel {
         spacesEnabled ? activeSpaceProjects : projects
     }
 
-    var ungroupedFallbackProjectID: UUID? {
-        guard !AppSettings.shared.spacesEnabled, selectedProjectID == nil else { return nil }
-        return projects.first?.id
-    }
-
-
     func projects(inSpace id: UUID) -> [Project] {
         projects.filter { spaceID(for: $0.id) == id }
     }
@@ -213,13 +207,14 @@ final class WorkspaceWindowModel {
                 }
                 if settings.filesAutoExpandSelectedProject { project.filesRootExpanded = true }
             }
-            previous?.dock.clearContextTarget()
-            previous?.tabs.forEach { $0.content.deactivate() }
+            let outgoing: TabWorkspace? = oldValue == nil ? windowTabs : previous
+            outgoing?.dock.clearContextTarget()
+            outgoing?.tabs.forEach { $0.content.deactivate() }
             if let project {
                 if project.filesRootExpanded == nil { project.filesRootExpanded = settings.filesAutoExpandSelectedProject }
-                project.dock.clearContextTarget()
-                project.dock.reconcileLayout()
             }
+            activeTabWorkspace.dock.clearContextTarget()
+            activeTabWorkspace.dock.reconcileLayout()
             filesTreeResponder = nil
             gitTreeResponder = nil
             requestSave()
@@ -242,7 +237,7 @@ final class WorkspaceWindowModel {
     }
 
     private enum ClosedWorkspaceItem {
-        case tab(Project.ClosedTab)
+        case tab(TabWorkspace.ClosedTab)
         case project(ClosedProject)
         case space(ClosedSpace)
     }
@@ -262,7 +257,7 @@ final class WorkspaceWindowModel {
     private var lastReopenIndex: Int? {
         recentlyClosed.lastIndex { item in
             switch item {
-            case .tab(let closed): projects.contains { $0.id == closed.projectID }
+            case .tab(let closed): tabWorkspace(id: closed.workspaceID) != nil
             case .project(let closed): spaces.contains { $0.id == closed.spaceID }
             case .space: true
             }
@@ -271,7 +266,7 @@ final class WorkspaceWindowModel {
 
     private func isReadyToReopen(_ item: ClosedWorkspaceItem) -> Bool {
         if case .tab(let closed) = item {
-            return projects.first { $0.id == closed.projectID }?.isClosingPanels == false
+            return tabWorkspace(id: closed.workspaceID)?.isClosingPanels == false
         }
         return true
     }
@@ -302,9 +297,9 @@ final class WorkspaceWindowModel {
             recentlyClosed.removeSubrange(index...)
             switch record {
             case .tab(let closed):
-                if let project = projects.first(where: { $0.id == closed.projectID }),
-                   project.reopenClosedTab(closed) {
-                    selectProject(id: project.id)
+                if let workspace = tabWorkspace(id: closed.workspaceID),
+                   workspace.reopenClosedTab(closed) {
+                    activateTabWorkspace(workspace)
                     return true
                 }
             case .project(let closed):
@@ -349,8 +344,8 @@ final class WorkspaceWindowModel {
             projects.insert(project, at: min(closed.position, projects.count))
         }
         for index in recentlyClosed.indices {
-            guard case .tab(let old) = recentlyClosed[index], old.projectID == closed.previousID else { continue }
-            recentlyClosed[index] = .tab(.init(projectID: project.id, snapshot: old.snapshot,
+            guard case .tab(let old) = recentlyClosed[index], old.workspaceID == closed.previousID else { continue }
+            recentlyClosed[index] = .tab(.init(workspaceID: project.id, snapshot: old.snapshot,
                                                groupID: old.groupID, indexInGroup: old.indexInGroup))
         }
         return project
@@ -390,7 +385,7 @@ final class WorkspaceWindowModel {
     var canSwitchRecentTabs: Bool {
         !isClosed && !isCommandPaletteVisible && !isSSHFolderPickerVisible
             && dialogs.sheet == nil && dialogs.notice == nil && attachedWindow?.attachedSheet == nil
-            && (selectedProject?.dock.workEntries.count ?? 0) > 1 && selectedProject?.selectedTabID != nil
+            && activeTabWorkspace.dock.workEntries.count > 1 && activeTabWorkspace.selectedTabID != nil
     }
 
     private var savesSpaces: Bool {
@@ -417,11 +412,11 @@ final class WorkspaceWindowModel {
     @ObservationIgnored private weak var filesFocusScope: NSView?
     @ObservationIgnored private weak var gitFocusScope: NSView?
     @ObservationIgnored private weak var activeDockBodyScope: NSView?
-    @ObservationIgnored private var activeDockBodyLocation: (projectID: UUID, groupID: UUID, item: DockItem)?
+    @ObservationIgnored private var activeDockBodyLocation: (workspaceID: UUID, groupID: UUID, item: DockItem)?
     @ObservationIgnored private weak var dockToolFocusOrigin: NSResponder?
     struct DockToolFocusRequest: Equatable {
         let id = UUID()
-        let projectID: UUID
+        let workspaceID: UUID
         let item: DockItem
     }
     private(set) var dockToolFocusRequest: DockToolFocusRequest?
@@ -432,7 +427,7 @@ final class WorkspaceWindowModel {
     var attachedWindow: NSWindow? { window }
 
     var hasUnsavedEditorsInWindow: Bool {
-        projects.contains { project in
+        tabWorkspaces.contains { project in
             project.tabs.contains { $0.content.hasUnresolvedSave || $0.content.hasUncommittedInput }
         }
     }
@@ -440,7 +435,7 @@ final class WorkspaceWindowModel {
     /// Both a single window close and full app termination must wait for the
     /// same real file writes before native views and shells are torn down.
     func saveBeforeWindowClose() async -> Bool {
-        for project in projects {
+        for project in tabWorkspaces {
             for tab in project.tabs where tab.content.hasUnresolvedSave || tab.content.hasUncommittedInput {
                 guard await tab.content.prepareInputForClose() else { return false }
                 await tab.content.save()
@@ -466,6 +461,8 @@ final class WorkspaceWindowModel {
         selectedSpaceID = defaultSpaceID
         git = GitStatusModel(operations: application.gitOperations)
         dockLayout = DockWindowLayout()
+        windowTabs = TabWorkspace(layout: dockLayout)
+        bindTabWorkspace(windowTabs)
         git.onWorktreeFolderSnapshotChange = { [weak self] in self?.requestSave() }
     }
 
@@ -495,6 +492,24 @@ final class WorkspaceWindowModel {
 
     var selectedProject: Project? {
         projects.first { $0.id == selectedProjectID }
+    }
+
+    var activeTabWorkspace: TabWorkspace { selectedProject ?? windowTabs }
+    var tabWorkspaces: [TabWorkspace] { [windowTabs] + projects }
+
+    private func tabWorkspace(id: UUID) -> TabWorkspace? {
+        if windowTabs.id == id { return windowTabs }
+        return projects.first { $0.id == id }
+    }
+
+    func showWindowTabs() {
+        guard !isClosed else { return }
+        selectedProjectID = nil
+    }
+
+    private func activateTabWorkspace(_ workspace: TabWorkspace) {
+        if workspace === windowTabs { showWindowTabs() }
+        else { selectProject(id: workspace.id) }
     }
 
     /// The window supplies the current selection check without passing its
@@ -607,17 +622,21 @@ final class WorkspaceWindowModel {
         }
     }
 
-    func acceptsDockDestination(_ destination: (projectID: UUID, groupID: UUID)) -> Bool {
-        selectedProject?.id == destination.projectID && dockLayout.root.group(id: destination.groupID) != nil
+    func acceptsDockDestination(_ destination: (workspaceID: UUID, groupID: UUID)) -> Bool {
+        guard !isClosed else { return false }
+        let workspace = activeTabWorkspace
+        let groups = workspace.dock.root
+        return workspace.id == destination.workspaceID && groups.group(id: destination.groupID) != nil
+            && !workspace.dock.hiddenGroupIDs(in: groups).contains(destination.groupID)
     }
 
     /// Finder and the Open File picker reuse a Mac buffer in this window;
-    /// new files belong to the current project, never to their parent folder.
+    /// new files belong to the active tab workspace, never to their parent folder.
     @discardableResult
     func openExternalLocalItems(
-        _ urls: [URL], destination: (projectID: UUID, groupID: UUID)? = nil,
-        openContainingFolderIfNeeded: Bool = false
+        _ urls: [URL], destination: (workspaceID: UUID, groupID: UUID)? = nil
     ) -> [URL] {
+        guard !isClosed else { return urls }
         if let destination, !acceptsDockDestination(destination) { return urls }
         typealias Item = (url: URL, path: String, resolved: String, isDirectory: Bool)
         var items: [Item] = []
@@ -647,29 +666,20 @@ final class WorkspaceWindowModel {
             ))
         }
 
-        // Directory additions are explicit. They never change the target for
-        // new files if this batch began in an existing project.
-        let originalProject = selectedProject
-        let originalSpace = selectedSpaceID
-        addLocalFolders(items.filter(\.isDirectory).map { URL(fileURLWithPath: $0.path, isDirectory: true) })
-        var targetProject = originalProject
-            ?? (selectedSpaceID == originalSpace ? selectedProject : nil)
-            ?? projects.last { spaceID(for: $0.id) == originalSpace }
+        let originalWorkspace = activeTabWorkspace
+        let addedFolders = items.filter(\.isDirectory).map { URL(fileURLWithPath: $0.path, isDirectory: true) }
+        let scopesFolders = destination != nil || items.contains { !$0.isDirectory }
+        addLocalFolders(addedFolders, toSpace: scopesFolders ? selectedSpaceID : nil)
+        let target = if originalWorkspace === windowTabs, destination == nil, !addedFolders.isEmpty {
+            activeTabWorkspace
+        } else {
+            originalWorkspace
+        }
 
         for item in items where !item.isDirectory {
-            let existing = projects.lazy.compactMap { project -> (Project, FileTab)? in
-                for tab in project.tabs {
-                    guard case .file(let file) = tab.content,
-                          file.workspaceIdentity == nil,
-                          Self.resolvedLocalPath(file.path) == item.resolved
-                    else { continue }
-                    return (project, file)
-                }
-                return nil
-            }.first
-            if let (project, file) = existing {
-                selectedProjectID = project.id
-                project.openLocalFile(file.path)
+            if let (owner, file) = localFileOwner(matching: { $0 == item.resolved }) {
+                activateTabWorkspace(owner)
+                owner.openLocalFile(file.path)
                 continue
             }
 
@@ -679,18 +689,21 @@ final class WorkspaceWindowModel {
                 rejected.append(item.url)
                 continue
             }
-            if targetProject == nil && openContainingFolderIfNeeded {
-                addLocalFolders([URL(fileURLWithPath: item.path).deletingLastPathComponent()])
-                targetProject = selectedProject
-            }
-            guard let targetProject else {
-                rejected.append(item.url)
-                continue
-            }
-            selectedProjectID = targetProject.id
-            targetProject.openLocalFile(item.path, inGroup: destination?.groupID)
+            activateTabWorkspace(target)
+            target.openLocalFile(item.path, inGroup: destination?.groupID)
         }
         return rejected
+    }
+
+    func localFileOwner(matching matches: (String) -> Bool) -> (TabWorkspace, FileTab)? {
+        for workspace in tabWorkspaces {
+            for tab in workspace.tabs {
+                guard case .file(let file) = tab.content, file.workspaceIdentity == nil,
+                      matches(Self.resolvedLocalPath(file.path)) else { continue }
+                return (workspace, file)
+            }
+        }
+        return nil
     }
 
     private static func resolvedLocalPath(_ path: String) -> String {
@@ -707,12 +720,15 @@ final class WorkspaceWindowModel {
         }
     }
 
-    func chooseFiles(inGroup destination: (projectID: UUID, groupID: UUID)? = nil) {
-        guard let receivingWindow = window, let originalProjectID = selectedProject?.id else { return }
+    func chooseFiles(inGroup destination: (workspaceID: UUID, groupID: UUID)? = nil) {
+        guard let receivingWindow = window else { return }
+        let originalWorkspace = activeTabWorkspace
+        let originalSpace = selectedSpaceID
         if let destination, !acceptsDockDestination(destination) { return }
-        WorkspaceNativeDialogs.chooseFiles(in: receivingWindow) { [weak self, weak receivingWindow] urls in
+        WorkspaceNativeDialogs.chooseFiles(in: receivingWindow) { [weak self, weak receivingWindow, weak originalWorkspace] urls in
             guard let self, let receivingWindow, self.window === receivingWindow,
-                  self.selectedProject?.id == originalProjectID else { return }
+                  let originalWorkspace, self.activeTabWorkspace === originalWorkspace,
+                  self.selectedSpaceID == originalSpace else { return }
             application.openExternalFiles(urls, preferred: self, destination: destination)
         }
     }
@@ -778,7 +794,7 @@ final class WorkspaceWindowModel {
         cancelDockToolFocusRequest()
         sshPickerWindow = window
         sshPickerSpaceID = selectedSpaceID
-        sshPickerContentID = selectedProject?.focusedContent?.id
+        sshPickerContentID = activeTabWorkspace.focusedContent?.id
         if NSApp.isActive, window.isKeyWindow,
            let responder = window.firstResponder,
            isStableWorkspaceResponder(responder), ownsActiveResponder(responder) {
@@ -872,15 +888,7 @@ final class WorkspaceWindowModel {
     }
 
     private func bind(_ project: Project) {
-        project.onSnapshotChange = { [weak self] in
-            self?.tabSwitcher.reconcile()
-            self?.requestSave()
-        }
-        project.onClosedTab = { [weak self] tab in
-            guard let self, !self.isClosed else { return }
-            self.rememberClosed(.tab(tab))
-        }
-        project.onPresentationWindow = { [weak self] in self?.attachedWindow }
+        bindTabWorkspace(project)
         project.fileTree.onError = { [weak self, weak project] title, detail in
             guard let self, let project, !self.isClosed,
                   self.projects.contains(where: { $0 === project }),
@@ -892,14 +900,26 @@ final class WorkspaceWindowModel {
                 return self.projects.contains { $0 === project }
             })
         }
-        project.dock.onActiveItemChange = { [weak self, weak project] previous, current in
-            guard let self, let project else { return }
+    }
+
+    private func bindTabWorkspace(_ workspace: TabWorkspace) {
+        workspace.onSnapshotChange = { [weak self] in
+            self?.tabSwitcher.reconcile()
+            self?.requestSave()
+        }
+        workspace.onClosedTab = { [weak self] tab in
+            guard let self, !self.isClosed else { return }
+            self.rememberClosed(.tab(tab))
+        }
+        workspace.onPresentationWindow = { [weak self] in self?.attachedWindow }
+        workspace.dock.onActiveItemChange = { [weak self, weak workspace] previous, current in
+            guard let self, let workspace else { return }
             if let request = self.dockToolFocusRequest,
-               request.projectID == project.id, request.item != current {
+               request.workspaceID == workspace.id, request.item != current {
                 self.cancelDockToolFocusRequest()
             }
             self.tabSwitcher.reconcile()
-            guard !self.openingFilesAfterExplicitReveal else { return }
+            guard !self.openingFilesAfterExplicitReveal, let project = workspace as? Project else { return }
             self.autoRevealActiveFile(in: project, previous: previous)
         }
     }
@@ -950,13 +970,13 @@ final class WorkspaceWindowModel {
     }
 
     func autoSaveEditedTabs() {
-        for project in projects {
-            for tab in project.tabs { tab.content.autoSaveOnFocusLoss() }
+        for workspace in tabWorkspaces {
+            for tab in workspace.tabs { tab.content.autoSaveOnFocusLoss() }
         }
     }
 
     func windowResignedKey() {
-        selectedProject?.dock.clearContextTarget()
+        activeTabWorkspace.dock.clearContextTarget()
         autoSaveEditedTabs()
     }
 
@@ -965,7 +985,7 @@ final class WorkspaceWindowModel {
             && !project.tabs.contains { $0.content.isClosing }
     }
 
-    private func editsNeedingSave(in projects: [Project]) -> [PaneContent] {
+    private func editsNeedingSave(in projects: [TabWorkspace]) -> [PaneContent] {
         projects.flatMap { $0.tabs.map(\.content).filter(\.hasUnresolvedSave) }
     }
 
@@ -1219,15 +1239,17 @@ final class WorkspaceWindowModel {
 
     // MARK: - Sessions
 
-    /// New sessions and browser tabs use the selected project.
-    func newSession() {
-        selectedProject?.newSession()
+    func newSession(inGroup groupID: UUID? = nil) {
+        guard !isClosed else { return }
+        activeTabWorkspace.newSession(inGroup: groupID)
     }
 
-    func newBrowserTab(initialURL: String? = nil) {
-        selectedProject?.newBrowserTab(
+    func newBrowserTab(initialURL: String? = nil, inGroup groupID: UUID? = nil) {
+        guard !isClosed else { return }
+        activeTabWorkspace.newBrowserTab(
             initialURL: initialURL,
-            initialFocus: initialURL == nil ? .addressBar : .webContent
+            initialFocus: initialURL == nil ? .addressBar : .webContent,
+            inGroup: groupID
         )
     }
 
@@ -1235,11 +1257,11 @@ final class WorkspaceWindowModel {
     /// activates it. Backs the command palette's session switcher; a no-op
     /// if the session is no longer open anywhere.
     func revealSession(_ session: TerminalSession) {
-        for project in projects {
-            for tab in project.tabs {
+        for workspace in tabWorkspaces {
+            for tab in workspace.tabs {
                 guard tab.content.id == session.id else { continue }
-                selectedProjectID = project.id
-                project.selectTab(tab.id)
+                activateTabWorkspace(workspace)
+                workspace.selectTab(tab.id)
                 return
             }
         }
@@ -1248,14 +1270,14 @@ final class WorkspaceWindowModel {
     /// Clears the terminal in the focused pane. No-op while another content
     /// kind is focused, so ⌘K never wipes an off-screen terminal.
     func clearActiveTerminal() {
-        if case .session(let session)? = selectedProject?.focusedContent {
+        if case .session(let session)? = activeTabWorkspace.focusedContent {
             session.clear()
         }
     }
 
     /// Whether ⌘K has a terminal on screen to act on right now.
     var canClearActiveTerminal: Bool {
-        if case .session? = selectedProject?.focusedContent { return true }
+        if case .session? = activeTabWorkspace.focusedContent { return true }
         return false
     }
 
@@ -1301,7 +1323,7 @@ final class WorkspaceWindowModel {
             focusedPDF.presentFind()
             return
         }
-        switch selectedProject?.focusedContent {
+        switch activeTabWorkspace.focusedContent {
         case .session(let session): session.find.present()
         case .diff(let diff) where !diff.showsVersionPreview: diff.nativeSurface?.presentFind()
         case .file, .diff: focusedRenderedFile?.textFind.present()
@@ -1316,18 +1338,18 @@ final class WorkspaceWindowModel {
         if focusedPreviewFile != nil {
             return focusedDelimitedTable != nil || focusedHTMLPreview != nil || focusedMarkdownFind != nil
         }
-        switch selectedProject?.focusedContent {
+        switch activeTabWorkspace.focusedContent {
         case .session: return true
         case .diff(let diff) where !diff.showsVersionPreview: return diff.canPresentNativeContent
         case .file, .diff:
             guard let file = focusedRenderedFile, case .text = file.content else { return false }
-            return selectedProject?.dock.activeMember?.tabID != nil
+            return activeTabWorkspace.dock.activeMember?.tabID != nil
         case .browser, .none: return false
         }
     }
 
     private var focusedRenderedFile: FileTab? {
-        switch selectedProject?.focusedContent {
+        switch activeTabWorkspace.focusedContent {
         case .file(let file): return file
         case .diff(let diff) where diff.showsVersionPreview: return diff.focusedVersionFile
         default: return nil
@@ -1344,7 +1366,7 @@ final class WorkspaceWindowModel {
     }
 
     var showsWorksheetCSVExport: Bool {
-        guard case .file(let file)? = selectedProject?.focusedContent else { return false }
+        guard case .file(let file)? = activeTabWorkspace.focusedContent else { return false }
         return file.xlsxDataPreview != nil
     }
 
@@ -1352,11 +1374,11 @@ final class WorkspaceWindowModel {
 
     func exportWorksheetCSV() {
         guard let data = focusedXLSX, let window = attachedWindow,
-              case .file(let file)? = selectedProject?.focusedContent else { return }
+              case .file(let file)? = activeTabWorkspace.focusedContent else { return }
         data.runCSVExport { [weak self, weak file, weak data, weak window] in
             guard let self, let file, let data, let window else { return }
             @MainActor func ownsSelection() -> Bool {
-                guard self.attachedWindow === window, case .file(let active)? = self.selectedProject?.focusedContent else {
+                guard self.attachedWindow === window, case .file(let active)? = self.activeTabWorkspace.focusedContent else {
                     return false
                 }
                 return file === active && file.xlsxDataPreview === data
@@ -1388,11 +1410,12 @@ final class WorkspaceWindowModel {
     }
 
     private var focusedPreviewFile: FileTab? {
-        if case .diff(let diff)? = selectedProject?.focusedContent, diff.showsVersionPreview {
+        if case .diff(let diff)? = activeTabWorkspace.focusedContent, diff.showsVersionPreview {
             guard let file = diff.focusedVersionFile, file.canPreviewFile else { return nil }
             return file
         }
-        guard let project = selectedProject, let tab = project.focusedTab,
+        let project = activeTabWorkspace
+        guard let tab = project.focusedTab,
               case .file(let file) = tab.content, file.canPreviewFile,
               let item = project.dock.activeMember,
               item == .filePreview(tab.id) || (item == .tab(tab.id) && file.showsFilePreview) else { return nil }
@@ -1418,8 +1441,9 @@ final class WorkspaceWindowModel {
     }
 
     var focusedFontRole: FontSizeRole? {
+        let project = activeTabWorkspace
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
-              let project = selectedProject, let item = project.dock.activeMember else { return nil }
+              let item = project.dock.activeMember else { return nil }
         switch item {
         case .files, .git, .plugins: return .panel
         case .composition, .workspaceBlank, .settings: return nil
@@ -1460,7 +1484,7 @@ final class WorkspaceWindowModel {
 
     private var focusedAnnotationZoomView: ImageAnnotationViewport? {
         guard !isClosed, !isCommandPaletteVisible, let window = attachedWindow, window.attachedSheet == nil,
-              case .file(let file)? = selectedProject?.focusedContent,
+              case .file(let file)? = activeTabWorkspace.focusedContent,
               let view = file.annotationViewport, view.canControl(in: window) else { return nil }
         return view
     }
@@ -1489,57 +1513,54 @@ final class WorkspaceWindowModel {
     }
 
     func closeActivePanelOrWindow() {
-        if let project = selectedProject, let item = project.dock.activeGroup?.selected {
-            closePanel(item, in: project)
-            return
-        }
-        if let item = activeEmptyWorkspaceTab, item.isWorkspaceBlank || item.isAuxiliaryTool {
-            closeEmptyWorkspaceTab(item)
+        let workspace = activeTabWorkspace
+        if let item = workspace.dock.activeGroup?.selected {
+            closePanel(item, in: workspace)
             return
         }
         attachedWindow?.performClose(nil)
     }
 
     var canCloseOtherPanels: Bool {
-        guard let project = selectedProject,
-              let item = project.dock.activeGroup?.selected else { return false }
-        return !project.otherTabCloseTargets(keeping: item).isEmpty
+        let workspace = activeTabWorkspace
+        guard let item = workspace.dock.activeGroup?.selected else { return false }
+        return !workspace.otherTabCloseTargets(keeping: item).isEmpty
     }
 
     func closeOtherPanels() {
-        guard let project = selectedProject,
-              let item = project.dock.activeGroup?.selected else { return }
-        closeOtherPanels(keeping: item, in: project)
+        let workspace = activeTabWorkspace
+        guard let item = workspace.dock.activeGroup?.selected else { return }
+        closeOtherPanels(keeping: item, in: workspace)
     }
 
-    func closeOtherPanels(keeping item: DockItem, in project: Project) {
-        guard selectedProject === project else { return }
-        closePanels(project.otherTabCloseTargets(keeping: item), in: project)
+    func closeOtherPanels(keeping item: DockItem, in workspace: TabWorkspace) {
+        guard activeTabWorkspace === workspace else { return }
+        closePanels(workspace.otherTabCloseTargets(keeping: item), in: workspace)
     }
 
-    func closePanel(_ item: DockItem, in project: Project) {
-        guard selectedProject === project,
-              project.dock.group(containing: item)?.items.contains(item) == true else { return }
-        closePanels(project.dock.commandTargets(for: item), in: project)
+    func closePanel(_ item: DockItem, in workspace: TabWorkspace) {
+        guard activeTabWorkspace === workspace,
+              workspace.dock.group(containing: item)?.items.contains(item) == true else { return }
+        closePanels(workspace.dock.commandTargets(for: item), in: workspace)
     }
 
-    private func closePanels(_ targets: [DockItem], in project: Project) {
-        project.closePanels(targets) { [weak self, weak project] in
-            guard let self, let project else { return false }
-            return !self.isClosed && self.selectedProject === project && self.projects.contains { $0 === project }
+    private func closePanels(_ targets: [DockItem], in workspace: TabWorkspace) {
+        workspace.closePanels(targets) { [weak self, weak workspace] in
+            guard let self, let workspace else { return false }
+            return !self.isClosed && self.activeTabWorkspace === workspace
         }
     }
 
     func selectNextPanel() {
-        selectedProject?.selectNextPanel()
+        activeTabWorkspace.selectNextPanel()
     }
 
     func selectPreviousPanel() {
-        selectedProject?.selectPreviousPanel()
+        activeTabWorkspace.selectPreviousPanel()
     }
 
     func selectPanel(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .focusWork) {
-        guard let project = selectedProject else { return }
+        let project = activeTabWorkspace
         let requestsStackInput = item.compositionID != nil
             && (change == .focusWork || project.dock.activeGroup?.selected != item)
         project.selectPanel(item, extending: change)
@@ -1551,7 +1572,7 @@ final class WorkspaceWindowModel {
     // MARK: - Browser
 
     private var selectedBrowser: BrowserTab? {
-        if case .browser(let browser)? = selectedProject?.focusedContent {
+        if case .browser(let browser)? = activeTabWorkspace.focusedContent {
             return browser
         }
         return nil
@@ -1675,15 +1696,15 @@ final class WorkspaceWindowModel {
         )
     }
 
-    var canSaveSelectedFile: Bool { selectedProject?.focusedContent?.isDirty == true }
+    var canSaveSelectedFile: Bool { activeTabWorkspace.focusedContent?.isDirty == true }
 
-    private var documentMenuProject: Project? {
+    private var documentMenuWorkspace: TabWorkspace? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               attachedWindow?.isKeyWindow == true, attachedWindow?.attachedSheet == nil else { return nil }
-        return selectedProject
+        return activeTabWorkspace
     }
 
-    private var focusedDocumentMenuTab: PaneTab? { documentMenuProject?.focusedTab }
+    private var focusedDocumentMenuTab: PaneTab? { documentMenuWorkspace?.focusedTab }
 
     var focusedFileMenuTab: PaneTab? {
         guard let tab = focusedDocumentMenuTab, case .file = tab.content else { return nil }
@@ -1730,8 +1751,8 @@ final class WorkspaceWindowModel {
         }
     }
 
-    private var filePreviewCommandTarget: (Project, PaneTab)? {
-        guard let project = documentMenuProject, !project.isClosingPanels,
+    private var filePreviewCommandTarget: (TabWorkspace, PaneTab)? {
+        guard let project = documentMenuWorkspace, !project.isClosingPanels,
               project.dock.contextTarget == nil else { return nil }
         if let displayed = project.focusedTab {
             // An explicit document or web tab must not switch some hidden file.
@@ -1758,7 +1779,7 @@ final class WorkspaceWindowModel {
         project.toggleFilePreview(for: tab)
     }
 
-    private var sideBySideFilePreviewTarget: (Project, PaneTab)? {
+    private var sideBySideFilePreviewTarget: (TabWorkspace, PaneTab)? {
         guard let (project, tab) = filePreviewCommandTarget,
               project.filePreviewToggle(for: tab)?.canShowSideBySide == true else { return nil }
         return (project, tab)
@@ -1773,7 +1794,7 @@ final class WorkspaceWindowModel {
 
     /// Saves the focused pane if it holds a file or an editable diff.
     func saveSelectedFile() {
-        guard let content = selectedProject?.focusedContent else { return }
+        guard let content = activeTabWorkspace.focusedContent else { return }
         Task { await content.save() }
     }
 
@@ -2230,7 +2251,7 @@ final class WorkspaceWindowModel {
         } else {
             cancelDockToolFocusRequest()
             commandPaletteWindow = window
-            commandPaletteContentID = selectedProject?.focusedContent?.id
+            commandPaletteContentID = activeTabWorkspace.focusedContent?.id
             if let responder = commandPaletteWindow?.firstResponder,
                commandPaletteWindow?.isKeyWindow == true, NSApp.isActive,
                isStableWorkspaceResponder(responder), ownsActiveResponder(responder) {
@@ -2277,7 +2298,7 @@ final class WorkspaceWindowModel {
             if let current = window.firstResponder,
                self.isStableWorkspaceResponder(current),
                self.ownsActiveResponder(current) { return }
-            if let responder, self.selectedProject?.focusedContent?.id == contentID,
+            if let responder, self.activeTabWorkspace.focusedContent?.id == contentID,
                self.ownsActiveResponder(responder) {
                 window.makeFirstResponder(responder)
             } else if let activeTree = self.registeredToolResponder(in: window) {
@@ -2288,8 +2309,8 @@ final class WorkspaceWindowModel {
 
     /// Native tree ownership is supplied by its mounted panel, not inferred from
     /// another view's coordinates or from arbitrary window descendants.
-    func registerTreeResponder(_ view: TreeKeyboardView, for panel: ToolPanel, in project: Project) {
-        guard selectedProject === project, view.window === window else { return }
+    func registerTreeResponder(_ view: TreeKeyboardView, for panel: ToolPanel, in workspace: TabWorkspace) {
+        guard activeTabWorkspace === workspace, view.window === window else { return }
         switch panel {
         case .files: filesTreeResponder = view
         case .git: gitTreeResponder = view
@@ -2297,9 +2318,8 @@ final class WorkspaceWindowModel {
     }
 
     func registeredToolResponder(in window: NSWindow) -> TreeKeyboardView? {
-        guard let project = selectedProject,
-              let active = project.dock.activeMember,
-              project.dock.isMemberVisible(active) else { return nil }
+        let dock = activeTabWorkspace.dock
+        guard let active = dock.activeMember, dock.isMemberVisible(active) else { return nil }
         let candidate: TreeKeyboardView?
         switch active {
         case .files: candidate = filesTreeResponder
@@ -2313,8 +2333,8 @@ final class WorkspaceWindowModel {
     }
 
     func registerDockFocusScope(_ view: NSView, for item: DockItem, groupID: UUID) {
-        guard let window, view.window === window, let project = selectedProject,
-              project.dock.group(containing: item)?.id == groupID else { return }
+        guard let window, view.window === window, activeTabWorkspace.dock.group(containing: item)?.id == groupID else { return }
+        let project = activeTabWorkspace
         switch item {
         case .files: filesFocusScope = view
         case .git: gitFocusScope = view
@@ -2326,16 +2346,17 @@ final class WorkspaceWindowModel {
     }
 
     private func activeDockBodyOwnsResponder(_ responder: NSResponder?, item: DockItem,
-                                              project: Project) -> Bool {
-        guard let location = activeDockBodyLocation, location.projectID == project.id, location.item == item,
+                                              project: TabWorkspace) -> Bool {
+        guard let location = activeDockBodyLocation, location.workspaceID == project.id, location.item == item,
               project.dock.group(containing: item)?.id == location.groupID,
               project.dock.isMemberVisible(item), let scope = activeDockBodyScope,
               scope.window === window else { return false }
         return DockGroupFocusView.containsResponder(responder, in: scope)
     }
 
-    func canFocusDockTool(_ item: DockItem, in project: Project, window: NSWindow) -> Bool {
-        selectedProject === project && acceptsDockKeyboard(in: window)
+    func canFocusDockTool(_ item: DockItem, in project: TabWorkspace, window: NSWindow) -> Bool {
+        (item != .git || selectedProject != nil)
+            && activeTabWorkspace === project && acceptsDockKeyboard(in: window)
             && project.dock.isMemberActive(item) && project.dock.isMemberVisible(item)
     }
 
@@ -2345,17 +2366,17 @@ final class WorkspaceWindowModel {
     }
 
     @discardableResult
-    func activateDockTool(_ item: DockItem, in project: Project) -> Bool {
-        guard selectedProject === project, !workspaceInputCovered, window?.attachedSheet == nil,
+    func activateDockTool(_ item: DockItem, in project: TabWorkspace) -> Bool {
+        guard activeTabWorkspace === project, !workspaceInputCovered, window?.attachedSheet == nil,
               let group = project.dock.group(containing: item), group.composition(containing: item) != nil,
               !project.dock.isMemberActive(item) else { return false }
         return project.activateVisibleDockBody(item, in: group.id)
     }
 
     @discardableResult
-    func activateDockBody(_ item: DockItem, in groupID: UUID, project: Project,
+    func activateDockBody(_ item: DockItem, in groupID: UUID, project: TabWorkspace,
                           window: NSWindow, fromPress: Bool = false) -> Bool {
-        guard self.window === window, window.isKeyWindow, selectedProject === project,
+        guard self.window === window, window.isKeyWindow, activeTabWorkspace === project,
               !workspaceInputCovered, window.attachedSheet == nil else { return false }
         let handOffTool = fromPress && (item == .files || item == .git)
             && project.dock.activeMember != item && project.dock.composition(containing: item) != nil
@@ -2377,11 +2398,11 @@ final class WorkspaceWindowModel {
         return scope.map { DockGroupFocusView.containsResponder(responder, in: $0) } == true
     }
 
-    func requestDockToolFocus(in project: Project) {
+    func requestDockToolFocus(in project: TabWorkspace) {
         guard let window, let item = project.dock.activeMember, item == .files || item == .git,
               canFocusDockTool(item, in: project, window: window) else { return }
         dockToolFocusOrigin = window.firstResponder
-        dockToolFocusRequest = DockToolFocusRequest(projectID: project.id, item: item)
+        dockToolFocusRequest = DockToolFocusRequest(workspaceID: project.id, item: item)
     }
 
     func cancelDockToolFocusRequest() {
@@ -2389,11 +2410,11 @@ final class WorkspaceWindowModel {
         dockToolFocusOrigin = nil
     }
 
-    func hasDockToolFocusRequest(_ item: DockItem, in project: Project) -> Bool {
-        dockToolFocusRequest?.projectID == project.id && dockToolFocusRequest?.item == item
+    func hasDockToolFocusRequest(_ item: DockItem, in project: TabWorkspace) -> Bool {
+        dockToolFocusRequest?.workspaceID == project.id && dockToolFocusRequest?.item == item
     }
 
-    func fulfillDockToolFocus(_ owner: TreeKeyboardOwner, for item: DockItem, in project: Project) {
+    func fulfillDockToolFocus(_ owner: TreeKeyboardOwner, for item: DockItem, in project: TabWorkspace) {
         guard let request = dockToolFocusRequest, hasDockToolFocusRequest(item, in: project),
               let view = owner.view, let window = view.window,
               canFocusDockTool(item, in: project, window: window),
@@ -2412,9 +2433,9 @@ final class WorkspaceWindowModel {
 
     @discardableResult
     func setDockMemberCollapsed(_ item: DockItem, in compositionID: UUID, collapsed: Bool,
-                                project: Project) -> Bool {
+                                project: TabWorkspace) -> Bool {
         let dock = project.dock
-        guard selectedProject === project, let composition = dock.composition(containing: item),
+        guard activeTabWorkspace === project, let composition = dock.composition(containing: item),
               composition.id == compositionID,
               dock.isMemberCollapsed(item, in: compositionID) != collapsed else { return false }
         if collapsed, !composition.members.contains(where: {
@@ -2463,7 +2484,8 @@ final class WorkspaceWindowModel {
         if view is TreeKeyboardView {
             return registeredToolResponder(in: window) === responder
         }
-        guard let project = selectedProject, let member = project.dock.activeMember else { return false }
+        let project = activeTabWorkspace
+        guard let member = project.dock.activeMember else { return false }
         if activeDockBodyOwnsResponder(responder, item: member, project: project) { return true }
         guard let content = project.focusedContent else { return false }
         let root: NSView?
@@ -2481,7 +2503,7 @@ final class WorkspaceWindowModel {
     }
 
     func toggleDockSide(_ side: DockSide) {
-        guard let dock = selectedProject?.dock else { return }
+        let dock = activeTabWorkspace.dock
         let groups = dock.root.sideGroups(side)
         if let active = dock.activeGroupID, groups.contains(active),
            let window = attachedWindow, !window.makeFirstResponder(nil) { return }
@@ -2493,61 +2515,26 @@ final class WorkspaceWindowModel {
     func showPanel(_ item: DockItem) {
         guard !isClosed else { return }
         let layout = dockLayout.root
-        let existing = layout.group(containing: item)
-        if let project = selectedProject {
-            if project.dock.group(containing: item) != nil {
-                let wasActive = project.dock.isMemberActive(item)
-                project.selectPanel(item)
-                if wasActive || project.dock.composition(containing: item) != nil {
-                    requestDockToolFocus(in: project)
-                }
-                return
+        let workspace = activeTabWorkspace
+        if workspace.dock.group(containing: item) != nil {
+            let wasActive = workspace.dock.isMemberActive(item)
+            workspace.selectPanel(item)
+            if wasActive || workspace.dock.composition(containing: item) != nil {
+                requestDockToolFocus(in: workspace)
             }
-            let target = if item.isAuxiliaryTool {
-                project.dock.tabDestination(near: project.selectedTabID)
-            } else {
-                layout.groups.last { $0.contains(.files) || $0.contains(.git) }
-                    ?? layout.groups.last
-            }
-            if let target { project.dock.place(item, in: target.id) }
-        } else if item.isAuxiliaryTool {
-            guard let target = existing ?? layout.tabDestination(near: nil) else { return }
-            activeEmptyWorkspaceItem = item
-            updateEmptyWorkspaceToolGroup(target.id) { group in
-                if existing == nil { group.items.append(item) }
-                group.selected = group.outerItem(containing: item)
-            }
-        } else if item == .files, existing == nil, let target = layout.groups.first {
-            updateEmptyWorkspaceToolGroup(target.id) { group in
-                group.items.insert(item, at: 0)
-                group.selected = item
-            }
+            return
         }
-    }
-
-    func selectEmptyWorkspaceTab(_ item: DockItem) {
-        guard selectedProject == nil, let group = dockLayout.root.group(containing: item) else { return }
-        activeEmptyWorkspaceItem = item
-        updateEmptyWorkspaceToolGroup(group.id) { $0.selected = $0.outerItem(containing: item) }
-    }
-
-    func displayedEmptyWorkspaceTool(in group: DockGroup, outerItem: DockItem? = nil) -> DockItem? {
-        guard let outerItem = outerItem ?? group.selected else { return nil }
-        if let item = activeEmptyWorkspaceItem, item.isAuxiliaryTool,
-           group.outerItem(containing: item) == outerItem { return item }
-        return DockItem.auxiliaryTools.first { group.outerItem(containing: $0) == outerItem }
-    }
-
-    private var activeEmptyWorkspaceTab: DockItem? {
-        guard selectedProject == nil else { return nil }
-        let layout = dockLayout.root
-        if let item = activeEmptyWorkspaceItem, let group = layout.group(containing: item),
-           group.selected == group.outerItem(containing: item) { return item }
-        return layout.groups.lazy.compactMap { self.displayedEmptyWorkspaceTool(in: $0) }.first
+        let target = if item.isAuxiliaryTool {
+            workspace.dock.tabDestination(near: workspace.selectedTabID)
+        } else {
+            layout.groups.last { $0.contains(.files) || $0.contains(.git) }
+                ?? layout.groups.last
+        }
+        if let target { workspace.dock.place(item, in: target.id) }
     }
 
     var isSettingsActive: Bool {
-        !workspaceInputCovered && (selectedProject?.dock.isMemberActive(.settings) ?? (activeEmptyWorkspaceTab == .settings))
+        !workspaceInputCovered && activeTabWorkspace.dock.isMemberActive(.settings)
     }
 
     func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
@@ -2561,32 +2548,10 @@ final class WorkspaceWindowModel {
         let settings = AppSettings.shared
         do {
             try settings.documentConfigurationFile()
-            application.openExternalFiles([settings.settingsURL], preferred: self, openContainingFolderIfNeeded: true)
+            application.openExternalFiles([settings.settingsURL], preferred: self)
         } catch {
             dialogs.inform(String(localized: "Couldn’t Open Settings File", table: "Settings"), error.localizedDescription)
         }
-    }
-
-    func closeEmptyWorkspaceTab(_ item: DockItem) {
-        guard !isClosed, selectedProject == nil, item.isAuxiliaryTool || item.isWorkspaceBlank,
-              dockLayout.root.group(containing: item) != nil else { return }
-        let previous = dockLayout.root
-        dockLayout.root = previous.closingLayoutItems([item])
-        guard dockLayout.root != previous else { return }
-        if activeEmptyWorkspaceItem == item {
-            activeEmptyWorkspaceItem = previous.group(containing: item).flatMap { former in
-                dockLayout.root.group(id: former.id)?.selected
-            }
-        }
-        requestSave()
-    }
-
-    private func updateEmptyWorkspaceToolGroup(_ groupID: UUID, _ update: (inout DockGroup) -> Void) {
-        guard !isClosed, selectedProject == nil else { return }
-        let updated = dockLayout.root.editingGroup(groupID, update)
-        guard updated != dockLayout.root else { return }
-        dockLayout.root = updated
-        requestSave()
     }
 
     func revealFileInFileManager(tabID: UUID, in project: Project) {
@@ -2682,6 +2647,7 @@ final class WorkspaceWindowModel {
         projects.removeAll()
         selectedProjectID = nil
         for project in closingProjects { project.terminateAll() }
+        windowTabs.terminateAll()
     }
 
     // MARK: - Persistence
@@ -2692,13 +2658,13 @@ final class WorkspaceWindowModel {
 
     private var shouldCaptureHistoryBeforeClosing: Bool {
         application.windowCount == 1 && AppSettings.shared.restoreTerminalHistory
-            && projects.contains { !$0.sessions.isEmpty }
+            && tabWorkspaces.contains { !$0.sessions.isEmpty }
     }
 
     func prepareForNativeClose() async -> Bool {
         guard await saveBeforeWindowClose() else { return false }
         if shouldCaptureHistoryBeforeClosing {
-            await TerminalSession.capturePersistedHistory(of: projects.flatMap(\.sessions))
+            await TerminalSession.capturePersistedHistory(of: tabWorkspaces.flatMap(\.sessions))
         }
         return !hasUnsavedEditorsInWindow
     }
@@ -2723,18 +2689,28 @@ final class WorkspaceWindowModel {
                 )
             } : nil,
             selectedSpaceID: savesSpaces ? selectedSpaceID : nil,
-            defaultSpaceID: savesSpaces ? defaultSpaceID : nil
+            defaultSpaceID: savesSpaces ? defaultSpaceID : nil,
+            windowTabs: makeTabWorkspaceSnapshot(windowTabs, histories: &histories)
         )
         return (snapshot, histories)
     }
 
     private func makeProjectSnapshot(_ project: Project, histories: inout [String: String])
         -> SessionSnapshot.ProjectSnapshot {
-        typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
-        // A tab that cannot be restored on this project's backend is omitted.
+        let workspace = makeTabWorkspaceSnapshot(project, histories: &histories)
+        return SessionSnapshot.ProjectSnapshot(
+            customDirectory: project.customDirectory, sshHost: project.sshHost, pinnedFile: project.pinnedFile,
+            tabs: workspace.tabs, selectedTabIndex: workspace.selectedTabIndex, groups: workspace.groups,
+            customName: project.customName
+        )
+    }
+
+    private func makeTabWorkspaceSnapshot(_ workspace: TabWorkspace, histories: inout [String: String])
+        -> SessionSnapshot.TabWorkspaceSnapshot {
+        // Omit content that cannot be restored on the owning backend.
         // Selection and dock positions use only the tabs that were saved.
-        let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
-            guard var saved = project.tabSnapshot(tab) else { return nil }
+        let savedTabs = workspace.tabs.compactMap { tab -> (PaneTab, SessionSnapshot.ProjectSnapshot.TabSnapshot)? in
+            guard var saved = workspace.tabSnapshot(tab) else { return nil }
             if case .session(let session) = tab.content,
                let history = session.persistedHistory,
                !history.isEmpty {
@@ -2744,15 +2720,11 @@ final class WorkspaceWindowModel {
             }
             return (tab, saved)
         }
-        let tabs = savedTabs.map(\.1)
-        return ProjectSnapshot(
-            customDirectory: project.customDirectory,
-            sshHost: project.sshHost,
-            pinnedFile: project.pinnedFile,
-            tabs: tabs,
-            selectedTabIndex: savedTabs.firstIndex { $0.0.id == project.selectedTabID },
-            groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
-            customName: project.customName
+        return SessionSnapshot.TabWorkspaceSnapshot(
+            tabs: savedTabs.map(\.1),
+            selectedTabIndex: savedTabs.firstIndex { $0.0.id == workspace.selectedTabID },
+            groups: workspace.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
+            activeGroupID: workspace.dock.activeGroupID
         )
     }
 
@@ -2770,9 +2742,20 @@ final class WorkspaceWindowModel {
     /// Rebuilds projects and tabs from the saved window snapshot.
     func restore(from snapshot: SessionSnapshot, histories: [String: String]) -> Bool {
         let savedDefault = snapshot.spaces?.first { $0.id == snapshot.defaultSpaceID }
+        let standaloneFilesAreLocal = snapshot.windowTabs?.tabs.allSatisfy { tab in
+            if case .file = tab.content { return tab.localFile }
+            return true
+        } ?? true
         guard snapshot.layout.hasValidWindowGroups,
-              snapshot.spaces == nil || savedDefault != nil else { return false }
+              snapshot.spaces == nil || savedDefault != nil, standaloneFilesAreLocal else { return false }
         dockLayout.root = snapshot.layout
+        if let saved = snapshot.windowTabs {
+            windowTabs.restoreTabs(from: saved.tabs, histories: histories,
+                                   dockLayout: (saved.groups, saved.selectedTabIndex))
+            if let active = saved.activeGroupID, windowTabs.dock.root.group(id: active) != nil {
+                windowTabs.dock.activate(active)
+            }
+        }
         var restoredProjectIDs: [Int: UUID] = [:]
         for (index, saved) in snapshot.projects.enumerated() {
             guard let project = restoreProject(from: saved, histories: histories) else { continue }
@@ -2801,9 +2784,12 @@ final class WorkspaceWindowModel {
         }
         git.restoreWorktreeFolders(snapshot.gitWorktreeFolders)
         let visible = activeSpaceProjects
-        let restoredSelection = snapshot.selectedProjectIndex.flatMap { restoredProjectIDs[$0] }
-            ?? selectedSpace?.selectedProjectID
-        selectedProjectID = visible.first { $0.id == restoredSelection }?.id ?? visible.first?.id
+        if let selectedProjectIndex = snapshot.selectedProjectIndex {
+            let restoredSelection = restoredProjectIDs[selectedProjectIndex]
+            selectedProjectID = visible.first { $0.id == restoredSelection }?.id ?? visible.first?.id
+        } else {
+            selectedProjectID = nil
+        }
         prepareRestoredBrowsers()
         return true
     }
@@ -2811,8 +2797,8 @@ final class WorkspaceWindowModel {
     private func prepareRestoredBrowsers() {
         browserRestoration?.cancel()
         browserRestoration = nil
-        let visible = Set(selectedProject?.dock.root.groups.compactMap { $0.selected?.contentTabID } ?? [])
-        let tabs = projects.flatMap(\.tabs)
+        let visible = activeTabWorkspace.dock.displayedContentTabIDs
+        let tabs = tabWorkspaces.flatMap(\.tabs)
         let ordered = tabs.filter { visible.contains($0.id) } + tabs.filter { !visible.contains($0.id) }
         let browsers = ordered.compactMap { tab -> BrowserTab? in
             guard case .browser(let browser) = tab.content,

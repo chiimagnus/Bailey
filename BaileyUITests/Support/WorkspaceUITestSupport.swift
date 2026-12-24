@@ -597,8 +597,9 @@ enum WorkspaceUITestSupport {
                 .withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY)) : nil
         let destination = try XCTUnwrap(marker,
             "Stack drop must be inside the target pane: tab \(tab), window \(bounds), point \(point), dividers \(dividers)")
-        try visibleDockTabPoint(source, id: source.identifier, in: window)
-            .click(forDuration: 0.25, thenDragTo: destination)
+        let sourcePoint = try visibleDockTabPoint(source, id: source.identifier, in: window)
+        sourcePoint.hover()
+        sourcePoint.click(forDuration: 0.25, thenDragTo: destination)
     }
 
     static func dockNewTabButton(in window: XCUIElement, within pane: Range<CGFloat>) -> XCUIElement? {
@@ -611,6 +612,20 @@ enum WorkspaceUITestSupport {
             format: "title == %@ OR title BEGINSWITH %@ OR title BEGINSWITH %@",
             title, title + ",", title + "，"
         )).firstMatch
+    }
+
+    static func openMenuBarItem(_ title: String, in app: XCUIApplication, window: XCUIElement) throws -> XCUIElement {
+        let menu = app.menuBarItems[title]
+        if !menu.isHittable {
+            let frame = window.frame
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.width / 2, dy: 1 - frame.minY)).hover()
+        }
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in menu.isHittable }, object: nil)
+        let item = try XCTUnwrap(XCTWaiter.wait(for: [visible], timeout: 5) == .completed ? menu : nil,
+                                 "The system menu bar must be exposed to GUI automation")
+        item.click()
+        return item
     }
 
     static func fileRow(

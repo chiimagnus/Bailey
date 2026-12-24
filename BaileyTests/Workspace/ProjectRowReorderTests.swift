@@ -237,6 +237,29 @@ final class ProjectRowReorderTests: XCTestCase {
         XCTAssertTrue(selection.ids.isEmpty)
     }
 
+    func testWindowTabsKeepDisplayedProjectRowsAvailableWithoutChangingTheirActionOwner() async throws {
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        project.filesRootExpanded = true
+        let synced = await project.syncFiles { manager.selectedProject === project }
+        XCTAssertEqual(synced, project.panelContext.identity)
+
+        manager.showWindowTabs()
+        XCTAssertNil(manager.selectedProject)
+        XCTAssertTrue(manager.windowTabs.dock.isMemberVisible(.files))
+        let target = ProjectFilesTarget(manager: manager, project: project, git: manager.git)
+        XCTAssertTrue(target.isAvailable)
+        XCTAssertFalse(target.isCurrent, "Presentation is not permission to act in the project")
+        XCTAssertTrue(target.activate())
+        XCTAssertTrue(manager.selectedProject === project)
+        XCTAssertTrue(target.isCurrent)
+    }
+
     func testExplorerNavigationIncludesRootsAndVisibleFilesWithoutSwitchingProjects() async throws {
         let manager = application.makeWindow()
         defer { manager.windowClosed() }

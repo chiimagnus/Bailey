@@ -327,6 +327,92 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(app.windows.count, 1)
     }
 
+    func testProjectlessDockCreatesTerminalAndReusesSettingsInsideItsStack() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let title = window.title
+        let projects = window.buttons.matching(identifier: "bailey.project.row")
+        XCTAssertEqual(projects.count, 0)
+        XCTAssertFalse(window.staticTexts["Finding repository…"].exists)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settingsTab = window.buttons["bailey.dock.settings"]
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        try WorkspaceUITestSupport.visibleDockTabPoint(settingsTab, id: "bailey.dock.settings", in: window).hover()
+        let add = window.buttons.matching(identifier: "bailey.dock.newTab").firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.click()
+        let newTerminal = app.popovers.firstMatch.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "New Terminal")
+        ).firstMatch
+        XCTAssertTrue(newTerminal.waitForExistence(timeout: 8))
+        newTerminal.click()
+        let terminalTab = window.buttons["bailey.tab.terminal"]
+        XCTAssertTrue(terminalTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(projects.count, 0, "Creating a shell must not require a project")
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+
+        func shellPID(_ name: String) throws -> Int {
+            let marker = fixture.root.appendingPathComponent(name)
+            app.typeText("printf '%s' $$ > '\(marker.path)'")
+            app.typeKey(.return, modifierFlags: [])
+            let wrotePID = NSPredicate { _, _ in
+                guard let text = try? String(contentsOf: marker, encoding: .utf8) else { return false }
+                return Int(text) != nil
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: wrotePID, object: nil)],
+                                          timeout: 10), .completed)
+            return try XCTUnwrap(Int(String(contentsOf: marker, encoding: .utf8)))
+        }
+        let before = try shellPID("before-stacking.pid")
+        let frameBeforeDrag = window.frame
+        try WorkspaceUITestSupport.dragTabToStack(settingsTab, on: terminalTab, in: window)
+        XCTAssertEqual(window.frame, frameBeforeDrag, "Dragging a Dock tab must not drag the native window")
+        let settingsMember = window.buttons["bailey.dock.composition.member.settings"]
+        let terminalMember = window.buttons["bailey.dock.composition.member.tab"]
+        XCTAssertTrue(settingsMember.waitForExistence(timeout: 10), window.debugDescription)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(terminalMember.exists)
+        settingsMember.click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(settingsMember.value as? String, "Collapsed")
+
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertEqual(settingsMember.value as? String, "Expanded")
+        XCTAssertFalse(settingsTab.exists, "Settings must stay in the existing stack")
+        terminalMember.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+            .withOffset(CGVector(dx: 0, dy: 28)).click()
+        XCTAssertEqual(try shellPID("after-stacking.pid"), before, "Moving tabs must retain the same shell")
+        terminalMember.hover()
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.click()
+        let newBrowser = app.popovers.firstMatch.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "New Browser Tab")
+        ).firstMatch
+        XCTAssertTrue(newBrowser.waitForExistence(timeout: 8))
+        newBrowser.click()
+        let browser = window.buttons["bailey.tab.browser"]
+        XCTAssertTrue(browser.waitForExistence(timeout: 10))
+        XCTAssertEqual(projects.count, 0)
+        XCTAssertEqual(window.title, title)
+        XCTAssertEqual(app.windows.count, 1)
+
+        let browserTitle = browser.label
+        let workspaceMenu = try WorkspaceUITestSupport.openMenuBarItem("Workspace", in: app, window: window)
+        workspaceMenu.menuItems["Tabs"].hover()
+        let browserCommand = WorkspaceUITestSupport.menuItem(browserTitle, in: app)
+        XCTAssertTrue(browserCommand.waitForExistence(timeout: 5),
+                      "Native menu tracking must keep tabs from a projectless workspace")
+        browserCommand.click()
+        XCTAssertTrue(browser.exists)
+    }
+
     func testFullScreenReclaimsTrafficLightSpaceAndRestoresItOnExit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -1025,16 +1111,14 @@ final class WorkspaceDockUITests: XCTestCase {
         let tab = WorkspaceUITestSupport.fileTab(second, in: window)
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
         let original = window.frame.origin
-        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .click(forDuration: 0.3, thenDragTo:
-                window.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.91))
-            )
+        let source = try WorkspaceUITestSupport.visibleDockTabPoint(tab, id: "bailey.tab.file", in: window)
+        source.hover()
+        source.click(forDuration: 0.3, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.91)))
         XCTAssertEqual(window.frame.origin.x, original.x, accuracy: 2)
         XCTAssertEqual(window.frame.origin.y, original.y, accuracy: 2)
         XCTAssertEqual(window.otherElements.matching(identifier: "bailey.dock.divider").count, 3)
-        let menu = app.menuBarItems["Window"]
+        let menu = try WorkspaceUITestSupport.openMenuBarItem("Window", in: app, window: window)
         XCTAssertTrue(menu.isEnabled, "Dock gestures must not disable the native Window menu")
-        menu.click()
         let minimize = menu.menuItems["performMiniaturize:"]
         XCTAssertTrue(minimize.waitForExistence(timeout: 8))
         XCTAssertTrue(minimize.isEnabled, "Dock gestures must not disable native window actions")
@@ -2589,10 +2673,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
         XCTAssertTrue(blank.waitForExistence(timeout: 10), window.debugDescription)
         XCTAssertEqual(blank.label, "Blank Tab")
-        let projectTitle = window.staticTexts["bailey.emptyState.title"]
-        XCTAssertTrue(projectTitle.waitForExistence(timeout: 5))
-        XCTAssertEqual(projectTitle.label, "Alpha")
-        XCTAssertTrue(window.buttons["bailey.blankTab.newTab"].exists)
+        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertFalse(window.buttons["bailey.blankTab.newTab"].exists)
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
         let added = expectation(description: "Add a second project")
@@ -3407,8 +3489,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let blank = WorkspaceUITestSupport.element("bailey.tab.blank", in: app)
         XCTAssertTrue(blank.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(blank.frame.midX, boundaries[1])
-        let newTab = window.buttons["bailey.blankTab.newTab"]
-        XCTAssertTrue(newTab.waitForExistence(timeout: 5))
+        blank.click()
+        let restoredPane = boundaries[1]..<window.frame.maxX
+        let restoredButton = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            WorkspaceUITestSupport.dockNewTabButton(in: window, within: restoredPane) != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restoredButton], timeout: 6), .completed)
+        let newTab = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabButton(in: window, within: restoredPane))
         newTab.click()
         XCTAssertTrue(popup.waitForExistence(timeout: 8))
         let addGit = popup.buttons["Git Manager"].firstMatch

@@ -31,14 +31,14 @@ struct ContentView: View {
             }
         }
         .overlay {
-            if tabSwitcher.isPresented, let project = manager.selectedProject,
-               tabSwitcher.isPreviewing(project) {
-                TabSwitcherOverlay(project: project, controller: tabSwitcher)
+            let workspace = manager.activeTabWorkspace
+            if tabSwitcher.isPresented, tabSwitcher.isPreviewing(workspace) {
+                TabSwitcherOverlay(project: workspace, controller: tabSwitcher)
                     .id(tabSwitcher.presentationID)
                     .zIndex(10)
             }
         }
-        .onChange(of: tabSwitcher.isPresented && !tabSwitcher.isPreviewing(manager.selectedProject)) { _, invalid in
+        .onChange(of: tabSwitcher.isPresented && !tabSwitcher.isPreviewing(manager.activeTabWorkspace)) { _, invalid in
             if invalid { tabSwitcher.reconcile() }
         }
         .background {
@@ -54,8 +54,11 @@ struct ContentView: View {
         .background {
             WorkspaceGitRefresh(manager: manager, git: git)
         }
-        .onChange(of: manager.ungroupedFallbackProjectID, initial: true) { _, id in
-            if let id { manager.selectProject(id: id) }
+        .onChange(of: AppSettings.shared.spacesEnabled) { _, enabled in
+            if !enabled, manager.selectedProject == nil, manager.windowTabs.tabs.isEmpty,
+               let project = manager.projects.first {
+                manager.selectProject(id: project.id)
+            }
         }
         .modifier(WorkspaceDialogPresentation(dialogs: manager.dialogs, window: { manager.attachedWindow }))
         .environment(\.dockMetrics, DockMetrics(scale: AppSettings.shared.interfaceChromeScale))
@@ -93,7 +96,7 @@ private struct WorkspaceGitRefresh: View {
 @MainActor
 struct FinderWindowDrop: DropDelegate {
     let manager: WorkspaceWindowModel
-    var destination: (projectID: UUID, groupID: UUID)? = nil
+    var destination: (workspaceID: UUID, groupID: UUID)? = nil
 
     func validateDrop(info: DropInfo) -> Bool {
         info.hasItemsConforming(to: [UTType.fileURL.identifier])
@@ -108,7 +111,7 @@ struct FinderWindowDrop: DropDelegate {
 
     static func receive(
         _ providers: [NSItemProvider], preferred manager: WorkspaceWindowModel,
-        destination: (projectID: UUID, groupID: UUID)? = nil
+        destination: (workspaceID: UUID, groupID: UUID)? = nil
     ) -> Bool {
         let projectID = manager.selectedProjectID
         let spaceID = manager.selectedSpaceID

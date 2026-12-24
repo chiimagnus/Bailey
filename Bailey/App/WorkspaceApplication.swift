@@ -74,8 +74,7 @@ final class WorkspaceApplication {
         let preferred: WorkspaceWindowModel?
         let originalProjectID: UUID?
         let originalSpaceID: UUID?
-        let destination: (projectID: UUID, groupID: UUID)?
-        let openContainingFolderIfNeeded: Bool
+        let destination: (workspaceID: UUID, groupID: UUID)?
         let completion: (Bool) -> Void
     }
     private var pendingExternalFiles: [PendingExternalOpen] = []
@@ -238,7 +237,7 @@ final class WorkspaceApplication {
     func flushSessionSnapshot() async -> Bool {
         pendingSave?.cancel()
         pendingSave = nil
-        await TerminalSession.capturePersistedHistory(of: windows.flatMap(\.projects).flatMap(\.sessions))
+        await TerminalSession.capturePersistedHistory(of: windows.flatMap(\.tabWorkspaces).flatMap(\.sessions))
         saveAll()
         return await finishPendingSnapshotWrite()
     }
@@ -317,7 +316,7 @@ final class WorkspaceApplication {
         repository: String, scope: String, affectedPaths: [String]? = nil
     ) -> [PaneContent] {
         let workspace = scope == "local" ? nil : scope
-        return windows.flatMap(\.projects).flatMap(\.tabs).compactMap { tab in
+        return windows.flatMap(\.tabWorkspaces).flatMap(\.tabs).compactMap { tab in
             switch tab.content {
             case .file(let file):
                 guard file.workspaceIdentity == workspace,
@@ -442,7 +441,7 @@ final class WorkspaceApplication {
             return source.mode & UInt16(S_IFMT) != UInt16(S_IFLNK)
         }
         var seen: Set<UUID> = []
-        let affected = windows.flatMap(\.projects).flatMap(\.tabs).compactMap { tab -> PaneContent? in
+        let affected = windows.flatMap(\.tabWorkspaces).flatMap(\.tabs).compactMap { tab -> PaneContent? in
             let content = tab.content
             guard let location = fileLocation(content), location.workspace == workspace,
                   protectedPaths.contains(where: {
@@ -490,7 +489,7 @@ final class WorkspaceApplication {
     /// Use the existing registered window owners, not a second path registry.
     func fileRenamed(from oldPath: String, to newPath: String, workspace: String?) {
         for window in windows {
-            for project in window.projects {
+            for project in window.tabWorkspaces {
                 for tab in project.tabs {
                     guard case .diff(let diff) = tab.content,
                           diff.workspaceIdentity == workspace,
@@ -525,7 +524,7 @@ final class WorkspaceApplication {
     /// Clean tabs close; an edit made during deletion remains visible but read-only.
     func filesDeleted(paths: [String], workspace: String?) {
         for window in windows {
-            for project in window.projects {
+            for project in window.tabWorkspaces {
                 let targets = project.tabs.filter { tab in
                     guard let location = fileLocation(tab.content), location.workspace == workspace
                     else { return false }
@@ -553,9 +552,9 @@ final class WorkspaceApplication {
             return LocalPathScope.contains(value, in: root)
         }
         return windows.contains { manager in
-            manager.projects.contains { project in
+            manager.tabWorkspaces.contains { project in
                 if project.panelContext.scope == scope {
-                    if contains(project.customDirectory) { return true }
+                    if let directory = project.projectRoot, contains(directory) { return true }
                     if project.sessions.contains(where: { contains($0.currentDirectoryPath) }) {
                         return true
                     }
@@ -574,14 +573,14 @@ final class WorkspaceApplication {
     }
 
     func session(id: UUID) -> TerminalSession? {
-        windows.lazy.flatMap(\.projects).flatMap(\.sessions).first { $0.id == id }
+        windows.lazy.flatMap(\.tabWorkspaces).flatMap(\.sessions).first { $0.id == id }
     }
 
     private func location(forSession id: UUID) -> (
-        window: WorkspaceWindowModel, project: Project, session: TerminalSession
+        window: WorkspaceWindowModel, workspace: TabWorkspace, session: TerminalSession
     )? {
         for window in windows {
-            for project in window.projects {
+            for project in window.tabWorkspaces {
                 if let session = project.sessions.first(where: { $0.id == id }) {
                     return (window, project, session)
                 }
@@ -591,7 +590,7 @@ final class WorkspaceApplication {
     }
 
     func projectName(forSession id: UUID) -> String? {
-        location(forSession: id)?.project.name
+        (location(forSession: id)?.workspace as? Project)?.name
     }
 
     func revealSession(id: UUID) {
@@ -629,8 +628,7 @@ final class WorkspaceApplication {
 
     func openExternalFiles(
         _ urls: [URL], preferred: WorkspaceWindowModel? = nil,
-        destination: (projectID: UUID, groupID: UUID)? = nil,
-        openContainingFolderIfNeeded: Bool = false,
+        destination: (workspaceID: UUID, groupID: UUID)? = nil,
         completion: @escaping (Bool) -> Void = { _ in }
     ) {
         guard !urls.isEmpty else { completion(false); return }
@@ -643,7 +641,7 @@ final class WorkspaceApplication {
         pendingExternalFiles.append(.init(
             urls: urls, preferred: preferred, originalProjectID: preferred?.selectedProjectID,
             originalSpaceID: preferred?.selectedSpaceID, destination: destination,
-            openContainingFolderIfNeeded: openContainingFolderIfNeeded, completion: completion
+            completion: completion
         ))
         deliverPendingExternalFiles()
         requestWindowForPendingItems()
@@ -670,13 +668,8 @@ final class WorkspaceApplication {
                 Self.resolvedLocalPath($0.standardizedFileURL.path)
             })
             let awaitingOwner = windows.contains { manager in
-                manager.attachedWindow == nil && manager.projects.contains { project in
-                    project.tabs.contains { tab in
-                        guard case .file(let file) = tab.content,
-                              file.workspaceIdentity == nil else { return false }
-                        return requestedPaths.contains(Self.resolvedLocalPath(file.path))
-                    }
-                }
+                manager.attachedWindow == nil
+                    && manager.localFileOwner(matching: requestedPaths.contains) != nil
             }
             if awaitingOwner {
                 pendingExternalFiles.append(request)
@@ -695,15 +688,7 @@ final class WorkspaceApplication {
                 let resolved = url.isFileURL
                     ? Self.resolvedLocalPath(url.standardizedFileURL.path) : nil
                 let alreadyOpen = resolved.flatMap { path in
-                    windows.first { manager in
-                        manager.projects.contains { project in
-                            project.tabs.contains { tab in
-                                guard case .file(let file) = tab.content,
-                                      file.workspaceIdentity == nil else { return false }
-                                return Self.resolvedLocalPath(file.path) == path
-                            }
-                        }
-                    }
+                    windows.first { $0.localFileOwner(matching: { $0 == path }) != nil }
                 }
                 let target = alreadyOpen ?? defaultManager
                 if let position = groups.firstIndex(where: { $0.manager === target }) {
@@ -718,15 +703,10 @@ final class WorkspaceApplication {
             var lastReceiver: WorkspaceWindowModel?
             for group in groups {
                 let groupDestination = group.manager === request.preferred ? request.destination : nil
-                let rejected = group.manager.openExternalLocalItems(
-                    group.urls, destination: groupDestination,
-                    openContainingFolderIfNeeded: request.openContainingFolderIfNeeded
-                )
+                let rejected = group.manager.openExternalLocalItems(group.urls, destination: groupDestination)
                 handled = handled || rejected.count < group.urls.count
                 if let owner = group.manager.attachedWindow, !rejected.isEmpty {
-                    let message = group.manager.selectedProject == nil
-                        ? String(localized: "Add a project folder before opening files.", table: "Interface")
-                        : String(localized: "Some files or folders could not be opened in Bailey.", table: "Interface")
+                    let message = String(localized: "Some files or folders could not be opened in Bailey.", table: "Interface")
                     let details = rejected.map(\.lastPathComponent).joined(separator: "\n")
                     let error = NSError(domain: "Bailey.Finder", code: 1, userInfo: [
                         NSLocalizedDescriptionKey: message,
