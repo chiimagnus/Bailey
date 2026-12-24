@@ -2230,23 +2230,6 @@ struct GitPanel: View {
         model.selectedChanges.count > 1 && model.selectedChanges.contains(target)
     }
 
-    private func changeDisclosureMenu(for target: ChangeSelection, folderRow: ChangeSelection? = nil) -> TreeDisclosureMenu {
-        let context = model.actionTarget()
-        let targets: Set<ChangeSelection>
-        if let folderRow, folderRow != target { targets = [folderRow] }
-        else { targets = TreeDisclosure.targets(at: target, in: model.selectedChanges) }
-        let folders = hasCurrentPanelTarget && model.canBrowse(context)
-            ? changesDisplay.folders(in: targets) : []
-        return TreeDisclosureMenu(states: folders.map(\.row.isExpanded)) { expanded in
-            guard hasCurrentPanelTarget, model.canBrowse(context) else { return }
-            let current = changesDisplay.folders(in: targets)
-            guard Set(current.map { selection(for: $0) }) == Set(folders.map { selection(for: $0) }) else { return }
-            model.setFolderExpansion(expanded, keys: Set(current.map {
-                $0.kind.folderPrefix(in: context.repository) + $0.row.path
-            }))
-        }
-    }
-
     private func canOperateSelectedChanges(_ target: ChangeSelection, kind: GitEntryRow.Kind) -> Bool {
         let keys = contextChanges(for: target)
         return !keys.isEmpty && keys.allSatisfy { $0.section == kind.rawValue }
@@ -2489,16 +2472,18 @@ struct GitPanel: View {
             PanelInlineActions.accessibilityButtons(actions, disabled: disabled)
         }
         .background {
-            ContextMenuClickTarget(
-                onContextClick: { focusContextChange(key) },
-                onMenuClosed: { dismissContextChange(key) },
-                accessibilityID: TreeRowStyle.folderAccessibilityID,
-                menuContent: {
-                    directoryMenu(path: item.path, target: key, folderRow: key, kind: kind,
-                                  stageTrigger: stageTrigger, unstageTrigger: unstageTrigger,
-                                  allowsBatchMutation: allowsBatchMutation)
-                }
-            )
+            if hasDirectoryContextMenu(key, allowsBatchMutation: allowsBatchMutation) {
+                ContextMenuClickTarget(
+                    onContextClick: { focusContextChange(key) },
+                    onMenuClosed: { dismissContextChange(key) },
+                    accessibilityID: TreeRowStyle.folderAccessibilityID,
+                    menuContent: {
+                        directoryMenu(path: item.path, target: key, kind: kind,
+                                      stageTrigger: stageTrigger, unstageTrigger: unstageTrigger,
+                                      allowsBatchMutation: allowsBatchMutation)
+                    }
+                )
+            }
         }
     }
 
@@ -2512,6 +2497,7 @@ struct GitPanel: View {
                                       section: kind.rawValue, path: component.path, isDirectory: true)
         return AnyView(TreeCompactSegment(component: component, index: index,
             isContextTarget: contextChange == context,
+            hasContextMenu: hasDirectoryContextMenu(context, allowsBatchMutation: allowsBatchMutation),
             onClick: {
                 guard hasCurrentPanelTarget else { return }
                 if selectGitChangeForPointer(cursor) { return }
@@ -2520,7 +2506,7 @@ struct GitPanel: View {
             },
             onContextClick: { focusContextChange(context) },
             onMenuClosed: { dismissContextChange(context) }) {
-                directoryMenu(path: component.path, target: context, folderRow: cursor, kind: kind,
+                directoryMenu(path: component.path, target: context, kind: kind,
                     stageTrigger: .entry(path: component.path, operation: .stage),
                     unstageTrigger: .entry(path: component.path, operation: .unstage),
                     allowsBatchMutation: allowsBatchMutation)
@@ -2573,7 +2559,6 @@ struct GitPanel: View {
             canBatchOperate: allowsBatchMutation,
             canDiscard: kind == .unstaged && (isGroupContext(key)
                 ? canDiscardChangeSelection(key) : entry.supportsExplicitDiscard),
-            disclosureMenu: { changeDisclosureMenu(for: key) },
             pathActions: changeFilePathActions(for: key),
             revealInFiles: { revealChangeInFiles(key) },
             finderPaths: { revealablePaths(for: key) },
@@ -2705,6 +2690,11 @@ struct GitPanel: View {
         }
     }
 
+    private func hasDirectoryContextMenu(_ target: ChangeSelection, allowsBatchMutation: Bool) -> Bool {
+        remoteName == nil || !isGroupContext(target)
+            || isDirectoryContextValid(target, allowsBatchMutation: allowsBatchMutation)
+    }
+
     private func isDirectoryContextValid(_ target: ChangeSelection, allowsBatchMutation: Bool) -> Bool {
         hasCurrentPanelTarget && model.canUseCurrentStatus
             && target.scope == model.currentScope && target.repository == model.repoRoot
@@ -2715,7 +2705,7 @@ struct GitPanel: View {
 
     @ViewBuilder
     private func directoryMenu(
-        path: String, target: ChangeSelection, folderRow: ChangeSelection, kind: GitEntryRow.Kind,
+        path: String, target: ChangeSelection, kind: GitEntryRow.Kind,
         stageTrigger: OperationTrigger, unstageTrigger: OperationTrigger,
         allowsBatchMutation: Bool
     ) -> some View {
@@ -2723,7 +2713,6 @@ struct GitPanel: View {
         let valid = isDirectoryContextValid(target, allowsBatchMutation: allowsBatchMutation)
         let flags = changesDisplay.pathFlags[kind] ?? [:]
         let available = valid && flags[target.path] != nil
-        changeDisclosureMenu(for: target, folderRow: folderRow)
         if !multiple || valid {
             if kind == .staged {
                 Button(kind.indexActionTitle) {
@@ -3218,7 +3207,6 @@ private struct GitEntryRow: View {
     let multipleSelection: Bool
     let canBatchOperate: Bool
     let canDiscard: Bool
-    let disclosureMenu: () -> TreeDisclosureMenu
     let pathActions: FocusedPathActions?
     let revealInFiles: () -> Void
     let finderPaths: () -> [String]
@@ -3263,8 +3251,7 @@ private struct GitEntryRow: View {
             PanelInlineActions.accessibilityButtons(actions, disabled: actionsDisabled)
         }
         .overlay {
-            if !isRemote || !multipleSelection || canBatchOperate || pathActions?.paths(true).isEmpty == false
-                || !disclosureMenu().states.isEmpty {
+            if !isRemote || !multipleSelection || canBatchOperate || pathActions?.paths(true).isEmpty == false {
                 ContextMenuClickTarget(
                     onContextClick: onContextClick, onMenuClosed: onMenuClosed,
                     accessibilityID: TreeRowStyle.fileAccessibilityID,
@@ -3279,7 +3266,6 @@ private struct GitEntryRow: View {
         let showOpenFile = !multipleSelection && canOpenFile()
         let hasPath = pathActions?.paths(true).isEmpty == false
         let canRevealInFinder = !finderPaths().isEmpty
-        disclosureMenu()
         if showOpenFile {
             Button(kind == .merge
                    ? String(localized: "Open Conflicted File", table: "Sidebar")
