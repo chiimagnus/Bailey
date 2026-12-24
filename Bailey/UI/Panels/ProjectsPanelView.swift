@@ -92,7 +92,7 @@ struct ProjectRootSelection {
         if let anchor, !valid.contains(anchor) { self.anchor = nil }
     }
 
-    func contextIDs(for id: UUID) -> Set<UUID> { TreeDisclosure.targets(at: id, in: ids) }
+    func contextIDs(for id: UUID) -> Set<UUID> { ids.contains(id) ? ids : [id] }
 }
 
 /// One scroll viewport and one keyboard responder for roots and all descendants.
@@ -680,18 +680,6 @@ private struct ProjectRootMenu: View {
                 Task { await newFolder() }
             }
             .keyboardShortcut(settings.shortcut(for: .newFolder, allowingScopedOverrides: true))
-        }
-        let identities = projects.map { $0.panelContext.identity }
-        TreeDisclosureMenu(states: projects.map { $0.filesRootExpanded == true },
-            singleTitles: (String(localized: "Expand Project", table: "Sidebar"),
-                           String(localized: "Collapse Project", table: "Sidebar"))
-        ) { expanded in
-            guard !manager.isClosed, zip(projects, identities).allSatisfy({ project, identity in
-                project.matchesPanelTarget(identity) && manager.displayedProjects.contains { $0 === project }
-            }) else { return }
-            for project in projects where (project.filesRootExpanded == true) != expanded {
-                project.filesRootExpanded = expanded
-            }
         }
         if !paths.revealablePaths().isEmpty {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {

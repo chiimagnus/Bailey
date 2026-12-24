@@ -974,15 +974,13 @@ struct RecentCommitsView: View {
         case .folder(let node, _):
             TreeFolderRow(
                 row: node, scale: fontScale, leadingInset: inset,
-                focusRing: isFocusedRow(row.id), contextRing: contextRowID == row.id,
+                focusRing: isFocusedRow(row.id),
                 isSelected: selection.ids.contains(row.id),
                 listActive: listFocused
             ) {
                 if !selectRow(row.id) { activate(row, commit: commit) }
             }
             .background { fileRails(layout.bottomRails, spacing: spacing) }
-            .background { contextTarget(for: row.id) }
-            .contextMenu { disclosureMenu(for: row.id) }
         case .historicalFile(let file, let node, let showDirectory):
             changedFile(file, row: node, in: commit, showDirectory: showDirectory, inset: inset)
                 .background { fileRails(layout.bottomRails, spacing: spacing) }
@@ -1145,19 +1143,6 @@ struct RecentCommitsView: View {
         if !folders.isEmpty { setFolderExpansion(expanded, folders) }
         let next = expanded ? expandedCommitIDs.union(commitIDs) : expandedCommitIDs.subtracting(commitIDs)
         if next != expandedCommitIDs { expandedCommitIDs = next }
-    }
-
-    private func disclosureMenu(for id: String) -> TreeDisclosureMenu {
-        let ids = TreeDisclosure.targets(at: id, in: selection.ids)
-        let targets = graphPresentation?.disclosures(in: ids) ?? []
-        let collapsed = readCollapsedFolders()
-        return TreeDisclosureMenu(states: targets.map { target in
-            target.folderKey.map { !collapsed.contains($0) } ?? expandedCommitIDs.contains(target.commitID)
-        }) { expanded in
-            guard let presentation = graphPresentation,
-                  presentation.disclosures(in: ids) == targets else { return }
-            applyDisclosure(expanded, to: targets)
-        }
     }
 
     private func isRequestedExpanded(_ target: GraphDisclosure) -> Bool {
@@ -1496,9 +1481,13 @@ struct RecentCommitsView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { selectAndToggle(commit) }
-        content
-            .background { contextTarget(for: id) }
-            .contextMenu { commitContextMenu(commit) }
+        if commit.worktree == nil {
+            content
+                .background { contextTarget(for: id) }
+                .contextMenu { commitContextMenu(commit) }
+        } else {
+            content
+        }
     }
 
     private func graphNodeButton(
@@ -1525,7 +1514,6 @@ struct RecentCommitsView: View {
 
     @ViewBuilder
     private func commitContextMenu(_ commit: Commit) -> some View {
-        disclosureMenu(for: commitRowID(commit))
         if isMultipleSelection(for: commitRowID(commit)) {
             multipleSelectionMenu()
         } else if let stash = commit.stash {
@@ -1761,7 +1749,6 @@ struct RecentCommitsView: View {
             contextTarget(for: commitRowID(commit))
         }
         .contextMenu {
-            disclosureMenu(for: commitRowID(commit))
             if isMultipleSelection(for: commitRowID(commit)) {
                 multipleSelectionMenu()
             } else if let head = commit.references.first(where: { $0.kind == .detachedHead }) {
@@ -1835,7 +1822,6 @@ struct RecentCommitsView: View {
             contextTarget(for: commitRowID(commit))
         }
         .contextMenu {
-            disclosureMenu(for: commitRowID(commit))
             if isMultipleSelection(for: commitRowID(commit)) {
                 multipleSelectionMenu()
             } else {
@@ -1893,10 +1879,7 @@ struct RecentCommitsView: View {
                 if isMultipleSelection(for: commitRowID(commit)) {
                     referencesMenu
                         .background { contextTarget(for: commitRowID(commit)) }
-                        .contextMenu {
-                            disclosureMenu(for: commitRowID(commit))
-                            multipleSelectionMenu()
-                        }
+                        .contextMenu { multipleSelectionMenu() }
                 } else {
                     referencesMenu
                 }
@@ -1963,7 +1946,6 @@ struct RecentCommitsView: View {
             contextTarget(for: commitRowID(commit))
         }
         .contextMenu {
-            disclosureMenu(for: commitRowID(commit))
             if isMultipleSelection(for: commitRowID(commit)) {
                 multipleSelectionMenu()
             } else {
@@ -2117,7 +2099,7 @@ struct RecentCommitsView: View {
             directory: showDirectory ? entry.directory : nil,
             displayed: isDisplayedWorktreeFile(entry, staged: staged, in: worktree),
             isSelected: selection.ids.contains(id), listActive: listFocused,
-            focusRing: isFocusedRow(id), contextRing: contextRowID == id,
+            focusRing: isFocusedRow(id),
             leadingInset: inset,
             accessibilityHint: staged
                 ? String(localized: "Open Staged Diff", table: "Git")
@@ -2126,8 +2108,6 @@ struct RecentCommitsView: View {
                 if !selectRow(id) { openWorktreeDiff(worktree, entry, staged) }
             }
         ) { _ in EmptyView() }
-        .background { if isMultipleSelection(for: id) { contextTarget(for: id) } }
-        .contextMenu { if isMultipleSelection(for: id) { disclosureMenu(for: id) } }
     }
 
     @ViewBuilder
@@ -2151,34 +2131,30 @@ struct RecentCommitsView: View {
                 if !selectRow(id) { openDiff(commit, file) }
             }
         ) { _ in EmptyView() }
-        let hasFileActions = file.status != "D" && commit.stash == nil
-        if hasFileActions || isMultipleSelection(for: id) {
+        if file.status != "D", commit.stash == nil, !isMultipleSelection(for: id) {
             content
                 .background { contextTarget(for: id) }
                 .contextMenu {
-                    disclosureMenu(for: id)
-                    if hasFileActions && !isMultipleSelection(for: id) {
-                        Button(String(localized: "Open File", table: "Sidebar")) {
-                            fileAction(commit, file, .workingFile(.open))
-                        }
-                        Button(String(localized: "View File at Revision", table: "Git")) {
-                            fileAction(commit, file, .viewRevision)
-                        }
-                        .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
-                        Button(String(localized: "Compare with Working File", table: "Git")) {
-                            fileAction(commit, file, .compareWorktree)
-                        }
-                        .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
-                        Divider()
-                        HistoricalWorkingFileAction.pathMenu(isLocal: canRevealInFinder) {
-                            fileAction(commit, file, .workingFile($0))
-                        }
-                        Divider()
-                        Button(String(localized: "Reset File to Revision…", table: "Git")) {
-                            fileAction(commit, file, .resetFile)
-                        }
-                        .disabled(!canActOnCommit)
+                    Button(String(localized: "Open File", table: "Sidebar")) {
+                        fileAction(commit, file, .workingFile(.open))
                     }
+                    Button(String(localized: "View File at Revision", table: "Git")) {
+                        fileAction(commit, file, .viewRevision)
+                    }
+                    .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
+                    Button(String(localized: "Compare with Working File", table: "Git")) {
+                        fileAction(commit, file, .compareWorktree)
+                    }
+                    .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
+                    Divider()
+                    HistoricalWorkingFileAction.pathMenu(isLocal: canRevealInFinder) {
+                        fileAction(commit, file, .workingFile($0))
+                    }
+                    Divider()
+                    Button(String(localized: "Reset File to Revision…", table: "Git")) {
+                        fileAction(commit, file, .resetFile)
+                    }
+                    .disabled(!canActOnCommit)
                 }
         } else {
             content

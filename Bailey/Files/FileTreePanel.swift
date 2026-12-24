@@ -560,15 +560,6 @@ private struct FileTreeRow: View {
         let multiple = selection.count > 1
         let single = selection.count == 1
         let directory = model.operationDirectory(for: target)
-        let disclosurePaths = target.path == item.path ? Set(selection) : [item.path]
-        let folders = model.disclosureDirectories(in: disclosurePaths)
-        TreeDisclosureMenu(states: folders.map(model.isExpanded)) { expanded in
-            Task {
-                guard isAvailableTarget(), model.renamingPath == nil, model.draft == nil,
-                      model.visibleItem(at: item.path) != nil else { return }
-                await model.setExpanded(expanded, paths: Set(folders.map(\.path)))
-            }
-        }
         if !isRemote && single {
             Button(String(localized: "Open in Default App", table: "Sidebar")) {
                 guard isAvailableTarget() else { return }

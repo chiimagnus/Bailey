@@ -7,33 +7,12 @@ enum TreeEditAction {
 }
 
 enum TreeDisclosure {
-    static func targets<ID: Hashable>(at target: ID, in selection: Set<ID>) -> Set<ID> {
-        selection.contains(target) ? selection : [target]
-    }
-
     static func keyboardBatch<ID: Hashable>(
         _ keyCode: UInt16, cursor: ID?, selection: Set<ID>
     ) -> (expanded: Bool, targets: Set<ID>)? {
         guard keyCode == 123 || keyCode == 124, let cursor,
               selection.count > 1, selection.contains(cursor) else { return nil }
         return (keyCode == 124, selection)
-    }
-}
-
-struct TreeDisclosureMenu: View {
-    let states: [Bool]
-    var singleTitles: (expand: String, collapse: String)? = nil
-    let perform: (Bool) -> Void
-
-    var body: some View {
-        if states.contains(false) {
-            Button(states.count > 1 ? String(localized: "Expand Selected", table: "Sidebar")
-                   : singleTitles?.expand ?? String(localized: "Expand", table: "Sidebar")) { perform(true) }
-        }
-        if states.contains(true) {
-            Button(states.count > 1 ? String(localized: "Collapse Selected", table: "Sidebar")
-                   : singleTitles?.collapse ?? String(localized: "Collapse", table: "Sidebar")) { perform(false) }
-        }
     }
 }
 
@@ -587,6 +566,7 @@ struct TreeCompactSegment<MenuContent: View>: View {
     var isContextTarget = false
     var isDropTarget = false
     var nativeClickOwner = false
+    var hasContextMenu = true
     let onClick: () -> Void
     let onContextClick: () -> Void
     let onMenuClosed: () -> Void
@@ -611,10 +591,12 @@ struct TreeCompactSegment<MenuContent: View>: View {
         .highPriorityGesture(TapGesture().onEnded { onClick() },
                              including: nativeClickOwner ? .none : .all)
         .overlay {
-            ContextMenuClickTarget(onContextClick: onContextClick,
-                                   onMenuClosed: onMenuClosed,
-                                   accessibilityID: TreeRowStyle.compactComponentAccessibilityID(index),
-                                   menuContent: menuContent)
+            if hasContextMenu {
+                ContextMenuClickTarget(onContextClick: onContextClick,
+                                       onMenuClosed: onMenuClosed,
+                                       accessibilityID: TreeRowStyle.compactComponentAccessibilityID(index),
+                                       menuContent: menuContent)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(component.accessibilityLabel)

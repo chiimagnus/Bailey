@@ -7,22 +7,61 @@ import XCTest
 final class ProjectRowReorderTests: XCTestCase {
     private let application = WorkspaceApplication()
 
-    func testTreeDisclosureNativeMenuOffersOnlyDirectionsThatChangeTheTargets() {
-        let expand = String(localized: "Expand Selected", table: "Sidebar")
-        let collapse = String(localized: "Collapse Selected", table: "Sidebar")
-        for (states, titles, expected) in [
-            ([false, true], [expand, collapse], [true, false]),
-            ([false, false], [expand], [true]),
-            ([true, true], [collapse], [false]),
-            ([], [], [])
-        ] {
-            var delivered: [Bool] = []
-            let menu = NSHostingMenu(rootView: TreeDisclosureMenu(states: states) { delivered.append($0) })
-            menu.update()
-            XCTAssertEqual(menu.items.map(\.title), titles)
-            for index in menu.items.indices { menu.performActionForItem(at: index) }
-            XCTAssertEqual(delivered, expected)
+    func testNativeProjectRootMenusKeepProjectCommandsWithoutDisclosure() async throws {
+        let owner = application.makeWindow()
+        defer { owner.windowClosed() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = try ["Alpha", "Beta"].map { name in
+            let directory = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            return Project(customDirectory: directory.path, layout: owner.dockLayout)
         }
+        owner.projects = projects
+        owner.selectProject(id: try XCTUnwrap(projects.first?.id))
+        projects[0].filesRootExpanded = true
+        projects[1].filesRootExpanded = false
+
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 320, height: 440),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: ProjectFilesPanel(manager: owner, git: owner.git))
+        host.sizingOptions = []
+        window.contentView = host
+        owner.attach(to: window)
+        window.orderBack(nil)
+        let close = String(localized: "Close Project", table: "Sidebar")
+        func projectMenus(in view: NSView) -> [[String]] {
+            if let menu = (view as? ContextMenuClickView)?.makeOwnedMenu?() {
+                menu.update()
+                let titles = menu.items.map(\.title)
+                if titles.contains(close) { return [titles] }
+            }
+            return view.subviews.flatMap(projectMenus(in:))
+        }
+        var menus: [[String]] = []
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            menus = projectMenus(in: host)
+            if menus.count == projects.count { break }
+            try await Task.sleep(for: .milliseconds(20))
+        } while .now < deadline
+        XCTAssertEqual(menus.count, projects.count)
+        let expected = [
+            String(localized: "New File…", table: "Sidebar"),
+            String(localized: "New Folder…", table: "Sidebar"),
+            String(localized: "Reveal in Finder", table: "Sidebar"),
+            close
+        ]
+        for titles in menus {
+            XCTAssertTrue(expected.allSatisfy(titles.contains))
+            XCTAssertFalse(titles.contains { $0.hasPrefix("Expand") || $0.hasPrefix("Collapse")
+                || $0.hasPrefix("展开") || $0.hasPrefix("折叠") }, "\(titles)")
+        }
+        XCTAssertEqual(projects.map(\.filesRootExpanded), [true, false])
     }
 
     func testProjectRowsPreviewAndCommitTheSameOrder() {
