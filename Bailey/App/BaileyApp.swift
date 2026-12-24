@@ -102,7 +102,7 @@ struct FocusedPathActions {
     let revealablePaths: () -> [String]
 
     static func file(
-        _ file: FileTab, in project: Project,
+        _ file: FileTab, in project: TabWorkspace,
         isValid: @escaping () -> Bool
     ) -> Self {
         let paths: (Bool) -> [String] = { [weak file, weak project] absolute in
@@ -110,8 +110,8 @@ struct FocusedPathActions {
                   project.tabs.contains(where: { $0.content.id == file.id }),
                   isValid() else { return [] }
             if absolute { return [file.path] }
-            guard file.workspaceIdentity == project.workspaceIdentity else { return [] }
-            return relativePaths([file.path], in: project.customDirectory)
+            guard file.workspaceIdentity == project.workspaceIdentity, let directory = project.projectRoot else { return [] }
+            return relativePaths([file.path], in: directory)
         }
         return Self(paths: paths, revealablePaths: { [weak file] in
             guard let file, file.workspaceIdentity == nil else { return [] }
@@ -120,11 +120,12 @@ struct FocusedPathActions {
     }
 
     /// Git worktree targets use the same base as the project's Files panel.
-    static func worktree(in project: Project, paths: @escaping () -> [String]) -> Self {
+    static func worktree(in project: TabWorkspace, paths: @escaping () -> [String]) -> Self {
         Self(paths: { absolute in
             let targets = paths()
             guard !absolute else { return targets }
-            return relativePaths(targets, in: project.customDirectory)
+            guard let directory = project.projectRoot else { return [] }
+            return relativePaths(targets, in: directory)
         }, revealablePaths: {
             project.workspaceIdentity == nil ? paths() : []
         })
@@ -234,18 +235,17 @@ private struct MainMenuActions {
             guard let project = owner.selectedProject else { return nil }
             return { owner.close(project) }
         case .nextTab, .previousTab:
-            guard (owner.selectedProject?.dock.workEntries.count ?? 0) >= 2 else { return nil }
+            guard owner.activeTabWorkspace.dock.workEntries.count >= 2 else { return nil }
             return {
                 if command == .nextTab { owner.selectNextPanel() }
                 else { owner.selectPreviousPanel() }
             }
         case .showFiles: return { owner.showPanel(.files) }
         case .showGit:
-            guard owner.selectedProject != nil else { return nil }
             return { owner.showPanel(.git) }
         case .toggleLeftPanels, .toggleRightPanels:
             let side: DockSide = command == .toggleLeftPanels ? .left : .right
-            guard owner.selectedProject?.dock.root.sideGroups(side).isEmpty == false else { return nil }
+            guard !owner.activeTabWorkspace.dock.root.sideGroups(side).isEmpty else { return nil }
             return { owner.toggleDockSide(side) }
         case .togglePreview:
             guard owner.filePreviewMenuTitle != nil else { return nil }
@@ -269,7 +269,6 @@ private struct MainMenuActions {
             guard owner.diffLayoutTarget != nil else { return nil }
             return { owner.toggleDiffLayout() }
         case .newTerminal, .newBrowserTab:
-            guard owner.selectedProject != nil else { return nil }
             return {
                 if command == .newTerminal { owner.newSession() }
                 else { owner.newBrowserTab() }
@@ -312,11 +311,11 @@ private struct MainMenuActions {
                     return { owner.activateProjectSelection(id: id) }
                 }
                 if command == ShortcutCommand.PositionFamily.tab.command(at: index) {
-                    guard let project = owner.selectedProject else { return nil }
+                    let project = owner.activeTabWorkspace
                     let entries = project.dock.workEntries
                     guard entries.indices.contains(index) else { return nil }
                     let item = entries[index].id
-                    return { if owner.selectedProject === project { owner.selectPanel(item) } }
+                    return { if owner.activeTabWorkspace === project { owner.selectPanel(item) } }
                 }
             }
             return nil
@@ -366,7 +365,7 @@ final class MainMenuPresentation {
         return true
     }
 
-    func panelEntries(for project: Project?) -> [PanelMenuEntry] {
+    func panelEntries(for project: TabWorkspace?) -> [PanelMenuEntry] {
         _ = completedTrackings
         return tracked?.panels ?? PanelMenuEntry.entries(for: project)
     }
@@ -376,19 +375,19 @@ final class MainMenuPresentation {
         return tracked?.projects ?? ProjectMenuEntry.entries(for: projects)
     }
 
-    func beginTracking(project: Project?, projects: [Project], windowID: UUID? = nil) {
+    func beginTracking(project: TabWorkspace?, projects: [Project], windowID: UUID? = nil) {
         tracked = (PanelMenuEntry.entries(for: project, captureDisplay: true),
                    ProjectMenuEntry.entries(for: projects, captureDisplay: true),
-                   project?.dock.activeMember, project?.dock.activeWorkItem, project?.id, windowID)
+                   project?.dock.activeMember, project?.dock.activeWorkItem, (project as? Project)?.id, windowID)
         trackingEpoch &+= 1
     }
 
-    func activePanel(for project: Project?) -> DockItem? {
+    func activePanel(for project: TabWorkspace?) -> DockItem? {
         if let tracked { return tracked.activePanel }
         return project?.dock.activeMember
     }
 
-    func activeWorkPanel(for project: Project?) -> DockItem? {
+    func activeWorkPanel(for project: TabWorkspace?) -> DockItem? {
         if let tracked { return tracked.activeWorkPanel }
         return project?.dock.activeWorkItem
     }
@@ -490,7 +489,6 @@ private struct BaileyCommands: Commands {
                 application.showSettings(in: manager)
             }
             .keyboardShortcut(menuShortcut(.settings))
-            .disabled(manager?.attachedWindow?.attachedSheet != nil)
 
             Button(DockItem.plugins.label(project: nil)) {
                 manager?.showPanel(.plugins)
@@ -516,7 +514,7 @@ private struct BaileyCommands: Commands {
                 manager?.chooseFiles()
             }
             .keyboardShortcut(menuShortcut(.openFile))
-            .disabled(manager?.selectedProject == nil)
+            .disabled(manager == nil)
         }
         CommandGroup(replacing: .help) {
             Button(String(localized: "Bailey Help", table: "Interface")) {
@@ -656,6 +654,12 @@ private struct BaileyCommands: Commands {
                 .keyboardShortcut(menuShortcut(.closeProject))
                 .disabled(!actions.enabled(.closeProject))
 
+                if let manager, manager.selectedProject != nil, !manager.windowTabs.tabs.isEmpty {
+                    Button(String(localized: "Window Tabs", table: "Interface")) {
+                        manager.showWindowTabs()
+                    }
+                }
+
                 let entries = menuPresentation.projectEntries(for: manager?.displayedProjects ?? [])
                 if !entries.isEmpty {
                     Divider()
@@ -702,7 +706,7 @@ private struct BaileyCommands: Commands {
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
                 .disabled(manager?.canSwitchRecentTabs != true)
 
-                let entries = menuPresentation.panelEntries(for: manager?.selectedProject)
+                let entries = menuPresentation.panelEntries(for: manager?.activeTabWorkspace)
                 if !entries.isEmpty {
                     Divider()
 
@@ -710,10 +714,10 @@ private struct BaileyCommands: Commands {
                     ForEach(entries) { item in
                         Button(action: {
                             guard let manager, manager.settingsIdentity == windowID,
-                                  manager.selectedProjectID == item.projectID else { return }
+                                  manager.activeTabWorkspace.id == item.workspaceID else { return }
                             manager.selectPanel(item.id)
                         }) {
-                            PanelMenuLabel(item: item, presentation: menuPresentation, project: manager?.selectedProject)
+                            PanelMenuLabel(item: item, presentation: menuPresentation, project: manager?.activeTabWorkspace)
                         }
                         .keyboardShortcut(positionMenuShortcut(.tab, at: item.index))
                     }
@@ -724,19 +728,19 @@ private struct BaileyCommands: Commands {
 
             Button(action: { actions.run(.showFiles) }) {
                 ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
-                              project: manager?.selectedProject, presentation: menuPresentation)
+                              project: manager?.activeTabWorkspace, presentation: menuPresentation)
             }
             .keyboardShortcut(menuShortcut(.showFiles))
             .disabled(!actions.enabled(.showFiles))
 
             Button(action: { actions.run(.showGit) }) {
                 ToolMenuLabel(item: .git, title: String(localized: "Git Manager", table: "Sidebar"),
-                              project: manager?.selectedProject, presentation: menuPresentation)
+                              project: manager?.activeTabWorkspace, presentation: menuPresentation)
             }
             .keyboardShortcut(menuShortcut(.showGit))
             .disabled(!actions.enabled(.showGit))
 
-            if let dock = manager?.selectedProject?.dock {
+            if let dock = manager?.activeTabWorkspace.dock {
                 let node = dock.root
                 let hidden = dock.hiddenGroupIDs(in: node)
                 ForEach([DockSide.left, .right], id: \.self) { side in
@@ -934,7 +938,7 @@ private struct BaileyCommands: Commands {
 private struct ToolMenuLabel: View {
     let item: DockItem
     let title: String
-    let project: Project?
+    let project: TabWorkspace?
     let presentation: MainMenuPresentation
 
     var body: some View {
@@ -948,7 +952,7 @@ private struct ToolMenuLabel: View {
 private struct PanelMenuLabel: View {
     let item: PanelMenuEntry
     let presentation: MainMenuPresentation
-    let project: Project?
+    let project: TabWorkspace?
 
     var body: some View {
         let _ = presentation.trackingEpoch
@@ -973,18 +977,18 @@ private struct ProjectMenuLabel: View {
 
 struct PanelMenuEntry: Identifiable {
     let id: DockItem
-    let projectID: UUID
+    let workspaceID: UUID
     let index: Int
     private weak var liveTab: PaneTab?
-    private weak var liveProject: Project?
+    private weak var liveProject: TabWorkspace?
     private let capturedDisplay: (title: String, icon: NSImage)?
 
     var title: String { capturedDisplay?.title ?? liveTab?.displayTitle ?? id.label(project: liveProject) }
     var icon: NSImage { capturedDisplay?.icon ?? Self.icon(for: liveTab, item: id) }
 
-    init(item: DockItem, tab: PaneTab?, project: Project, index: Int, captureDisplay: Bool) {
+    init(item: DockItem, tab: PaneTab?, project: TabWorkspace, index: Int, captureDisplay: Bool) {
         id = item
-        projectID = project.id
+        workspaceID = project.id
         self.index = index
         liveTab = captureDisplay ? nil : tab
         liveProject = captureDisplay ? nil : project
@@ -1004,7 +1008,7 @@ struct PanelMenuEntry: Identifiable {
         return NSImage(systemSymbolName: tab.content.systemImage, accessibilityDescription: nil) ?? NSImage()
     }
 
-    static func entries(for project: Project?, captureDisplay: Bool = false) -> [Self] {
+    static func entries(for project: TabWorkspace?, captureDisplay: Bool = false) -> [Self] {
         guard let project else { return [] }
         let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
         return project.dock.workEntries.enumerated().map { index, entry in

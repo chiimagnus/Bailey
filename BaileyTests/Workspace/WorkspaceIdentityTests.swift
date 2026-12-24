@@ -624,13 +624,13 @@ final class WorkspaceIdentityTests: XCTestCase {
 
         // The group was selected when a Finder provider began loading, but
         // the user switched to B before its local file URL was delivered.
-        let destination = (projectID: a.id, groupID: targetGroup.id)
+        let destination = (workspaceID: a.id, groupID: targetGroup.id)
         XCTAssertEqual(manager.openExternalLocalItems([file], destination: destination), [file])
         XCTAssertTrue(manager.selectedProject === b)
         XCTAssertTrue(a.tabs.isEmpty)
         XCTAssertTrue(b.tabs.isEmpty)
         manager.selectedProjectID = a.id
-        let invalidGroup = (projectID: a.id, groupID: UUID())
+        let invalidGroup = (workspaceID: a.id, groupID: UUID())
         XCTAssertEqual(manager.openExternalLocalItems([file], destination: invalidGroup), [file])
         XCTAssertTrue(a.tabs.isEmpty)
     }
@@ -699,9 +699,10 @@ final class WorkspaceIdentityTests: XCTestCase {
         let manager = self.workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
 
-        XCTAssertEqual(manager.openExternalLocalItems([file]), [file])
+        XCTAssertTrue(manager.openExternalLocalItems([file]).isEmpty)
         XCTAssertTrue(manager.projects.isEmpty)
         XCTAssertNil(manager.selectedProject)
+        XCTAssertEqual(manager.windowTabs.selectedTab?.content.title, file.lastPathComponent)
     }
 
     func testFinderMacFileInSSHProjectUsesLocalBackend() async throws {

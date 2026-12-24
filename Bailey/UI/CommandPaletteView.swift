@@ -365,6 +365,12 @@ struct CommandPaletteView: View {
                     manager.close(project)
                 }
             )
+            if !manager.windowTabs.tabs.isEmpty {
+                items.append(
+                    PaletteCommand(id: "window-tabs", title: LocalizedStringResource("Window Tabs", table: "Interface"),
+                                   systemImage: "macwindow") { manager.showWindowTabs() }
+                )
+            }
         }
 
         for (index, project) in manager.displayedProjects.enumerated() where project.id != manager.selectedProjectID {
@@ -393,10 +399,11 @@ struct CommandPaletteView: View {
     /// The directory shows as a subtitle and the project name folds into the
     /// searchable text, so typing a repo or folder name finds its sessions.
     private var sessionCommands: [PaletteCommand] {
-        manager.projects.flatMap { project in
-            project.sessions.map { session in
+        manager.tabWorkspaces.flatMap { workspace in
+            let scope = (workspace as? Project)?.name ?? String(localized: "Window Tabs", table: "Interface")
+            return workspace.sessions.map { session in
                 let directory = sessionDirectory(session)
-                let search = [session.title, project.name, directory]
+                let search = [session.title, scope, directory]
                     .compactMap { $0 }
                     .joined(separator: " ")
                 return PaletteCommand(

@@ -690,6 +690,22 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(manager.settingsPresentation.canGoBack)
     }
 
+    func testWindowCommandsCreateAndCloseWorkTabsWithoutAProject() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        XCTAssertNil(manager.selectedProject)
+        manager.newSession()
+        manager.newBrowserTab()
+        XCTAssertTrue(manager.projects.isEmpty)
+        XCTAssertTrue(manager.canSwitchRecentTabs)
+        XCTAssertTrue(manager.hasSelectedBrowser)
+        manager.closeActivePanelOrWindow()
+        XCTAssertFalse(manager.hasSelectedBrowser)
+        XCTAssertTrue(manager.canClearActiveTerminal)
+        XCTAssertFalse(manager.isClosed)
+        XCTAssertTrue(manager.projects.isEmpty)
+    }
+
     func testSettingsOnAnEmptyWorkspaceDoesNotOpenAProjectOrCloseTheWindow() throws {
         let manager = workspaceApplication.makeWindow()
         let otherWindow = workspaceApplication.makeWindow()
@@ -721,7 +737,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(manager.settingsPresentation.selectedPage, .space(target))
     }
 
-    func testThreeWindowToolsPersistAndEmptyWorkspaceClosesOnlyThePluginLeaf() throws {
+    func testThreeWindowToolsPersistAndThePluginCanBeDetachedAndClosedWithoutAProject() throws {
         let manager = workspaceApplication.makeWindow()
         let restored = workspaceApplication.makeWindow()
         defer { manager.windowClosed(); restored.windowClosed() }
@@ -744,7 +760,8 @@ final class DockWorkspaceTests: XCTestCase {
         restored.selectedProjectID = nil
         restored.showPanel(.plugins)
         XCTAssertEqual(restored.dockLayout.root.group(containing: .plugins)?.selected, saved.item)
-        restored.closeEmptyWorkspaceTab(.plugins)
+        XCTAssertTrue(restored.windowTabs.dock.detach(.plugins, from: saved.id))
+        restored.closePanel(.plugins, in: restored.windowTabs)
         XCTAssertNil(restored.dockLayout.root.group(containing: .plugins))
         XCTAssertEqual(restored.dockLayout.root.group(containing: .git)?.composition(id: saved.id)?.members,
                        [.git, .files])
@@ -773,9 +790,41 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
         XCTAssertEqual(restored.dockLayout.root.group(id: workGroup.id)?.items, [blank])
         restored.closeActivePanelOrWindow()
-        XCTAssertEqual(restored.dockLayout.root, originalLayout)
+        XCTAssertNil(restored.dockLayout.root.group(id: workGroup.id))
+        XCTAssertNotNil(restored.dockLayout.root.group(containing: .files))
         manager.showPanel(.plugins)
         XCTAssertEqual(manager.dockLayout.root.group(id: workGroup.id)?.items, [.plugins])
+    }
+
+    func testWindowTabsKeepTheirInstancesAndDockPlacementWhileProjectsChange() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let original = try XCTUnwrap(manager.activeTabWorkspace.dock.root.groups.first(where: \.isVacant))
+        manager.newBrowserTab(inGroup: original.id)
+        let browser = try XCTUnwrap(manager.windowTabs.selectedTab)
+        manager.newSession(inGroup: original.id)
+        let terminal = try XCTUnwrap(manager.windowTabs.selectedTab)
+        XCTAssertTrue(manager.windowTabs.movePanels(.tab(terminal.id), into: original.id, edge: .bottom))
+        let split = try XCTUnwrap(manager.windowTabs.dock.group(containing: .tab(terminal.id)))
+        XCTAssertNotEqual(split.id, original.id)
+        let sharedLayout = manager.dockLayout.root
+
+        let project = Project(customDirectory: "/fixture/dock", layout: manager.dockLayout)
+        manager.projects.append(project)
+        manager.selectProject(id: project.id)
+        XCTAssertTrue(manager.activeTabWorkspace === project)
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertEqual(manager.dockLayout.root, sharedLayout)
+        manager.showWindowTabs()
+        XCTAssertTrue(manager.activeTabWorkspace === manager.windowTabs)
+        XCTAssertTrue(manager.windowTabs.tabs.contains { $0 === browser })
+        XCTAssertTrue(manager.windowTabs.selectedTab === terminal)
+        XCTAssertEqual(manager.windowTabs.dock.group(containing: .tab(terminal.id))?.id, split.id)
+        manager.selectProject(id: project.id)
+        manager.close(project)
+        XCTAssertNil(manager.selectedProject)
+        XCTAssertTrue(manager.windowTabs.selectedTab === terminal)
+        XCTAssertTrue(manager.windowTabs.tabs.contains { $0 === browser })
     }
 
     func testProjectSwitchCollapsesOnlyPreviousRootAndExpandsDestination() {

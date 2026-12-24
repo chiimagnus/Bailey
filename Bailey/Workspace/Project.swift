@@ -3,53 +3,20 @@ import Combine
 import Foundation
 import Observation
 
-/// A project groups tabs and appears as one row in the left sidebar. Each tab
-/// holds one terminal, file, browser, or diff; see
-/// `PaneTab`. A project can have zero terminal sessions or tabs; closing the last
-/// tab leaves the project open — only the explicit "Close Project" action (see
-/// `WorkspaceWindowModel.close(_:)`) removes it from the manager.
 @MainActor
 @Observable
-final class Project: nonisolated Identifiable {
+class TabWorkspace: nonisolated Identifiable {
     nonisolated let id = UUID()
 
     struct ClosedTab {
-        let projectID: UUID
+        let workspaceID: UUID
         let snapshot: SessionSnapshot.ProjectSnapshot.TabSnapshot
         let groupID: UUID?
         let indexInGroup: Int?
     }
 
-    /// The directory selected when adding a project. Never follows a terminal.
-    var customDirectory: String {
-        didSet { if customDirectory != oldValue { onSnapshotChange?() } }
-    }
-    private var storedCustomName: String?
-    var customName: String? {
-        get { storedCustomName }
-        set {
-            let name = Self.normalizedName(newValue)
-            guard name != storedCustomName else { return }
-            storedCustomName = name
-            onSnapshotChange?()
-        }
-    }
-
-    /// Selected SSH host, if this sidebar root is remote.
-    let sshHost: String?
-    /// An explicitly added SSH file is anchored to its parent directory.
-    var pinnedFile: String? {
-        didSet { if pinnedFile != oldValue { onSnapshotChange?() } }
-    }
-    /// File browser state belongs to the project, not a transient tool tab.
-    let fileTree = FileTreeModel()
-    /// nil until the project is first selected or its root is explicitly opened.
-    var filesRootExpanded: Bool?
-    /// Manual Git section disclosure survives panel remounts while this project is open.
-    var gitCollapsedSections: Set<GitStatusModel.ChangeSection> = []
-    var gitChangesCollapsed = false
-    var gitGraphCollapsed = false
-    @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
+    var projectRoot: String? { nil }
+    var sshHost: String? { nil }
     let dock: DockWorkspaceModel
     private var storedTabs: [PaneTab] = []
     var tabs: [PaneTab] {
@@ -76,44 +43,19 @@ final class Project: nonisolated Identifiable {
     /// because every way of reaching a tab — strip click, menu selection,
     /// opening a file — counts as a use.
     @ObservationIgnored private var recentTabIDs: [UUID] = []
-    @ObservationIgnored private var hostConnectionObservation: AnyCancellable?
 
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
     @ObservationIgnored var onClosedTab: ((ClosedTab) -> Void)?
     private(set) var isClosingPanels = false
     @ObservationIgnored private var pendingExitedSessions: Set<UUID> = []
-    init(customDirectory: String, sshHost: String? = nil, pinnedFile: String? = nil,
-         customName: String? = nil, layout: DockWindowLayout) {
-        self.customDirectory = customDirectory
-        storedCustomName = Self.normalizedName(customName)
-        self.sshHost = sshHost
-        self.pinnedFile = pinnedFile
+    init(layout: DockWindowLayout) {
         dock = DockWorkspaceModel(layout: layout)
         dock.onSnapshotChange = { [weak self] in self?.onSnapshotChange?() }
         dock.onDeactivate = { [weak self] item in
             guard let id = item.contentTabID else { return }
             self?.tabs.first { $0.id == id }?.content.deactivate()
         }
-        hostConnectionObservation = NotificationCenter.default
-            .publisher(for: SSHHostWorkspaces.connectionChanged)
-            .sink { [weak self] notification in
-                guard let self, let host = notification.object as? String, self.sshHost == host else { return }
-                self.rebindRemoteTabs()
-            }
-    }
-
-    var name: String { customName ?? defaultName }
-
-    var defaultName: String {
-        let path = pinnedFile ?? customDirectory
-        let name = (path as NSString).lastPathComponent
-        return name.isEmpty ? path : name
-    }
-
-    private static func normalizedName(_ name: String?) -> String? {
-        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
-        return name
     }
 
     /// Every terminal session across the project's independent tabs.
@@ -254,7 +196,7 @@ final class Project: nonisolated Identifiable {
 
     var panelContext: PanelContext {
         PanelContext(
-            identity: .init(project: id, workspace: workspaceIdentity, directory: customDirectory),
+            identity: .init(project: id, workspace: workspaceIdentity, directory: projectRoot ?? NSHomeDirectory()),
             backend: workspaceBackend
         )
     }
@@ -272,21 +214,6 @@ final class Project: nonisolated Identifiable {
             return file.path
         })
     }
-
-    /// Synchronize this project's fixed Files root under the caller's presentation lease.
-    func syncFiles(isCurrent: () -> Bool) async -> PanelContext.Identity? {
-        guard isCurrent() else { return nil }
-        let context = panelContext
-        let revision = context.connectionRevision
-        guard await fileTree.sync(
-            root: context.cwd, backend: context.backend, scope: context.scope,
-            panelIdentity: context.identity, connectionRevision: revision, displayedFiles: displayedFilePaths
-        ) else { return nil }
-        guard isCurrent(), matchesPanelTarget(context.identity),
-              context.connectionRevision == revision else { return nil }
-        return context.identity
-    }
-
 
     // MARK: - Sessions
 
@@ -315,7 +242,7 @@ final class Project: nonisolated Identifiable {
         launchCommand: String? = nil,
         initialInput: String? = nil
     ) -> TerminalSession {
-        let launchDirectory = directory ?? customDirectory
+        let launchDirectory = directory ?? projectRoot
         let remoteDirectory = sshHost == nil ? nil : launchDirectory
         let remoteCommand: String? = if let sshHost, let remoteDirectory {
             Self.remoteTerminalCommand(host: sshHost, directory: remoteDirectory)
@@ -387,16 +314,6 @@ final class Project: nonisolated Identifiable {
         return SSHHostWorkspaces.backend(for: sshHost)
     }
 
-    func rebindRemoteTabs() {
-        for content in tabs.map(\.content) {
-            switch content {
-            case .file(let file): file.reevaluateWorkspace(in: self)
-            case .diff(let diff): diff.reevaluateWorkspace(in: self)
-            case .session, .browser: break
-            }
-        }
-    }
-
     func terminateAll() {
         for tab in tabs { retire(tab) }
         for session in sessions { session.terminate() }
@@ -460,14 +377,14 @@ final class Project: nonisolated Identifiable {
             }
         default: return false
         }
-        let directory = customDirectory
+        let directory = projectRoot
         let sourceWorkspace = file.workspaceIdentity
         let request = file.textPreviewRequestID
         let connection = sourceWorkspace == nil ? 0 : panelContext.connectionRevision
 
         let sourceIsCurrent = { [weak self, weak file] in
             guard let self, let file else { return false }
-            return isCurrent() && file.textPreviewRequestID == request && self.customDirectory == directory
+            return isCurrent() && file.textPreviewRequestID == request && self.projectRoot == directory
                 && (sourceWorkspace == nil || (sourceWorkspace == self.workspaceIdentity
                     && self.panelContext.connectionRevision == connection))
                 && self.tabs.contains(where: { $0.id == tabID })
@@ -852,11 +769,12 @@ final class Project: nonisolated Identifiable {
     @discardableResult
     func newBrowserTab(
         initialURL: String? = nil,
-        initialFocus: BrowserTab.InitialFocus = .addressBar
+        initialFocus: BrowserTab.InitialFocus = .addressBar,
+        inGroup groupID: UUID? = nil
     ) -> BrowserTab {
         let browser = BrowserTab(initialURL: initialURL, initialFocus: initialFocus)
         let tab = makeTab(content: .browser(browser))
-        insertNextToSelected(tab)
+        insertNextToSelected(tab, inGroup: groupID)
         selectTab(tab.id)
         return browser
     }
@@ -879,6 +797,10 @@ final class Project: nonisolated Identifiable {
             return realNew + String(realPath.dropFirst(realOld.count))
         }
 
+        relocatePaths(in: workspace, using: moved)
+    }
+
+    func relocatePaths(in workspace: String?, using moved: (String) -> String?) {
         for tab in tabs {
             guard case .file(let file) = tab.content,
                   file.workspaceIdentity == workspace,
@@ -888,13 +810,6 @@ final class Project: nonisolated Identifiable {
             if file.previewKind != previousKind {
                 dock.setFilePreview(of: tab.id, visible: false)
             }
-        }
-        guard workspaceIdentity == workspace else { return }
-        if let pinnedFile, let updated = moved(pinnedFile) {
-            self.pinnedFile = updated
-        }
-        if let updated = moved(customDirectory) {
-            self.customDirectory = updated
         }
     }
 
@@ -1143,7 +1058,7 @@ final class Project: nonisolated Identifiable {
         }
         guard ownsTransaction() else { return false }
         let closed = targets.compactMap { tab in
-            tabSnapshot(tab).map { ClosedTab(projectID: self.id, snapshot: $0, groupID: target.groupID, indexInGroup: nil) }
+            tabSnapshot(tab).map { ClosedTab(workspaceID: self.id, snapshot: $0, groupID: target.groupID, indexInGroup: nil) }
         }
         let removed = Set(targets.map(\.id))
         let selectedIndex = tabs.firstIndex { $0.id == selectedTabID }
@@ -1216,7 +1131,7 @@ final class Project: nonisolated Identifiable {
         var requested: [PanelCloseTarget] = []
         for item in items {
             if let id = item.compositionID, let group = node.group(containing: item),
-               let composition = group.composition(id: id), composition.hasProjectMembers {
+               let composition = group.composition(id: id), composition.hasWorkMembers {
                 // Prompt in owner order; a companion never adds a second owner.
                 var seen = Set<UUID>()
                 let members = (composition.members.compactMap(\.tabID) + composition.members.compactMap(\.contentTabID))
@@ -1374,7 +1289,7 @@ final class Project: nonisolated Identifiable {
     }
 
     func reopenClosedTab(_ closed: ClosedTab) -> Bool {
-        guard closed.projectID == id, !isClosingPanels else { return false }
+        guard closed.workspaceID == id, !isClosingPanels else { return false }
         let snapshot = closed.snapshot
         let existing: PaneTab?
         switch snapshot.content {
@@ -1487,7 +1402,7 @@ final class Project: nonisolated Identifiable {
         let group = rememberingClose ? dock.group(containing: item) : nil
         let closed: ClosedTab?
         if rememberingClose, let snapshot = tabSnapshot(tab) {
-            closed = ClosedTab(projectID: id, snapshot: snapshot, groupID: group?.id,
+            closed = ClosedTab(workspaceID: id, snapshot: snapshot, groupID: group?.id,
                                indexInGroup: group?.items.firstIndex(of: item))
         } else {
             closed = nil
@@ -1503,8 +1418,6 @@ final class Project: nonisolated Identifiable {
         }
         setTabs(remaining)
         if let closed { onClosedTab?(closed) }
-        // Emptying the project does not close it — the project row stays in the
-        // sidebar until the user explicitly closes it.
     }
 
     private func retire(_ tab: PaneTab) {
@@ -1523,5 +1436,100 @@ final class Project: nonisolated Identifiable {
             diff.onSnapshotChange = nil
             diff.retireContent()
         }
+    }
+}
+
+@MainActor
+@Observable
+final class Project: TabWorkspace {
+    /// The directory selected when adding a project. Never follows a terminal.
+    var customDirectory: String {
+        didSet { if customDirectory != oldValue { onSnapshotChange?() } }
+    }
+    override var projectRoot: String? { customDirectory }
+    private var storedCustomName: String?
+    var customName: String? {
+        get { storedCustomName }
+        set {
+            let name = Self.normalizedName(newValue)
+            guard name != storedCustomName else { return }
+            storedCustomName = name
+            onSnapshotChange?()
+        }
+    }
+
+    private let host: String?
+    override var sshHost: String? { host }
+    /// An explicitly added SSH file is anchored to its parent directory.
+    var pinnedFile: String? {
+        didSet { if pinnedFile != oldValue { onSnapshotChange?() } }
+    }
+    let fileTree = FileTreeModel()
+    /// nil until the project is first selected or its root is explicitly opened.
+    var filesRootExpanded: Bool?
+    /// Manual Git section disclosure survives panel remounts while this project is open.
+    var gitCollapsedSections: Set<GitStatusModel.ChangeSection> = []
+    var gitChangesCollapsed = false
+    var gitGraphCollapsed = false
+    @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
+    @ObservationIgnored private var hostConnectionObservation: AnyCancellable?
+
+    init(customDirectory: String, sshHost: String? = nil, pinnedFile: String? = nil,
+         customName: String? = nil, layout: DockWindowLayout) {
+        self.customDirectory = customDirectory
+        storedCustomName = Self.normalizedName(customName)
+        host = sshHost
+        self.pinnedFile = pinnedFile
+        super.init(layout: layout)
+        hostConnectionObservation = NotificationCenter.default
+            .publisher(for: SSHHostWorkspaces.connectionChanged)
+            .sink { [weak self] notification in
+                guard let self, let host = notification.object as? String, self.sshHost == host else { return }
+                self.rebindRemoteTabs()
+            }
+    }
+
+    var name: String { customName ?? defaultName }
+
+    var defaultName: String {
+        let path = pinnedFile ?? customDirectory
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? path : name
+    }
+
+    private static func normalizedName(_ name: String?) -> String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Synchronize this project's fixed Files root under the caller's presentation lease.
+    func syncFiles(isCurrent: () -> Bool) async -> PanelContext.Identity? {
+        guard isCurrent() else { return nil }
+        let context = panelContext
+        let revision = context.connectionRevision
+        guard await fileTree.sync(
+            root: context.cwd, backend: context.backend, scope: context.scope,
+            panelIdentity: context.identity, connectionRevision: revision, displayedFiles: displayedFilePaths
+        ) else { return nil }
+        guard isCurrent(), matchesPanelTarget(context.identity),
+              context.connectionRevision == revision else { return nil }
+        return context.identity
+    }
+
+    func rebindRemoteTabs() {
+        for content in tabs.map(\.content) {
+            switch content {
+            case .file(let file): file.reevaluateWorkspace(in: self)
+            case .diff(let diff): diff.reevaluateWorkspace(in: self)
+            case .session, .browser: break
+            }
+        }
+    }
+
+    override func relocatePaths(in workspace: String?, using moved: (String) -> String?) {
+        super.relocatePaths(in: workspace, using: moved)
+        guard workspaceIdentity == workspace else { return }
+        if let pinnedFile, let updated = moved(pinnedFile) { self.pinnedFile = updated }
+        if let updated = moved(customDirectory) { customDirectory = updated }
     }
 }

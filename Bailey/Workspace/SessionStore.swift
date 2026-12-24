@@ -43,6 +43,13 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
         var iconValue: String
     }
 
+    struct TabWorkspaceSnapshot: Codable, Equatable, Sendable {
+        var tabs: [ProjectSnapshot.TabSnapshot]
+        var selectedTabIndex: Int?
+        var groups: [DockSavedGroup]
+        var activeGroupID: UUID?
+    }
+
     var projects: [ProjectSnapshot]
     var selectedProjectIndex: Int?
     var layout: DockNode
@@ -50,6 +57,11 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
     var spaces: [SpaceSnapshot]? = nil
     var selectedSpaceID: UUID? = nil
     var defaultSpaceID: UUID? = nil
+    var windowTabs: TabWorkspaceSnapshot? = nil
+
+    var savedTabs: [ProjectSnapshot.TabSnapshot] {
+        projects.flatMap(\.tabs) + (windowTabs?.tabs ?? [])
+    }
 }
 
 /// Persisted top level: one `SessionSnapshot` per open window, in
@@ -82,13 +94,20 @@ actor SessionStore {
         func withAvailableHistories() -> State {
             var result = self
             var referenced = Set<String>()
-            for w in result.windows.indices {
-                for p in result.windows[w].projects.indices {
-                    for t in result.windows[w].projects[p].tabs.indices {
-                        guard let key = result.windows[w].projects[p].tabs[t].historyKey else { continue }
-                        if result.histories[key] != nil { referenced.insert(key) }
-                        else { result.windows[w].projects[p].tabs[t].historyKey = nil }
-                    }
+            func retainAvailableHistories(_ tabs: inout [SessionSnapshot.ProjectSnapshot.TabSnapshot]) {
+                for index in tabs.indices {
+                    guard let key = tabs[index].historyKey else { continue }
+                    if histories[key] != nil { referenced.insert(key) }
+                    else { tabs[index].historyKey = nil }
+                }
+            }
+            for window in result.windows.indices {
+                for project in result.windows[window].projects.indices {
+                    retainAvailableHistories(&result.windows[window].projects[project].tabs)
+                }
+                if var standalone = result.windows[window].windowTabs {
+                    retainAvailableHistories(&standalone.tabs)
+                    result.windows[window].windowTabs = standalone
                 }
             }
             if result.histories.count != referenced.count {
@@ -119,8 +138,7 @@ actor SessionStore {
         let layoutChanged = previousWindows != state.windows
         let existing = readHistories() ?? [:]
         if layoutChanged {
-            let previousKeys = Set(previousWindows.flatMap(\.projects)
-                .flatMap(\.tabs).compactMap(\.historyKey))
+            let previousKeys = Set(previousWindows.flatMap(\.savedTabs).compactMap(\.historyKey))
             var required = state.histories
             for key in previousKeys where required[key] == nil {
                 required[key] = existing[key]

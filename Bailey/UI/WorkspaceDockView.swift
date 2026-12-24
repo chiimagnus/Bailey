@@ -30,9 +30,7 @@ struct DockLayout {
 
     var emptyProjectPaneID: UUID? {
         let candidates = panes.filter { pane in
-            !DockItem.auxiliaryTools.contains {
-                pane.group.contains($0) && pane.group.selected == pane.group.outerItem(containing: $0)
-            }
+            pane.group.isVacant || pane.group.selected == .git || pane.group.selected == .files
         }
         return (candidates.first { $0.group.isVacant }
             ?? candidates.first { !$0.group.contains(.files) }
@@ -334,7 +332,7 @@ final class DockTabDragCoordinator {
 
     /// Only releasing in the shown stack target uses the composition path.
     @discardableResult
-    func finish(project: Project, at release: CGPoint? = nil) -> Bool {
+    func finish(project: TabWorkspace, at release: CGPoint? = nil) -> Bool {
         defer { cancel() }
         guard sourceDock === project.dock, let source else { return false }
         let preview = position
@@ -368,8 +366,8 @@ struct WorkspaceDockView: View {
 
     var body: some View {
         GeometryReader { rootGeometry in
-            let project = manager.selectedProject
-            let layout = project?.dock.root ?? manager.dockLayout.root
+            let project = manager.activeTabWorkspace
+            let layout = project.dock.root
             DockTreeView(
                 node: layout, project: project, manager: manager,
                 git: git, dragging: dragging
@@ -381,7 +379,7 @@ struct WorkspaceDockView: View {
             }
             .onDisappear { manager.attachedWindow?.isMovable = true }
             .overlay(alignment: .topLeading) {
-                if let project, let position = dragging.position, position.destination != nil {
+                if let position = dragging.position, position.destination != nil {
                     let origin = rootGeometry.frame(in: .global).origin
                     HStack(spacing: 6 * metrics.scale) {
                         Image(systemName: position.item.symbol)
@@ -408,11 +406,11 @@ struct WorkspaceDockView: View {
                 }
             }
         }
-        .onChange(of: manager.selectedProjectID) {
+        .onChange(of: manager.activeTabWorkspace.id) {
             dragging.cancel()
-            dragging.useTabFrames(for: manager.selectedProject?.dock)
+            dragging.useTabFrames(for: manager.activeTabWorkspace.dock)
         }
-        .onChange(of: manager.selectedProject?.dock.hiddenGroupIDs) { dragging.cancel() }
+        .onChange(of: manager.activeTabWorkspace.dock.hiddenGroupIDs) { dragging.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             if (notification.object as? NSWindow) === manager.attachedWindow {
                 dragging.cancel()
@@ -453,7 +451,7 @@ extension DockItem {
         }
     }
 
-    func label(project: Project?, composition fallback: DockComposition? = nil) -> String {
+    func label(project: TabWorkspace?, composition fallback: DockComposition? = nil) -> String {
         switch self {
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
@@ -484,7 +482,7 @@ private struct DockTreeView: View {
     @Environment(\.dockMetrics) private var metrics
     private let themeChanges = Theme.changes
     let node: DockNode
-    let project: Project?
+    let project: TabWorkspace
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
@@ -579,21 +577,21 @@ private struct DockTreeView: View {
         let _ = themeChanges.revision
         GeometryReader { geometry in
             let bounds = CGRect(origin: .zero, size: geometry.size)
-            let hidden = project?.dock.hiddenGroupIDs(in: node) ?? []
+            let hidden = project.dock.hiddenGroupIDs(in: node)
             let layout = DockLayout(node, in: bounds, resizing: resizing, hiddenGroupIDs: hidden)
             let visiblePanes = layout.panes
-            let leftGroups = project == nil ? [] : node.sideGroups(.left)
-            let rightGroups = project == nil ? [] : node.sideGroups(.right)
+            let leftGroups = node.sideGroups(.left)
+            let rightGroups = node.sideGroups(.right)
             let spacing = metrics.itemSpacing
             let buttonSlot = metrics.itemHeight + spacing
             let nativeReserve = manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
-            let compositions = project.map { compositionPlacements(in: visiblePanes, dock: $0.dock) } ?? [:]
-            let tools = toolPlacements(in: layout, dock: project?.dock, compositions: compositions)
+            let compositions = compositionPlacements(in: visiblePanes, dock: project.dock)
+            let tools = toolPlacements(in: layout, dock: project.dock, compositions: compositions)
             let hostedTabs = actuallyDisplayedTabs(in: visiblePanes, compositions: compositions)
             ZStack(alignment: .topLeading) {
-                let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
+                let emptyBodyID = manager.selectedProject == nil ? layout.emptyProjectPaneID : nil
                 // Keep folded tool views mounted, outside the visible partition,
                 // so their native tree, scroll and local editing state survive.
                 ForEach(layout.allPanes) { pane in
@@ -603,23 +601,13 @@ private struct DockTreeView: View {
                     let top = visible && frame.minY == bounds.minY
                     let leading = min(frame.width, spacing + (top ? max(0, leftReserve - frame.minX) : 0))
                     let trailing = min(frame.width - leading, spacing + (top ? max(0, frame.maxX - bounds.maxX + rightReserve) : 0))
-                    Group {
-                        if let project {
-                            DockTabGroupView(
-                                group: pane.group, project: project, manager: manager,
-                                git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
-                                isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
-                                compositionLayout: compositions[pane.id]?.layout,
-                                showsWorkBody: visible && pane.frame.width > 0 && pane.frame.height > metrics.headerHeight
-                            )
-                        } else {
-                            EmptyDockGroup(
-                                group: pane.group, manager: manager,
-                                leadingInset: leading, trailingInset: trailing,
-                                showsAddProject: pane.id == emptyBodyID
-                            )
-                        }
-                    }
+                    DockTabGroupView(
+                        group: pane.group, project: project, manager: manager,
+                        git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
+                        isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
+                        compositionLayout: compositions[pane.id]?.layout,
+                        showsWorkBody: visible && frame.width > 0 && frame.height > metrics.headerHeight
+                    )
                     .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
                     .opacity(visible ? 1 : 0)
@@ -629,7 +617,7 @@ private struct DockTreeView: View {
                 }
                 ForEach(tools) { tool in
                     RetainedDockToolSurface(isVisible: tool.isVisible) {
-                        toolSurface(tool, project: project)
+                        toolSurface(tool)
                     }
                         .frame(width: tool.frame.width, height: tool.frame.height)
                         .background(DockPanelFocusScope(manager: manager, item: tool.id, groupID: tool.groupID))
@@ -644,12 +632,21 @@ private struct DockTreeView: View {
                         .allowsHitTesting(tool.isVisible)
                         .accessibilityHidden(!tool.isVisible)
                 }
-                if let project {
-                    ForEach(visiblePanes) { pane in
-                        if let placement = compositions[pane.id] {
-                            ForEach(placement.layout.dividers) { boundary in
-                                compositionDivider(boundary, in: placement, groupID: pane.id, project: project)
-                            }
+                if let pane = visiblePanes.first(where: { $0.id == emptyBodyID }),
+                   pane.frame.height > metrics.headerHeight,
+                   pane.group.selected != .files || manager.projects.isEmpty {
+                    let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
+                    Button(String(localized: "Add Projects…", table: "Interface"), action: manager.chooseFolders)
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("bailey.emptyState.addFolder")
+                        .padding(.horizontal, 16)
+                        .frame(width: body.width, height: body.height)
+                        .position(x: body.midX, y: body.midY)
+                }
+                ForEach(visiblePanes) { pane in
+                    if let placement = compositions[pane.id] {
+                        ForEach(placement.layout.dividers) { boundary in
+                            compositionDivider(boundary, in: placement, groupID: pane.id, project: project)
                         }
                     }
                 }
@@ -671,9 +668,7 @@ private struct DockTreeView: View {
                     }
                 }
                 if AppSettings.shared.spacesEnabled {
-                    let filesFrame = project == nil
-                        ? visiblePanes.first { $0.group.contains(.files) }?.frame
-                        : tools.first { $0.id == .files && $0.isVisible }?.frame
+                    let filesFrame = tools.first { $0.id == .files && $0.isVisible }?.frame
                     if let frame = filesFrame {
                         SpaceSwitcher(manager: manager, availableWidth: max(0, frame.width - 2 * SpaceSwitcher.sideInset))
                             .position(x: frame.midX, y: frame.maxY - SpaceSwitcher.bottomInset - SpaceSwitcher.height / 2)
@@ -697,14 +692,14 @@ private struct DockTreeView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if !leftGroups.isEmpty, let project {
+                if !leftGroups.isEmpty {
                     sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
                         .padding(.leading, nativeReserve + spacing)
                         .padding(.top, spacing)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if !rightGroups.isEmpty, let project {
+                if !rightGroups.isEmpty {
                     sideButton(.right, project: project, collapsed: !rightGroups.isDisjoint(with: hidden))
                         .padding(.trailing, spacing)
                         .padding(.top, spacing)
@@ -715,7 +710,7 @@ private struct DockTreeView: View {
 
     private func preparePress(at point: CGPoint, in window: NSWindow, panes: [DockLayout.Pane],
                               compositions: [UUID: CompositionPlacement]) -> (() -> Void)? {
-        guard let project, manager.selectedProject === project, manager.attachedWindow === window,
+        guard manager.activeTabWorkspace === project, manager.attachedWindow === window,
               !manager.workspaceInputCovered, window.attachedSheet == nil else { return nil }
         manager.cancelDockToolFocusRequest()
         project.dock.clearContextTarget()
@@ -734,7 +729,7 @@ private struct DockTreeView: View {
         } else {
             item = selected
         }
-        return { [weak manager, weak project, weak window, weak dragging, groupID = pane.id] in
+        return { [weak manager, weak project = project, weak window, weak dragging, groupID = pane.id] in
             guard let manager, let project, let window, let dragging, dragging.position == nil else { return }
             manager.activateDockBody(item, in: groupID, project: project, window: window, fromPress: true)
         }
@@ -768,13 +763,12 @@ private struct DockTreeView: View {
         return hosted
     }
 
-    private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel?,
+    private func toolPlacements(in layout: DockLayout, dock: DockWorkspaceModel,
                                 compositions: [UUID: CompositionPlacement]) -> [ToolPlacement] {
-        (dock == nil ? DockItem.auxiliaryTools : DockItem.windowTools).compactMap { item in
+        DockItem.windowTools.compactMap { item in
             guard let pane = layout.allPanes.first(where: { $0.group.contains(item) }) else { return nil }
             let body = pane.frame.divided(atDistance: metrics.headerHeight, from: .minYEdge).remainder
-            let displayed = pane.isVisible && (dock?.isMemberDisplayed(item, in: pane.group)
-                ?? (manager.displayedEmptyWorkspaceTool(in: pane.group) == item))
+            let displayed = pane.isVisible && dock.isMemberDisplayed(item, in: pane.group)
             var frame = body
             if let geometry = compositions[pane.id],
                let member = geometry.layout.members.first(where: { $0.id == item }), !member.collapsed {
@@ -787,7 +781,7 @@ private struct DockTreeView: View {
     }
 
     @ViewBuilder
-    private func toolSurface(_ tool: ToolPlacement, project: Project?) -> some View {
+    private func toolSurface(_ tool: ToolPlacement) -> some View {
         switch tool.id {
         case .files:
             ProjectFilesPanel(manager: manager, git: git)
@@ -796,13 +790,17 @@ private struct DockTreeView: View {
         case .settings:
             SettingsView(manager: manager, isVisible: tool.isVisible)
         case .git:
-            if let project {
-                ToolPanelView(manager: manager, git: git, isVisible: tool.isVisible)
-                    .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
-                        manager: manager,
-                        destination: (projectID: project.id, groupID: tool.groupID)
-                    ))
+            Group {
+                if manager.selectedProject != nil {
+                    ToolPanelView(manager: manager, git: git, isVisible: tool.isVisible)
+                } else {
+                    Color.clear
+                }
             }
+            .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
+                manager: manager,
+                destination: (workspaceID: project.id, groupID: tool.groupID)
+            ))
         default: EmptyView()
         }
     }
@@ -837,11 +835,11 @@ private struct DockTreeView: View {
             .allowsHitTesting(false)
     }
 
-    private func sideButton(_ side: DockSide, project: Project, collapsed: Bool) -> some View {
+    private func sideButton(_ side: DockSide, project: TabWorkspace, collapsed: Bool) -> some View {
         let title = side.toggleTitle(collapsed: collapsed)
         return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title,
                                 shortcut: AppSettings.shared.shortcutBinding(for: side.shortcutCommand)) {
-            guard manager.selectedProject === project else { return }
+            guard manager.activeTabWorkspace === project else { return }
             manager.toggleDockSide(side)
         }
         .accessibilityLabel(title)
@@ -852,7 +850,7 @@ private struct DockTreeView: View {
 
     @ViewBuilder
     private func compositionDivider(_ divider: DockCompositionLayout.Divider, in placement: CompositionPlacement,
-                                    groupID: UUID, project: Project) -> some View {
+                                    groupID: UUID, project: TabWorkspace) -> some View {
         let layout = placement.layout
         let origin = placement.frame.origin
         Rectangle()
@@ -877,7 +875,7 @@ private struct DockTreeView: View {
     }
 
     private func stepCompositionDivider(increase: Bool, placement: CompositionPlacement,
-                                        groupID: UUID, project: Project) {
+                                        groupID: UUID, project: TabWorkspace) {
         let range = placement.layout.fractionRange
         let step = increase ? 0.05 : -0.05
         func clamp(_ value: Double) -> Double { min(max(value, range.lowerBound), range.upperBound) }
@@ -886,11 +884,11 @@ private struct DockTreeView: View {
         }
     }
 
-    private func updateCompositionFraction(placement: CompositionPlacement, groupID: UUID, project: Project,
+    private func updateCompositionFraction(placement: CompositionPlacement, groupID: UUID, project: TabWorkspace,
                                            propose: (DockComposition) -> Double?) {
         let dock = project.dock
         let root = dock.root
-        guard manager.selectedProject === project, !manager.workspaceInputCovered,
+        guard manager.activeTabWorkspace === project, !manager.workspaceInputCovered,
               manager.attachedWindow?.attachedSheet == nil,
               let group = root.group(id: groupID),
               !dock.hiddenGroupIDs(in: root).contains(groupID),
@@ -955,108 +953,13 @@ private func openSettingsFileMenuItem(manager: WorkspaceWindowModel, isCurrent: 
     }
 }
 
-/// Unbound tool slots retain the real window geometry without making a fake Project.
-private struct EmptyDockGroup: View {
-    @Environment(\.dockMetrics) private var metrics
-    let group: DockGroup
-    let manager: WorkspaceWindowModel
-    let leadingInset: CGFloat
-    let trailingInset: CGFloat
-    let showsAddProject: Bool
-
-    var body: some View {
-        let hasAuxiliaryTool = DockItem.auxiliaryTools.contains(where: group.contains)
-        VStack(spacing: 0) {
-            HStack(spacing: metrics.itemSpacing) {
-                ForEach(group.items, id: \.self) { item in
-                    let tool = manager.displayedEmptyWorkspaceTool(in: group, outerItem: item)
-                    if item.isWorkspaceBlank || tool != nil || (item == .files && hasAuxiliaryTool) {
-                        HStack(spacing: 0) {
-                            Button {
-                                manager.selectEmptyWorkspaceTab(tool ?? item)
-                            } label: {
-                                tabLabel(item, selected: group.selected == item)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
-                            .contextMenu {
-                                if group.outerItem(containing: .settings) == item {
-                                    openSettingsFileMenuItem(manager: manager) {
-                                        manager.selectedProject == nil
-                                            && manager.dockLayout.root.group(id: group.id)?.outerItem(containing: .settings) == item
-                                    }
-                                    Divider()
-                                    Button(String(localized: "Close Tab", table: "Interface")) {
-                                        guard manager.selectedProject == nil, manager.attachedWindow?.isKeyWindow == true,
-                                              manager.dockLayout.root.group(id: group.id)?.outerItem(containing: .settings) == item
-                                        else { return }
-                                        manager.closeEmptyWorkspaceTab(tool ?? item)
-                                    }
-                                    .keyboardShortcut("w", modifiers: .command)
-                                }
-                            }
-                            if (item.isWorkspaceBlank && manager.dockLayout.root.groups.count > 1) || tool != nil {
-                                ChromeIconButton(
-                                    systemImage: "xmark",
-                                    tooltip: String(localized: "Close Tab", table: "Interface"),
-                                    fontSize: 10, fontWeight: .semibold,
-                                    action: { manager.closeEmptyWorkspaceTab(tool ?? item) }
-                                )
-                                .accessibilityLabel(String(localized: "Close Tab", table: "Interface"))
-                            }
-                        }
-                        .layoutPriority(1)
-                    } else {
-                            tabLabel(item, selected: group.outerItem(containing: .files) == item)
-                            .layoutPriority(1)
-                    }
-                }
-                WindowDragArea().frame(maxWidth: .infinity)
-            }
-            .padding(.leading, leadingInset)
-            .padding(.trailing, trailingInset)
-            .frame(height: metrics.headerHeight)
-            let hasFilesPanel = group.contains(.files)
-            ZStack {
-                if hasFilesPanel && manager.displayedEmptyWorkspaceTool(in: group) == nil {
-                    ProjectFilesPanel(manager: manager, git: manager.git)
-                }
-                else { Color.clear }
-                if showsAddProject {
-                    Button(String(localized: "Add Projects…", table: "Interface"), action: manager.chooseFolders)
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("bailey.emptyState.addFolder")
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-        }
-        .contentShape(Rectangle())
-        .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
-    }
-
-    private func tabLabel(_ item: DockItem, selected: Bool) -> some View {
-        Label(item.label(project: nil, composition: {
-            if case .composition(let id) = item { return group.composition(id: id) }
-            return nil
-        }()), systemImage: item.symbol)
-            .font(.system(size: 11.5 * metrics.scale))
-            .lineLimit(1)
-            .foregroundStyle(selected ? .primary : .secondary)
-            .padding(.horizontal, metrics.itemSpacing)
-            .frame(height: metrics.itemHeight)
-            .background(selected ? Color.secondary.opacity(0.14) : .clear,
-                        in: RoundedRectangle(cornerRadius: 6 * metrics.scale))
-    }
-}
-
 /// A terminal is mounted in its rendered Dock body or in this parking host, never both.
 private struct DockTerminalParking: View {
     let manager: WorkspaceWindowModel
     let hostedTabs: Set<UUID>
 
     var body: some View {
-        TerminalParkingView(sessions: manager.projects.flatMap { project in
+        TerminalParkingView(sessions: manager.tabWorkspaces.flatMap { project in
             project.tabs.compactMap { tab in
                 guard !hostedTabs.contains(tab.id), case .session(let session) = tab.content else { return nil }
                 return session
@@ -1069,7 +972,7 @@ struct DockTabGroupView: View {
     @Environment(\.dockMetrics) private var metrics
     private let themeChanges = Theme.changes
     let group: DockGroup
-    let project: Project
+    let project: TabWorkspace
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
@@ -1109,7 +1012,7 @@ struct DockTabGroupView: View {
     // Appearance follows reactive window and Dock state; commands revalidate
     // their current target, while DockInputScope grants native input separately.
     private var isProjectActive: Bool {
-        controlActiveState == .key && manager.selectedProject === project
+        controlActiveState == .key && manager.activeTabWorkspace === project
             && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
     }
 
@@ -1118,7 +1021,7 @@ struct DockTabGroupView: View {
     }
 
     private var inputScope: DockInputScope {
-        DockInputScope(manager: manager, projectID: project.id, groupID: group.id)
+        DockInputScope(manager: manager, workspaceID: project.id, groupID: group.id)
     }
 
     private var displayedComposition: DockComposition? {
@@ -1233,7 +1136,7 @@ struct DockTabGroupView: View {
             shortcut: AppSettings.shared.shortcutBinding(for: .diffLayout)
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
-                  manager.selectedProject === project, !manager.isCommandPaletteVisible,
+                  manager.activeTabWorkspace === project, !manager.isCommandPaletteVisible,
                   !manager.isSSHFolderPickerVisible,
                   showsContent(.tab(tabID)),
                   let tab = project.tabs.first(where: { $0.id == tabID }),
@@ -1259,21 +1162,26 @@ struct DockTabGroupView: View {
     }
 
     private var canUseNewTabPicker: Bool {
-        manager.acceptsDockDestination((projectID: project.id, groupID: group.id))
-            && !project.dock.hiddenGroupIDs.contains(group.id)
+        manager.acceptsDockDestination((workspaceID: project.id, groupID: group.id))
     }
 
     private var newTabPicker: some View {
         VStack(spacing: 2) {
             newTabChoice(String(localized: "Open File…", table: "Interface"),
                          symbol: "doc", command: .openFile) {
-                manager.chooseFiles(inGroup: (projectID: project.id, groupID: group.id))
+                manager.chooseFiles(inGroup: (workspaceID: project.id, groupID: group.id))
             }
-            newItemButton(isDirectory: false)
-            newItemButton(isDirectory: true)
+            if manager.selectedProject != nil {
+                newItemButton(isDirectory: false)
+                newItemButton(isDirectory: true)
+            }
             newTabChoice(String(localized: "New Terminal", table: "Interface"),
                          symbol: "terminal", command: .newTerminal) {
-                project.newSession(inGroup: group.id)
+                manager.newSession(inGroup: group.id)
+            }
+            newTabChoice(String(localized: "New Browser Tab", table: "Interface"),
+                         symbol: "globe", command: .newBrowserTab) {
+                manager.newBrowserTab(inGroup: group.id)
             }
             let tools = manager.dockLayout.availableTools
             if !tools.isEmpty { Divider() }
@@ -1375,12 +1283,12 @@ struct DockTabGroupView: View {
                                             })
                                         }) { measured in
                                             guard measured.projectID == project.id,
-                                                  manager.selectedProject === project,
+                                                  manager.activeTabWorkspace === project,
                                                   project.dock.group(containing: item)?.id == group.id else { return }
                                             dragging.setTabFrame(measured.frame, for: item, in: group.id, dock: project.dock)
                                         }
                                         .onDisappear {
-                                            if manager.selectedProject === project {
+                                            if manager.activeTabWorkspace === project {
                                                 dragging.setTabFrame(nil, for: item, in: group.id, dock: project.dock)
                                             }
                                         }
@@ -1390,7 +1298,7 @@ struct DockTabGroupView: View {
                                 DragGesture(minimumDistance: 4, coordinateSpace: .global)
                                     .updating($isTabDragging) { _, active, _ in active = true }
                                     .onChanged { value in
-                                        guard manager.selectedProject === project else { return }
+                                        guard manager.activeTabWorkspace === project else { return }
                                         if dragGestureItem != item {
                                             dragGestureItem = item
                                             dragging.begin(item, dock: project.dock)
@@ -1399,7 +1307,7 @@ struct DockTabGroupView: View {
                                         if dragging.position != nil { NSCursor.closedHand.set() }
                                     }
                                     .onEnded { value in
-                                        if manager.selectedProject === project, dragGestureItem == item {
+                                        if manager.activeTabWorkspace === project, dragGestureItem == item {
                                             let previous = project.dock.activeMember
                                             if dragging.finish(project: project, at: value.location),
                                                project.dock.activeMember != previous {
@@ -1611,7 +1519,8 @@ struct DockTabGroupView: View {
     private func performHistoricalDiffFileAction(
         _ action: HistoricalWorkingFileAction, id: UUID
     ) {
-        guard case .diff(let diff)? = currentMenuTab(id)?.content,
+        guard let project = project as? Project,
+              case .diff(let diff)? = currentMenuTab(id)?.content,
               let revision = diff.historicalMenuRevision else { return }
         action.perform(root: diff.repoRoot, path: diff.path, revision: revision, project: project,
                        manager: manager, groupID: group.id) {
@@ -1636,13 +1545,13 @@ struct DockTabGroupView: View {
     }
 
     private func select(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .replace) {
-        guard manager.selectedProject === project else { return }
+        guard manager.activeTabWorkspace === project else { return }
         tabCursor = item
         manager.selectPanel(item, extending: change)
     }
 
     private func handleTabKey(_ event: NSEvent) -> Bool {
-        guard manager.selectedProject === project,
+        guard manager.activeTabWorkspace === project,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let current = project.dock.root.group(id: group.id), !current.items.isEmpty else { return false }
         let cursor = tabCursor.flatMap { current.items.contains($0) ? $0 : nil } ?? current.selected
@@ -1669,7 +1578,7 @@ struct DockTabGroupView: View {
     }
 
     private func isValidMenuTarget(_ item: DockItem) -> Bool {
-        manager.selectedProject === project && project.dock.root.group(id: group.id)?.items.contains(item) == true
+        manager.activeTabWorkspace === project && project.dock.root.group(id: group.id)?.items.contains(item) == true
             && manager.attachedWindow?.isKeyWindow == true
     }
 
@@ -1679,7 +1588,7 @@ struct DockTabGroupView: View {
     }
 
     private func focusedFileMenuTab(_ id: UUID) -> PaneTab? {
-        guard manager.selectedProject === project,
+        guard manager.activeTabWorkspace === project,
               let tab = manager.focusedFileMenuTab, tab.id == id,
               project.dock.group(containing: .tab(id))?.id == group.id else { return nil }
         return tab
@@ -1853,7 +1762,7 @@ struct DockTabGroupView: View {
     }
 
     private var finderDrop: FinderWindowDrop {
-        FinderWindowDrop(manager: manager, destination: (projectID: project.id, groupID: group.id))
+        FinderWindowDrop(manager: manager, destination: (workspaceID: project.id, groupID: group.id))
     }
 
     private func showsContent(_ item: DockItem) -> Bool {
@@ -1865,7 +1774,7 @@ struct DockTabGroupView: View {
         if let tab = project.tabs.first(where: { $0.id == id }) {
             if origin == .filePreview(id), case .file(let file) = tab.content, file.previewKind == nil {
                 Color.clear.onAppear {
-                    guard manager.selectedProject === project, file.previewKind == nil else { return }
+                    guard manager.activeTabWorkspace === project, file.previewKind == nil else { return }
                     project.dock.setFilePreview(of: id, visible: false)
                 }
             } else {
@@ -1878,11 +1787,11 @@ struct DockTabGroupView: View {
                         isDisplayed: { scope.shows(origin) },
                         onFocused: { scope.reportFocus(of: origin) },
                         onNewBrowserTab: {
-                            guard manager.selectedProject === project, showsContent(origin) else { return }
+                            guard manager.activeTabWorkspace === project, showsContent(origin) else { return }
                             manager.newBrowserTab(initialURL: $0)
                         },
                         onNewFileTab: {
-                            guard manager.selectedProject === project, showsContent(origin) else { return }
+                            guard manager.activeTabWorkspace === project, showsContent(origin) else { return }
                             project.openLocalFile($0, inGroup: group.id)
                         },
                         presentationWindow: { scope.window },
@@ -1890,23 +1799,23 @@ struct DockTabGroupView: View {
                         rendersOnlyPreview: origin == .filePreview(id),
                         pdfPaneHost: viewport ?? pdfPaneHost,
                         onMarkdownLink: { file, url in
-                            guard let project = scope.project else { return false }
+                            guard let project = scope.workspace else { return false }
                             return await project.openMarkdownLink(url, from: file, origin: origin, in: scope.groupID,
-                                                                  isCurrent: scope.allowsProjectKeyboard)
+                                                                  isCurrent: scope.allowsWorkspaceKeyboard)
                         },
                         onPDFLink: { file, url in
-                            guard let project = scope.project, canFocus(), origin == .tab(id),
+                            guard let project = scope.workspace, canFocus(), origin == .tab(id),
                                   let tab = project.tabs.first(where: { $0.id == id }),
                                   case .file(let current) = tab.content, current === file else { return }
                             _ = project.openWebLink(url)
                         },
                         onRevealFileSource: {
-                            guard manager.selectedProject === project,
+                            guard manager.activeTabWorkspace === project,
                                   project.tabs.contains(where: { $0.id == id }) else { return }
                             project.selectTab(id)
                         },
                         onFileHistory: { [weak project, weak manager] file in
-                            guard let project, let manager, origin == .tab(id), showsContent(origin),
+                            guard let project = project as? Project, let manager, origin == .tab(id), showsContent(origin),
                                   let current = project.tabs.first(where: { $0.id == id }),
                                   case .file(let live) = current.content, live === file,
                                   file.workspaceIdentity == project.workspaceIdentity else { return }
@@ -1916,7 +1825,7 @@ struct DockTabGroupView: View {
                         onDiffHunk: hunkAction(for: tab),
                         onExternalFilesDropped: { FinderWindowDrop.receive(
                             $0, preferred: manager,
-                            destination: (projectID: project.id, groupID: group.id)
+                            destination: (workspaceID: project.id, groupID: group.id)
                         ) }
                     )
                 .focusedValue(\.baileyPathActions, contentPathActions(for: tab, isValid: canFocus))
@@ -1946,7 +1855,7 @@ struct DockTabGroupView: View {
         let target = git.actionTarget()
         let panelIdentity = project.panelContext.identity
         let visible: @MainActor () -> Bool = {
-            manager.attachedWindow === window && manager.selectedProject === project
+            manager.attachedWindow === window && manager.activeTabWorkspace === project
                 && showsContent(.tab(tabID))
         }
         let current: @MainActor () -> Bool = {
@@ -1959,7 +1868,7 @@ struct DockTabGroupView: View {
             let success: Bool
             if request.action == .restore {
                 success = await diff.restoreHunk(request, isCurrent: {
-                    current() && inputScope.allowsProjectKeyboard() && !git.isBusy
+                    current() && inputScope.allowsWorkspaceKeyboard() && !git.isBusy
                 })
                 if !success, visible() { diff.reload() }
             } else {
@@ -1984,7 +1893,7 @@ struct DockTabGroupView: View {
     private func resourceDirectory(for tab: PaneTab) -> String? {
         guard case .file(let file) = tab.content,
               file.workspaceIdentity == project.workspaceIdentity else { return nil }
-        return project.customDirectory
+        return project.projectRoot
     }
 
     @ViewBuilder
@@ -2036,7 +1945,8 @@ struct DockTabGroupView: View {
                 }
             }
         }
-        if case .file(let file) = tab.content, file.workspaceIdentity == project.workspaceIdentity {
+        if let project = project as? Project,
+           case .file(let file) = tab.content, file.workspaceIdentity == project.workspaceIdentity {
             Button(String(localized: "Show File History", table: "Git")) {
                 guard case .file(let current)? = currentMenuTab(tabID)?.content,
                       current.workspaceIdentity == project.workspaceIdentity else { return }
@@ -2080,9 +1990,11 @@ struct DockTabGroupView: View {
             } else if previewToggle != nil {
                 Divider()
             }
-            Button(String(localized: "Reveal in File Manager", table: "Interface")) {
-                guard currentMenuTab(tabID) != nil else { return }
-                manager.revealFileInFileManager(tabID: tabID, in: project)
+            if let project = project as? Project {
+                Button(String(localized: "Reveal in File Manager", table: "Interface")) {
+                    guard currentMenuTab(tabID) != nil else { return }
+                    manager.revealFileInFileManager(tabID: tabID, in: project)
+                }
             }
             if file.workspaceIdentity == nil {
                 Button(String(localized: "Reveal in Finder", table: "Interface")) {
@@ -2102,11 +2014,13 @@ struct DockTabGroupView: View {
                 let actions = FocusedPathActions.worktree(in: project) {
                     diffMenuPath(id: tabID).map { [$0] } ?? []
                 }
-                Button(String(localized: "Reveal in File Manager", table: "Interface")) {
-                    guard let path = diffMenuPath(id: tabID) else { return }
-                    guard case .diff(let current)? = currentMenuTab(tabID)?.content else { return }
-                    manager.revealFileInFileManager(path: path, workspace: current.workspaceIdentity, in: project) {
-                        diffMenuPath(id: tabID) == path
+                if let project = project as? Project {
+                    Button(String(localized: "Reveal in File Manager", table: "Interface")) {
+                        guard let path = diffMenuPath(id: tabID) else { return }
+                        guard case .diff(let current)? = currentMenuTab(tabID)?.content else { return }
+                        manager.revealFileInFileManager(path: path, workspace: current.workspaceIdentity, in: project) {
+                            diffMenuPath(id: tabID) == path
+                        }
                     }
                 }
                 if diff.workspaceIdentity == nil {

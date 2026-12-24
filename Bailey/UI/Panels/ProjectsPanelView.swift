@@ -120,7 +120,7 @@ struct ProjectFilesPanel: View {
     }
 
     private var isListActive: Bool {
-        manager.selectedProject?.dock.isMemberActive(.files) == true
+        manager.activeTabWorkspace.dock.isMemberActive(.files)
             && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
             && controlActiveState == .key && !manager.workspaceInputCovered
             && manager.attachedWindow?.attachedSheet == nil
@@ -223,8 +223,8 @@ struct ProjectFilesPanel: View {
                         onKeyDown: { handleKey($0, page: max(1, Int(viewport.height / rowHeight))) },
                         onFocusChanged: { focused in
                             keyboardFocused = focused
-                            if focused, let project = manager.selectedProject {
-                                manager.activateDockTool(.files, in: project)
+                            if focused {
+                                manager.activateDockTool(.files, in: manager.activeTabWorkspace)
                             }
                         },
                         onAttachedToWindow: { focusExplorer() },
@@ -272,12 +272,13 @@ struct ProjectFilesPanel: View {
             focusExplorer()
         }
         .onChange(of: listActive) { _, active in
-            if active, manager.selectedProject?.dock.composition(containing: .files) == nil {
+            if active, manager.activeTabWorkspace.dock.composition(containing: .files) == nil {
                 focusExplorer()
             }
         }
         .onChange(of: manager.dockToolFocusRequest, initial: true) { _, request in
-            guard let request, request.item == .files, request.projectID == manager.selectedProject?.id else { return }
+            guard let request, request.item == .files,
+                  request.workspaceID == manager.activeTabWorkspace.id else { return }
             focusExplorer()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
@@ -343,8 +344,8 @@ struct ProjectFilesPanel: View {
     }
 
     private func registerResponder() {
-        if let project = manager.selectedProject, let view = keyboardOwner.view {
-            manager.registerTreeResponder(view, for: .files, in: project)
+        if let view = keyboardOwner.view {
+            manager.registerTreeResponder(view, for: .files, in: manager.activeTabWorkspace)
         }
     }
 
@@ -356,13 +357,16 @@ struct ProjectFilesPanel: View {
 
     private func focusExplorer() {
         registerResponder()
-        guard let project = manager.selectedProject, let view = keyboardOwner.view, let window = view.window,
-              manager.canFocusDockTool(.files, in: project, window: window) else { return }
-        let requested = manager.hasDockToolFocusRequest(.files, in: project)
+        let workspace = manager.activeTabWorkspace
+        guard let view = keyboardOwner.view, let window = view.window,
+              manager.canFocusDockTool(.files, in: workspace, window: window) else { return }
+        let requested = manager.hasDockToolFocusRequest(.files, in: workspace)
         guard requested || (!view.visibleRect.isEmpty && (window.firstResponder as? NSTextView)?.isFieldEditor != true)
         else { return }
-        if cursorProject == nil || (!keyboardFocused && cursorProject !== manager.selectedProject) { restoreCursor() }
-        if requested { manager.fulfillDockToolFocus(keyboardOwner, for: .files, in: project) }
+        if cursorProject == nil || (!keyboardFocused && manager.selectedProject.map { cursorProject !== $0 } == true) {
+            restoreCursor()
+        }
+        if requested { manager.fulfillDockToolFocus(keyboardOwner, for: .files, in: workspace) }
         else { keyboardOwner.focus() }
     }
 
@@ -371,7 +375,7 @@ struct ProjectFilesPanel: View {
         contextProjectID = nil
         rootSelection.clear()
         cursor = .file(project)
-        manager.activateDockTool(.files, in: project)
+        manager.activateDockTool(.files, in: manager.activeTabWorkspace)
         focusExplorer()
     }
 
@@ -382,7 +386,7 @@ struct ProjectFilesPanel: View {
 
     private func selectRoot(_ project: Project) {
         contextProjectID = nil
-        manager.activateDockTool(.files, in: project)
+        manager.activateDockTool(.files, in: manager.activeTabWorkspace)
         let modifiers = TreePointerSelection.modifiers(event: NSApp.currentEvent, window: keyboardOwner.view?.window)
         let ids = manager.displayedProjects.map(\.id)
         let extending = modifiers.contains(.shift)

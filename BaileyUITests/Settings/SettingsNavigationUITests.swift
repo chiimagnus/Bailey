@@ -118,49 +118,54 @@ final class SettingsNavigationUITests: XCTestCase {
             ]
             """)
         let original = try Data(contentsOf: config)
-        let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
-        )
-        let workspace = app.windows["main-AppWindow-1"]
-        let settingsTab = workspace.buttons["bailey.dock.settings"]
-        let settings = WorkspaceUITestSupport.settingsContent(in: app)
-        func openSettingsFile(inProject: Bool) throws {
-            XCTAssertTrue(settingsTab.waitForExistence(timeout: 10))
-            XCTAssertFalse(settings.buttons.matching(NSPredicate(
-                format: "label == %@ OR identifier == %@", "Open Settings File", "bailey.settings.openFile"
-            )).firstMatch.exists, "The Settings body must not duplicate the tab menu action")
-            let point = if inProject {
+        let projectFolder = try fixture.file("Project/fixture.txt", text: "Existing project").deletingLastPathComponent()
+        for project in [nil, projectFolder] {
+            let app = try WorkspaceUITestSupport.launch(
+                in: self, language: "en", configurationHome: fixture.root, project: project, clipboardIsReadOnly: true
+            )
+            let workspace = app.windows["main-AppWindow-1"]
+            let title = workspace.title
+            let projects = workspace.buttons.matching(identifier: "bailey.project.row")
+            XCTAssertEqual(projects.count, project == nil ? 0 : 1)
+            let settingsTab = workspace.buttons["bailey.dock.settings"]
+            let settings = WorkspaceUITestSupport.settingsContent(in: app)
+            let tab = WorkspaceUITestSupport.fileTab(config, in: workspace)
+            let editor = workspace.textViews.matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
+
+            func openSettingsFile() throws {
+                app.typeKey(",", modifierFlags: .command)
+                XCTAssertTrue(settings.waitForExistence(timeout: 10))
+                XCTAssertFalse(settings.buttons.matching(NSPredicate(
+                    format: "label == %@ OR identifier == %@", "Open Settings File", "bailey.settings.openFile"
+                )).firstMatch.exists, "The Settings body must not duplicate the tab menu action")
                 try WorkspaceUITestSupport.visibleDockTabPoint(settingsTab, id: "bailey.dock.settings", in: workspace)
-            } else {
-                settingsTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    .rightClick()
+                let action = WorkspaceUITestSupport.menuItem("Open Settings File", in: app)
+                XCTAssertTrue(action.waitForExistence(timeout: 5))
+                action.click()
+                XCTAssertTrue(tab.waitForExistence(timeout: 15), "Open the configuration in Bailey's editor")
+                XCTAssertTrue(editor.waitForExistence(timeout: 10))
+                XCTAssertEqual(app.windows.count, 1, "The configuration must open in the Settings tab's workspace")
+                XCTAssertEqual(workspace.title, title)
             }
-            point.rightClick()
-            let action = WorkspaceUITestSupport.menuItem("Open Settings File", in: app)
-            XCTAssertTrue(action.waitForExistence(timeout: 5))
-            action.click()
+
+            try openSettingsFile()
+            let documented = try Data(contentsOf: config)
+            XCTAssertTrue(documented.suffix(original.count).elementsEqual(original),
+                          "Adding the reference must preserve every original byte")
+            XCTAssertEqual(editor.value as? String, String(data: documented, encoding: .utf8))
+            XCTAssertTrue(String(data: documented, encoding: .utf8)?.hasPrefix("# Bailey configuration reference") == true)
+            try openSettingsFile()
+            XCTAssertEqual(workspace.buttons.matching(identifier: "bailey.tab.file").count, 1)
+            XCTAssertEqual(try Data(contentsOf: config), documented)
+            app.typeKey("e", modifierFlags: [.command, .shift])
+            let projectList = workspace.descendants(matching: .any)["bailey.files.projects"]
+            XCTAssertTrue(projectList.waitForExistence(timeout: 10))
+            XCTAssertEqual(projects.count, project == nil ? 0 : 1, "Opening the file must preserve the project list")
+            if let project {
+                XCTAssertEqual(projects.firstMatch.value as? String, project.path)
+            }
         }
-
-        XCTAssertTrue(workspace.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
-        app.typeKey(",", modifierFlags: .command)
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        try openSettingsFile(inProject: false)
-
-        let tab = WorkspaceUITestSupport.fileTab(config, in: workspace)
-        XCTAssertTrue(tab.waitForExistence(timeout: 15), "Open the actual configuration in Bailey's editor")
-        let editor = workspace.textViews.matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        XCTAssertEqual(app.windows.count, 1, "The configuration file must open in the Settings tab's workspace")
-        let documented = try Data(contentsOf: config)
-        XCTAssertTrue(documented.suffix(original.count).elementsEqual(original),
-                      "Adding the reference must preserve every original byte")
-        XCTAssertEqual(editor.value as? String, String(data: documented, encoding: .utf8))
-        XCTAssertTrue(String(data: documented, encoding: .utf8)?.hasPrefix("# Bailey configuration reference") == true)
-        app.typeKey(",", modifierFlags: .command)
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        try openSettingsFile(inProject: true)
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        XCTAssertEqual(workspace.buttons.matching(identifier: "bailey.tab.file").count, 1)
-        XCTAssertEqual(try Data(contentsOf: config), documented)
     }
 
     func testCoreAndBuiltInExtensionSettingsKeepIndependentPreferences() throws {

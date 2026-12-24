@@ -107,12 +107,12 @@
         }
       }
     },
-    "Add a project folder before opening files." : {
+    "Window Tabs" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请先添加项目文件夹，再打开文件。"
+            "value" : "窗口标签页"
           }
         }
       }

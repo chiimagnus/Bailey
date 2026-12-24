@@ -11,7 +11,7 @@ final class TabSwitcherController {
     fileprivate final class Gesture {
         let id = UUID()
         @ObservationIgnored weak var manager: WorkspaceWindowModel?
-        @ObservationIgnored weak var project: Project?
+        @ObservationIgnored weak var project: TabWorkspace?
         let originalTabID: UUID
         let originalGroupID: UUID?
         let originalItem: DockItem?
@@ -23,7 +23,7 @@ final class TabSwitcherController {
         /// Only a keyboard step requests scrolling. Hover never moves its own card.
         var keyboardStep = 0
 
-        init(manager: WorkspaceWindowModel, project: Project, originalTabID: UUID, entries: [DockWorkEntry],
+        init(manager: WorkspaceWindowModel, project: TabWorkspace, originalTabID: UUID, entries: [DockWorkEntry],
              order: [DockItem], previews: [DockItem: UUID], highlighted: DockItem) {
             self.manager = manager
             self.project = project
@@ -56,7 +56,7 @@ final class TabSwitcherController {
 
     private func isCurrent(_ gesture: Gesture) -> Bool {
         guard let manager = gesture.manager, let project = gesture.project,
-              manager.canSwitchRecentTabs, manager.selectedProject === project else { return false }
+              manager.canSwitchRecentTabs, manager.activeTabWorkspace === project else { return false }
         return project.selectedTabID == gesture.originalTabID
             && project.dock.activeGroupID == gesture.originalGroupID
             && project.dock.activeGroup?.selected == gesture.originalItem
@@ -64,7 +64,7 @@ final class TabSwitcherController {
             && project.dock.workEntries == gesture.originalEntries
     }
 
-    func isPreviewing(_ project: Project?) -> Bool {
+    func isPreviewing(_ project: TabWorkspace?) -> Bool {
         guard let gesture, let project, gesture.project === project else { return false }
         return isCurrent(gesture)
     }
@@ -155,14 +155,14 @@ final class TabSwitcherController {
         isConsumingEscapeKey = false
     }
 
-    func select(_ item: DockItem, in project: Project, presentationID: UUID?) {
+    func select(_ item: DockItem, in project: TabWorkspace, presentationID: UUID?) {
         guard let gesture, gesture.id == presentationID, gesture.project === project else { return }
         guard isCurrent(gesture), gesture.order.contains(item) else { reconcile(); return }
         cancel()
         project.selectPanel(item)
     }
 
-    func highlight(_ item: DockItem, in project: Project, presentationID: UUID?) {
+    func highlight(_ item: DockItem, in project: TabWorkspace, presentationID: UUID?) {
         guard let gesture, gesture.id == presentationID, gesture.project === project,
               isCurrent(gesture), gesture.highlighted != item, gesture.order.contains(item) else { return }
         gesture.highlighted = item
@@ -176,7 +176,7 @@ final class TabSwitcherController {
         let isDirty: Bool
     }
 
-    func orderedPanels(in project: Project) -> [Panel] {
+    func orderedPanels(in project: TabWorkspace) -> [Panel] {
         guard let gesture, isPreviewing(project) else { return [] }
         let tabs = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
         let entries = Dictionary(uniqueKeysWithValues: gesture.originalEntries.enumerated().map { ($0.element.id, $0) })
@@ -194,8 +194,8 @@ final class TabSwitcherController {
     @discardableResult
     func cycle(in manager: WorkspaceWindowModel, reverse: Bool, holdingControl: Bool) -> Bool {
         reconcile()
+        let project = manager.activeTabWorkspace
         guard manager.tabSwitcher === self, manager.canSwitchRecentTabs,
-              let project = manager.selectedProject,
               let selectedID = project.selectedTabID else { return false }
         if holdingControl { isConsumingTabKey = true }
 
@@ -241,7 +241,7 @@ final class TabSwitcherController {
 
     /// Only the current viewport requests a capture. Completion belongs to
     /// the exact gesture, not merely to the same project after reopening.
-    func updateTerminalPreviewDemand(_ visibleItems: [DockItem], in project: Project, presentationID: UUID?) {
+    func updateTerminalPreviewDemand(_ visibleItems: [DockItem], in project: TabWorkspace, presentationID: UUID?) {
         guard let id = presentationID, let gesture, gesture.id == id, isPreviewing(project) else { return }
         previewDemand = visibleItems.compactMap { gesture.previews[$0] }
         guard previewTask == nil, !previewDemand.isEmpty else { return }
@@ -260,7 +260,7 @@ final class TabSwitcherController {
         }
     }
 
-    private func nextTerminalPreview(in project: Project) -> TerminalSession? {
+    private func nextTerminalPreview(in project: TabWorkspace) -> TerminalSession? {
         for id in previewDemand where attemptedPreviews.insert(id).inserted {
             if case .session(let session)? = project.tabs.first(where: { $0.id == id })?.content {
                 return session
@@ -413,7 +413,7 @@ private struct TabSwitcherLayout: Equatable {
 /// Centered switcher chrome: a vertically scrolling thumbnail grid with at
 /// most five tabs per row and the current candidate kept in view.
 struct TabSwitcherOverlay: View {
-    let project: Project
+    let project: TabWorkspace
     let controller: TabSwitcherController
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
