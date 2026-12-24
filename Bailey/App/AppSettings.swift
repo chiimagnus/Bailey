@@ -653,7 +653,7 @@ final class AppSettings {
         setting("files.auto-expand-selected-project", String(filesAutoExpandSelectedProject), "true",
                 "Automatically expand the selected project root.")
         setting("files.toggle-current-project-on-repeat", String(filesToggleCurrentProjectOnRepeat), "true",
-                "Toggle the current project root when its position shortcut is used again.")
+                "Toggle the current project root when explicitly selected again.")
         guide.append("# A list replaces defaults; [] disables configured exclusions. Does not modify .gitignore.")
         guide.append("# Root-relative globs: * within a path component, ** across levels, ! for exceptions.")
         guide.append("# Example: \"**/build_*\", \"!**/build_docs\".")
