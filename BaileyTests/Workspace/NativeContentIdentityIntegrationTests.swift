@@ -1203,15 +1203,18 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertFalse(project.dock.isMemberVisible(source))
     }
 
-    func testDockBlankBodiesOnlyShowTheAddProjectActionWithoutAProject() async throws {
+    func testDockBlankBodiesShowActionsForTheirWorkspaceAndDisappearWhenFilled() async throws {
+        final class FocusWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
         let (folder, url) = try fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
         let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: manager.git))
         host.sizingOptions = []
-        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = FocusWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         manager.attach(to: window)
@@ -1234,10 +1237,38 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             window.displayIfNeeded()
         }
         let blankID = "bailey.tab.blank"
-        let addProjectID = "bailey.emptyState.addFolder"
+        let addProjectID = "bailey.blankTab.addProject"
+        let terminalID = "bailey.blankTab.newTerminal"
+        let openFileID = "bailey.blankTab.openFile"
+        let browserID = "bailey.blankTab.openBrowser"
         XCTAssertNil(manager.selectedProject)
         try await wait { layout(); return element(addProjectID) != nil }
-        XCTAssertNil(element("bailey.emptyState.title"))
+        XCTAssertNotNil(element(terminalID))
+        XCTAssertNil(element(openFileID))
+        XCTAssertNotNil(element(browserID))
+
+        let settings = AppSettings.shared
+        let previousSpacesEnabled = settings.spacesEnabled
+        defer { settings.spacesEnabled = previousSpacesEnabled }
+        let defaultSpace = manager.selectedSpaceID
+        let scratchSpace = try XCTUnwrap(manager.addSpace(named: "Scratch", icon: "flask"))
+        func showsContext(_ name: String) -> Bool {
+            layout()
+            let context = element("bailey.blankTab.context")
+            return ["accessibilityValue", "accessibilityLabel"].contains { attribute in
+                context?.value(forKey: attribute) as? String == name
+            }
+        }
+        settings.spacesEnabled = true
+        manager.selectSpace(scratchSpace)
+        try await wait { showsContext("Scratch") }
+        manager.updateSpace(scratchSpace, name: "Sketches", icon: "🎨")
+        try await wait { showsContext("Sketches") }
+        manager.selectSpace(defaultSpace)
+        let defaultName = try XCTUnwrap(manager.selectedSpace?.displayName)
+        try await wait { showsContext(defaultName) }
+        settings.spacesEnabled = false
+        try await wait { showsContext(String(localized: "Workspace", table: "Interface")) }
 
         manager.addLocalFolders([folder])
         let project = try XCTUnwrap(manager.selectedProject)
@@ -1251,18 +1282,39 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let horizontal = window.convertToScreen(host.convert(pane.frame, to: nil))
         XCTAssertTrue((horizontal.minX..<horizontal.maxX).contains(blankFrame.midX))
         XCTAssertNil(element(addProjectID))
-        XCTAssertNil(element("bailey.emptyState.title"))
+        XCTAssertNotNil(element(terminalID))
+        XCTAssertNotNil(element(openFileID))
+        XCTAssertNotNil(element(browserID))
         XCTAssertNil(element("bailey.blankTab.newTab"))
         XCTAssertTrue(project.tabs.isEmpty)
+
+        project.dock.select(.git)
+        XCTAssertNotEqual(project.dock.activeGroupID, work.id)
+        let browserAction = try XCTUnwrap(element(browserID))
+        let press = NSSelectorFromString("accessibilityPerformPress")
+        XCTAssertTrue(browserAction.responds(to: press))
+        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+        let invoke = unsafeBitCast(browserAction.method(for: press), to: Press.self)
+        XCTAssertTrue(invoke(browserAction, press))
+        let browser = try XCTUnwrap(project.selectedTab)
+        guard case .browser = browser.content else { return XCTFail("Expected a browser tab") }
+        XCTAssertEqual(project.dock.group(containing: .tab(browser.id))?.id, work.id)
+        _ = invoke(browserAction, press)
+        XCTAssertEqual(project.tabs.map(\.id), [browser.id], "A stale start-page action must not reopen content")
+        manager.closePanel(.tab(browser.id), in: project)
+        try await wait { layout(); return element(openFileID) != nil }
 
         project.openFile(url.path, inGroup: work.id)
         let tab = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = tab.content else { return XCTFail("Expected the newly opened source") }
         try await wait { layout(); return file.editorView?.window === window && element(blankID) == nil }
         XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.id, work.id)
+        XCTAssertNil(element(openFileID))
+        XCTAssertNil(element(terminalID))
+        XCTAssertNil(element(browserID))
         manager.closePanel(.tab(tab.id), in: project)
-        try await wait { layout(); return element(blankID) != nil }
-        XCTAssertNil(element("bailey.emptyState.title"))
+        try await wait { layout(); return element(openFileID) != nil }
+        XCTAssertNotNil(element(blankID))
         XCTAssertNil(element("bailey.blankTab.newTab"))
         XCTAssertTrue(project.tabs.isEmpty)
     }

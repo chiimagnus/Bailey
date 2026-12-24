@@ -28,7 +28,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 12), .completed)
         let second = app.windows.firstMatch
-        XCTAssertTrue(second.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 12))
+        XCTAssertTrue(second.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 12))
 
         app.typeKey("j", modifierFlags: [.control, .command])
         XCTAssertTrue(second.sheets.firstMatch.waitForExistence(timeout: 12))
@@ -40,9 +40,9 @@ final class WorkspaceWindowsUITests: XCTestCase {
         app.typeKey("i", modifierFlags: [.control, .command])
         XCTAssertFalse(second.sheets.firstMatch.waitForExistence(timeout: 1))
         let owner = app.windows.matching(identifier: firstIdentifier).allElementsBoundByIndex
-            .first { !$0.buttons["bailey.emptyState.addFolder"].exists }
+            .first { !$0.buttons["bailey.blankTab.addProject"].exists }
         let projectWindow = try XCTUnwrap(owner ?? app.windows.allElementsBoundByIndex
-            .first { !$0.buttons["bailey.emptyState.addFolder"].exists })
+            .first { !$0.buttons["bailey.blankTab.addProject"].exists })
         projectWindow.click()
         let row = projectWindow.buttons.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 12))
@@ -82,19 +82,19 @@ final class WorkspaceWindowsUITests: XCTestCase {
     func testTwoEmptyWindowsHaveIndependentNativeLifecycle() throws {
         let app = try WorkspaceUITestSupport.launch(in: self)
 
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].exists)
         app.typeKey("n", modifierFlags: [.command, .shift])
         XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 15),
                       "Command-Shift-N must open a second real application window")
         XCTAssertEqual(app.windows.count, 2)
-        XCTAssertTrue(app.buttons.matching(identifier: "bailey.emptyState.addFolder").count >= 2)
+        XCTAssertTrue(app.buttons.matching(identifier: "bailey.blankTab.addProject").count >= 2)
 
         app.windows.firstMatch.buttons["_XCUI:CloseWindow"].click()
         let oneWindow = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "count == 1"), object: app.windows
         )
         XCTAssertEqual(XCTWaiter.wait(for: [oneWindow], timeout: 10), .completed)
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].exists)
     }
 
     func testNativeFileCloseUsesKeyWindowAndKeepsTabUndo() throws {
@@ -133,7 +133,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertTrue(tab.exists && owner.exists)
 
         app.typeKey("n", modifierFlags: [.command, .shift])
-        let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
+        let empty = app.windows.containing(.button, identifier: "bailey.blankTab.addProject").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 12))
         let emptyWindow = app.windows.matching(identifier: empty.identifier).firstMatch
         let blank = emptyWindow.buttons["bailey.tab.blank"]
@@ -288,10 +288,10 @@ final class WorkspaceWindowsUITests: XCTestCase {
     func testCancelingFolderPickerDoesNotCreateAnEmptyProject() throws {
         let app = try WorkspaceUITestSupport.launch(in: self)
 
-        app.buttons["bailey.emptyState.addFolder"].click()
+        app.buttons["bailey.blankTab.addProject"].click()
         XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 15))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 10),
                       "Cancel must leave the original empty workspace unchanged")
     }
 
@@ -377,7 +377,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
 
         app.typeKey("n", modifierFlags: [.command, .shift])
         let emptyWindow = try XCTUnwrap(app.windows.allElementsBoundByIndex.first {
-            $0.buttons["bailey.emptyState.addFolder"].exists
+            $0.buttons["bailey.blankTab.addProject"].exists
         })
         let receiverWindow = app.windows.matching(identifier: emptyWindow.identifier).firstMatch
         try WorkspaceUITestSupport.addFolder(folderB, to: app, in: receiverWindow)
@@ -433,7 +433,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
 
         for (owner, other) in [(second, first), (first, second)] {
             activate(owner, in: app)
-            let add = owner.buttons["bailey.emptyState.addFolder"]
+            let add = owner.buttons["bailey.blankTab.addProject"]
             XCTAssertTrue(add.waitForExistence(timeout: 15))
             add.click()
             XCTAssertTrue(owner.sheets.firstMatch.waitForExistence(timeout: 15))
@@ -607,7 +607,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         let savedA = try Data(contentsOf: secondA)
         XCTAssertEqual(workspaceWindowCount(in: app), 2)
         let unboundEmpty = try XCTUnwrap(app.windows.allElementsBoundByIndex.first {
-            $0.buttons["bailey.emptyState.addFolder"].exists
+            $0.buttons["bailey.blankTab.addProject"].exists
         })
         let emptyWindow = app.windows.matching(identifier: unboundEmpty.identifier).firstMatch
         try WorkspaceUITestSupport.addFolder(folderB, to: app, in: emptyWindow)
@@ -697,7 +697,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         app.typeKey("n", modifierFlags: [.command, .shift])
         XCTAssertEqual(app.windows.count, 2)
         let empty = try XCTUnwrap(app.windows.allElementsBoundByIndex.first {
-            $0.buttons["bailey.emptyState.addFolder"].exists
+            $0.buttons["bailey.blankTab.addProject"].exists
         })
         let emptyWindow = app.windows.matching(identifier: empty.identifier).firstMatch
         XCTAssertEqual(app.windows.firstMatch.identifier, emptyWindow.identifier)

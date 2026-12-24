@@ -197,6 +197,26 @@
         }
       }
     },
+    "Start New Work" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始新的工作"
+          }
+        }
+      }
+    },
+    "Workspace" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作区"
+          }
+        }
+      }
+    },
     "New Tab" : {
       "localizations" : {
         "zh-Hans" : {
@@ -437,6 +457,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开文件…"
+          }
+        }
+      }
+    },
+    "Open Browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开浏览器"
           }
         }
       }

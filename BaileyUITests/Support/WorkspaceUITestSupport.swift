@@ -248,7 +248,7 @@ enum WorkspaceUITestSupport {
         _ url: URL, to app: XCUIApplication, in window: XCUIElement? = nil
     ) throws {
         let owner = window ?? app.windows.firstMatch
-        let entry = owner.buttons["bailey.emptyState.addFolder"]
+        let entry = owner.buttons["bailey.blankTab.addProject"]
         XCTAssertTrue(entry.waitForExistence(timeout: 15))
         entry.click()
         try choose(url, in: app, window: owner)

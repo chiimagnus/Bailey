@@ -2526,11 +2526,11 @@ final class WorkspaceDockUITests: XCTestCase {
         waitForSource(secondSource)
 
         app.typeKey("n", modifierFlags: [.shift, .command])
-        let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
+        let empty = app.windows.containing(.button, identifier: "bailey.blankTab.addProject").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 12))
         XCTAssertNotEqual(empty.identifier, ownerID)
         app.typeKey("1", modifierFlags: [.control, .command])
-        XCTAssertTrue(empty.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(empty.buttons["bailey.blankTab.addProject"].exists)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource,
                        "A shortcut in an empty foreground window must not activate a background tab")
         XCTAssertEqual(try String(contentsOf: firstFile, encoding: .utf8), firstSource)
@@ -2673,7 +2673,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
         XCTAssertTrue(blank.waitForExistence(timeout: 10), window.debugDescription)
         XCTAssertEqual(blank.label, "Blank Tab")
-        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Alpha")
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].value as? String, "⌥⌘1")
         XCTAssertFalse(window.buttons["bailey.blankTab.newTab"].exists)
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
@@ -2882,7 +2883,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(switcher.frame.minX, buttonBounds.minX, accuracy: 1)
         XCTAssertEqual(switcher.frame.maxX, buttonBounds.maxX, accuracy: 1)
         spaces[1].click()
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 8))
+        XCTAssertTrue(window.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 8))
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
         let added = expectation(description: "Add a project to the second selected Space")
@@ -3294,7 +3295,7 @@ final class WorkspaceDockUITests: XCTestCase {
         row(2).rightClick()
         XCTAssertTrue(projectContextMenu.menuItems["Close Project"].waitForExistence(timeout: 10))
         projectContextMenu.menuItems["Close Project"].click()
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 12))
+        XCTAssertTrue(window.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 12))
         XCTAssertEqual(window.descendants(matching: .any)
             .matching(identifier: "bailey.project.row").count, 0)
         XCTAssertEqual(try Data(contentsOf: firstFile), Data("alpha bytes\n".utf8))

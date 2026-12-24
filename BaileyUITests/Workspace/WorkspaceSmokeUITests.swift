@@ -292,7 +292,7 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let marker = try fixture.file("marker.txt", text: "test-owned bytes\n")
         let app = try WorkspaceUITestSupport.launch(in: self)
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 12))
         try WorkspaceUITestSupport.addFolder(fixture.root, to: app)
         XCTAssertTrue(WorkspaceUITestSupport.fileRow(marker, in: app.windows.firstMatch)
             .waitForExistence(timeout: 15))
@@ -309,7 +309,7 @@ final class WorkspaceSmokeUITests: XCTestCase {
         try WorkspaceUITestSupport.selectASCIIInputSource()
 
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 15))
 
         app.typeKey("p", modifierFlags: .command)
         let search = app.textFields["bailey.commandPalette.search"]
@@ -327,6 +327,6 @@ final class WorkspaceSmokeUITests: XCTestCase {
             predicate: NSPredicate(format: "exists == false"), object: search
         )
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].exists)
     }
 }
