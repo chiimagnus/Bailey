@@ -349,16 +349,34 @@ struct FileTreeKeyboardActions {
     func handleKey(_ event: NSEvent, focusParentRoot: () -> Void) -> Bool {
         guard canNavigate,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        if let batch = TreeDisclosure.keyboardBatch(event.keyCode, cursor: model.selectedPath,
+                                                    selection: model.selectedPaths) {
+            let paths = Set(model.disclosureDirectories(in: batch.targets).map(\.path))
+            if !paths.isEmpty {
+                Task {
+                    guard canNavigate else { return }
+                    await model.setExpanded(batch.expanded, paths: paths)
+                }
+                return true
+            }
+        }
         switch event.keyCode {
         case 117: performEdit(.delete)
         case 124:
             guard let row = model.selectedItem, row.isDirectory else { return false }
-            if !model.isExpanded(row) { Task { await model.toggle(row) } }
-            else if let child = model.nextVisibleChild(of: row) { model.focus(child) }
+            if !model.isExpanded(row) {
+                Task {
+                    guard canNavigate else { return }
+                    await model.setExpanded(true, paths: [row.path])
+                }
+            } else if let child = model.nextVisibleChild(of: row) { model.focus(child) }
         case 123:
             guard let row = model.selectedItem else { return false }
             if row.isDirectory, model.isExpanded(row) {
-                Task { await model.toggle(row) }
+                Task {
+                    guard canNavigate else { return }
+                    await model.setExpanded(false, paths: [row.path])
+                }
             } else if let parent = model.visibleParent(of: row) {
                 model.focus(parent)
             } else { focusParentRoot() }
@@ -542,6 +560,15 @@ private struct FileTreeRow: View {
         let multiple = selection.count > 1
         let single = selection.count == 1
         let directory = model.operationDirectory(for: target)
+        let disclosurePaths = target.path == item.path ? Set(selection) : [item.path]
+        let folders = model.disclosureDirectories(in: disclosurePaths)
+        TreeDisclosureMenu(states: folders.map(model.isExpanded)) { expanded in
+            Task {
+                guard isAvailableTarget(), model.renamingPath == nil, model.draft == nil,
+                      model.visibleItem(at: item.path) != nil else { return }
+                await model.setExpanded(expanded, paths: Set(folders.map(\.path)))
+            }
+        }
         if !isRemote && single {
             Button(String(localized: "Open in Default App", table: "Sidebar")) {
                 guard isAvailableTarget() else { return }

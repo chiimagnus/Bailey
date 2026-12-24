@@ -126,6 +126,13 @@ final class GitStatusModel {
         let repository: String
         let section: String
         let path: String
+        var isDirectory = false
+
+        var oppositeKind: Self {
+            var key = self
+            key.isDirectory.toggle()
+            return key
+        }
     }
 
     /// Index the visible tree once, then share its exact ordering across
@@ -213,6 +220,7 @@ final class GitStatusModel {
     var expandedCommitIDs: Set<String> = [] {
         didSet {
             let closed = oldValue.subtracting(expandedCommitIDs)
+            pendingExpandedHistoryIDs.subtract(closed)
             for oid in closed { releaseHistoricalFiles(oid) }
             for stash in stashes where closed.contains(stash.id) {
                 if !stashes.contains(where: { $0.oid == stash.oid && expandedCommitIDs.contains($0.id) }) {
@@ -228,13 +236,25 @@ final class GitStatusModel {
     func loadExpandedHistoryFiles() { loadHistoryFiles(for: expandedCommitIDs) }
 
     private func loadHistoryFiles(for ids: Set<String>) {
-        guard !ids.isEmpty else { return }
-        for commit in recentCommits where ids.contains(commit.id) {
+        pendingExpandedHistoryIDs.formUnion(ids)
+        drainExpandedHistoryReads()
+    }
+
+    private func drainExpandedHistoryReads() {
+        guard !pendingExpandedHistoryIDs.isEmpty else { return }
+        func hasCapacity() -> Bool {
+            historicalFileTasks.count + changeDetailTasks.count + stashFileTasks.count < 4
+        }
+        guard hasCapacity() else { return }
+        for commit in recentCommits where pendingExpandedHistoryIDs.remove(commit.id) != nil {
             loadHistoricalFiles(for: commit)
+            if !hasCapacity() || pendingExpandedHistoryIDs.isEmpty { return }
         }
-        for stash in stashes where ids.contains(stash.id) {
+        for stash in stashes where pendingExpandedHistoryIDs.remove(stash.id) != nil {
             loadStashFiles(for: stash)
+            if !hasCapacity() || pendingExpandedHistoryIDs.isEmpty { return }
         }
+        pendingExpandedHistoryIDs.removeAll()
     }
 
     /// Git resource selection is independent of the keyboard cursor and Graph disclosure.
@@ -934,6 +954,14 @@ final class GitStatusModel {
             }
             return nil
         }
+
+        func folders(in targets: Set<ChangeSelection>) -> [ChangeItem] {
+            guard selections.uniquelyContains(targets) else { return [] }
+            return targets.compactMap { key in
+                guard let index = selections.position(of: key), navigation[index].row.isDirectory else { return nil }
+                return navigation[index]
+            }
+        }
     }
 
     private struct ChangeSourceKey: Equatable {
@@ -1174,7 +1202,7 @@ final class GitStatusModel {
                 filePositions[item.kind, default: [:]][item.row.path] = index
             }
             return ChangeSelection(scope: sourceKey.scope, repository: sourceKey.repository,
-                                   section: item.kind.rawValue, path: item.row.path)
+                                   section: item.kind.rawValue, path: item.row.path, isDirectory: item.row.isDirectory)
         })
         changeDisplayRevision &+= 1
         let display = ChangeDisplay(
@@ -1259,6 +1287,7 @@ final class GitStatusModel {
                     self.loadHistoricalChangeDetails(for: commit)
                 }
             }
+            self.drainExpandedHistoryReads()
         }
     }
 
@@ -1298,6 +1327,7 @@ final class GitStatusModel {
                   self.repoRoot == root else { return }
             self.changeDetailTasks[oid] = nil
             if let details { self.historicalChangeDetails[oid] = details }
+            self.drainExpandedHistoryReads()
         }
     }
 
@@ -1720,6 +1750,7 @@ final class GitStatusModel {
     }
 
     private(set) var historicalFilesByOID: [String: HistoryFilesState] = [:]
+    @ObservationIgnored private var pendingExpandedHistoryIDs: Set<String> = []
     @ObservationIgnored private var historicalFileTasks: [String: Task<Void, Never>] = [:]
     private(set) var stashFilesByOID: [String: HistoryFilesState] = [:]
     @ObservationIgnored private var stashFileTasks: [String: Task<Void, Never>] = [:]
@@ -1931,8 +1962,12 @@ final class GitStatusModel {
 
     private func setWorktreeFolders(_ folders: [String: WorktreeFolderDisclosure], at root: String) {
         var roots = worktreeFoldersByMachine[workspaceScope] ?? [:]
-        guard folders != (roots[root] ?? [:]) else { return }
         roots[root] = folders.isEmpty ? nil : folders
+        setWorktreeFolders(roots)
+    }
+
+    private func setWorktreeFolders(_ roots: [String: [String: WorktreeFolderDisclosure]]) {
+        guard roots != (worktreeFoldersByMachine[workspaceScope] ?? [:]) else { return }
         worktreeFoldersByMachine[workspaceScope] = roots.isEmpty ? nil : roots
         onWorktreeFolderSnapshotChange?()
     }
@@ -2010,26 +2045,48 @@ final class GitStatusModel {
     }
 
     func toggleCollapsedFolder(_ key: String) {
-        if key.hasPrefix("worktree:") {
+        setFolderExpansion(collapsedFolders.contains(key), keys: [key])
+    }
+
+    func setFolderExpansion(_ expanded: Bool, keys: Set<String>) {
+        let historyPrefix = Self.historyFolderPrefix(repoRoot)
+        var history = historyFoldersByMachine[workspaceScope] ?? []
+        var worktreeTargets: [String: [String: Set<ChangeSection>]] = [:]
+        for key in keys {
+            if key.hasPrefix(historyPrefix) {
+                if expanded { history.remove(key) }
+                else { history.insert(key) }
+                continue
+            }
+            guard key.hasPrefix("worktree:") else { continue }
             let parts = key.split(separator: "\u{0}", maxSplits: 2)
-            guard parts.count == 3, let section = ChangeSection(rawValue: String(parts[1])) else { return }
+            guard parts.count == 3, let section = ChangeSection(rawValue: String(parts[1])) else { continue }
             let root = String(parts[0].dropFirst("worktree:".count))
-            let path = String(parts[2])
-            guard let worktree = currentWorktree?.path == root ? currentWorktree : otherWorktrees.first(where: { $0.path == root }),
-                  let visible = folderSections(in: worktree, paths: [path],
-                                               presentation: worktree.isCurrent ? statusPresentation : nil)[path],
-                  visible.contains(section)
-            else { return }
-            var folders = worktreeFoldersByMachine[workspaceScope]?[root] ?? [:]
-            var state = folders[path] ?? WorktreeFolderDisclosure(visible: visible)
-            if !state.folded.insert(section).inserted { state.folded.remove(section) }
-            folders[path] = state.folded.isEmpty ? nil : state
-            setWorktreeFolders(folders, at: root)
-        } else {
-            var folders = historyFoldersByMachine[workspaceScope] ?? []
-            if !folders.insert(key).inserted { folders.remove(key) }
-            historyFoldersByMachine[workspaceScope] = folders
+            worktreeTargets[root, default: [:]][String(parts[2]), default: []].insert(section)
         }
+        if history != (historyFoldersByMachine[workspaceScope] ?? []) {
+            historyFoldersByMachine[workspaceScope] = history.isEmpty ? nil : history
+        }
+        guard !worktreeTargets.isEmpty else { return }
+        var roots = worktreeFoldersByMachine[workspaceScope] ?? [:]
+        for (root, paths) in worktreeTargets {
+            guard let worktree = currentWorktree?.path == root ? currentWorktree
+                : otherWorktrees.first(where: { $0.path == root }) else { continue }
+            let sectionsByPath = folderSections(in: worktree, paths: Set(paths.keys),
+                                               presentation: worktree.isCurrent ? statusPresentation : nil)
+            var folders = roots[root] ?? [:]
+            for (path, sections) in paths {
+                guard let visible = sectionsByPath[path] else { continue }
+                let eligible = sections.intersection(visible)
+                guard !eligible.isEmpty else { continue }
+                var state = folders[path] ?? WorktreeFolderDisclosure(visible: visible)
+                if expanded { state.folded.subtract(eligible) }
+                else { state.folded.formUnion(eligible) }
+                folders[path] = state.folded.isEmpty ? nil : state
+            }
+            roots[root] = folders.isEmpty ? nil : folders
+        }
+        setWorktreeFolders(roots)
     }
 
     /// Only in-flight reservations are shared. Each window owns its UI state.
@@ -4624,6 +4681,7 @@ final class GitStatusModel {
     }
 
     func releaseHistoryDetails() {
+        pendingExpandedHistoryIDs.removeAll()
         for task in changeDetailTasks.values { task.cancel() }
         changeDetailTasks.removeAll()
         for task in historicalFileTasks.values { task.cancel() }
@@ -4742,6 +4800,7 @@ final class GitStatusModel {
             else { return }
             self.stashFileTasks[stash.oid] = nil
             self.stashFilesByOID[stash.oid] = state
+            self.drainExpandedHistoryReads()
         }
     }
 
