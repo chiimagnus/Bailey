@@ -173,7 +173,7 @@ struct ProjectFilesPanel: View {
                                     onMenuClosed: {
                                         if contextProjectID == project.id { contextProjectID = nil }
                                     },
-                                    select: { toggleRoot(project) },
+                                    select: { selectRoot(project) },
                                     menuContent: {
                                         ProjectRootMenu(manager: manager,
                                             projects: displayedProjects.filter { rootSelection.contextIDs(for: project.id).contains($0.id) },
@@ -380,7 +380,7 @@ struct ProjectFilesPanel: View {
         cursor = .root(project)
     }
 
-    private func toggleRoot(_ project: Project) {
+    private func selectRoot(_ project: Project) {
         contextProjectID = nil
         manager.activateDockTool(.files, in: project)
         let modifiers = TreePointerSelection.modifiers(event: NSApp.currentEvent, window: keyboardOwner.view?.window)
@@ -394,13 +394,11 @@ struct ProjectFilesPanel: View {
             if isListActive { keyboardOwner.focus() }
             return
         }
-        let expanded = project.filesRootExpanded != true
         focusRoot(project)
         if manager.selectedProject !== project {
             manager.selectProject(id: project.id)
             manager.showPanel(.files)
         }
-        project.filesRootExpanded = expanded
         registerResponder()
         if isListActive { keyboardOwner.focus() }
     }
@@ -499,7 +497,7 @@ struct ProjectFilesPanel: View {
                 cursor = .file(project)
             }
         case 123: project.filesRootExpanded = false
-        case 36, 49, 76: toggleRoot(project)
+        case 36, 49, 76: selectRoot(project)
         case 53:
             rootSelection.clear()
             project.fileTree.clearExplicitSelection()
@@ -675,6 +673,11 @@ private struct ProjectRootMenu: View {
                 Task { await newFolder() }
             }
             .keyboardShortcut(settings.shortcut(for: .newFolder, allowingScopedOverrides: true))
+            Button(project.filesRootExpanded == true
+                   ? String(localized: "Collapse Project", table: "Sidebar")
+                   : String(localized: "Expand Project", table: "Sidebar")) {
+                project.filesRootExpanded = project.filesRootExpanded != true
+            }
         }
         if !paths.revealablePaths().isEmpty {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
@@ -722,44 +725,31 @@ private struct SidebarProjectRow<MenuContent: View>: View {
         TreeRowSurface(depth: 0, scale: panelFontScale,
             displayed: isCurrent, isSelected: isSelected, listActive: listActive,
             focusRing: focusRing, contextRing: isContextTarget, isDropTarget: isRootDropTarget) { _, layout in
-            HStack(spacing: 3) {
-                Button {
-                    project.filesRootExpanded = project.filesRootExpanded != true
-                } label: {
-                    Image(systemName: project.filesRootExpanded == true ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10 * panelFontScale, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16 * panelFontScale, height: TreeRowStyle.rowHeight(panelFontScale))
-                        .contentShape(Rectangle())
+            let path = project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory
+            HStack(spacing: TreeRowStyle.iconSpacing * panelFontScale) {
+                TreeRowLabel(row: TreeDisplayModel.Row(name: project.name, path: project.customDirectory,
+                    isDirectory: true, isExpanded: project.filesRootExpanded == true),
+                    iconPath: project.customDirectory, scale: panelFontScale,
+                    folderKind: project.sshHost == nil ? .local : .remote)
+                if let shortcutHint {
+                    Text(verbatim: shortcutHint)
+                        .font(.system(size: 10 * panelFontScale))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(project.filesRootExpanded == true ? Text("Collapse") : Text("Expand"))
-                .accessibilityIdentifier("bailey.project.disclosure")
-                HStack(spacing: TreeRowStyle.iconSpacing * panelFontScale) {
-                    TreeRowLabel(row: TreeDisplayModel.Row(name: project.name, path: project.customDirectory,
-                        isDirectory: true, isExpanded: project.filesRootExpanded == true),
-                        iconPath: project.customDirectory, scale: panelFontScale,
-                        folderKind: project.sshHost == nil ? .local : .remote)
-                    if let shortcutHint {
-                        Text(verbatim: shortcutHint)
-                            .font(.system(size: 10 * panelFontScale))
-                            .foregroundStyle(.tertiary)
-                            .fixedSize()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: select)
-                .accessibilityRepresentation {
-                    Button([project.name, project.sshHost.map { "SSH · " + $0 }, shortcutHint].compactMap { $0 }.joined(separator: ", "), action: select)
-                        .accessibilityIdentifier("bailey.project.row")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .accessibilityValue(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
-                        .accessibilityHint(project.filesRootExpanded == true ? Text("Collapse") : Text("Expand"))
-                 }
-                .tooltip(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .modifier(layout)
+            .onTapGesture(perform: select)
+            .accessibilityRepresentation {
+                Button([project.name, project.sshHost.map { "SSH · " + $0 }, shortcutHint].compactMap { $0 }.joined(separator: ", "), action: select)
+                    .accessibilityIdentifier("bailey.project.row")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityValue(path)
+                    .accessibilityHint(project.filesRootExpanded == true
+                        ? Text("Expanded", tableName: "Sidebar") : Text("Collapsed", tableName: "Sidebar"))
+            }
+            .tooltip(path)
         }
         .modifier(drag)
         .opacity(drag.opacity)

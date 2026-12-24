@@ -94,8 +94,8 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let switcher = WorkspaceUITestSupport.spacePicker(in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         XCTAssertTrue(switcher.waitForExistence(timeout: 5))
-        let disclosure = window.buttons.matching(identifier: "bailey.project.disclosure").firstMatch
-        disclosure.click()
+        root.click()
+        app.typeKey(.leftArrow, modifierFlags: [])
         XCTAssertTrue(row.waitForNonExistence(timeout: 5))
         XCTAssertGreaterThan(panel.frame.maxY - root.frame.maxY, 40)
         let y = switcher.frame.midY
@@ -125,7 +125,8 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertTrue(app.menus.matching(identifier: "bailey.project.row").firstMatch.menuItems["Close Project"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.menuItems.matching(identifier: "New Space…").allElementsBoundByIndex.contains(where: \.isHittable))
         app.typeKey(.escape, modifierFlags: [])
-        disclosure.click()
+        root.click()
+        app.typeKey(.rightArrow, modifierFlags: [])
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.rightClick()
         XCTAssertTrue(app.menuItems["Reveal in Finder"].firstMatch.waitForExistence(timeout: 5))
