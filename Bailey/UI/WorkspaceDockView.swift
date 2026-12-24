@@ -1750,6 +1750,12 @@ struct DockTabGroupView: View {
             ?? space?.displayName
             ?? String(localized: "Workspace", table: "Interface")
         let symbol = host != nil ? "desktopcomputer" : (currentProject != nil ? "folder" : "square.3.layers.3d")
+        let spaceShortcut = manager.spaces.firstIndex(where: { $0.id == space?.id })
+            .flatMap(ShortcutCommand.PositionFamily.space.command(at:))
+            .flatMap(AppSettings.shared.shortcutBinding(for:))
+        let projectShortcut = manager.displayedProjects.firstIndex(where: { $0.id == currentProject?.id })
+            .flatMap(ShortcutCommand.PositionFamily.project.command(at:))
+            .flatMap(AppSettings.shared.shortcutBinding(for:))
         let scale = metrics.scale
         func action(_ command: ShortcutCommand, _ symbol: String, _ id: String, title: String? = nil,
                     run: @escaping () -> Void) -> some View {
@@ -1764,12 +1770,7 @@ struct DockTabGroupView: View {
                     Label(title, systemImage: symbol)
                     Spacer(minLength: 0)
                     if let shortcut {
-                        HStack(spacing: 2) {
-                            ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
-                                ConfirmationKeycap(text: key)
-                            }
-                        }
-                        .layoutPriority(-1)
+                        shortcutKeycaps(shortcut).layoutPriority(-1)
                     }
                 }
                 .padding(.horizontal, 8 * scale)
@@ -1798,18 +1799,32 @@ struct DockTabGroupView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .accessibilityIdentifier("bailey.blankTab.context")
+                        .accessibilityValue(Text(verbatim: spaceShortcut?.displayText ?? ""))
+                    if let spaceShortcut {
+                        Spacer(minLength: 8 * scale)
+                        shortcutKeycaps(spaceShortcut)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .font(.system(size: 12 * scale))
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 13 * scale)
-                Text(currentProject?.name ?? String(localized: "Start New Work", table: "Interface"))
-                    .font(.system(size: 29 * scale, weight: .semibold))
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("bailey.blankTab.title")
-                    .padding(.bottom, 24 * scale)
+                HStack(alignment: .top, spacing: 8 * scale) {
+                    Text(currentProject?.name ?? String(localized: "Start New Work", table: "Interface"))
+                        .font(.system(size: 29 * scale, weight: .semibold))
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("bailey.blankTab.title")
+                        .accessibilityValue(Text(verbatim: projectShortcut?.displayText ?? ""))
+                    if let projectShortcut {
+                        Spacer(minLength: 8 * scale)
+                        shortcutKeycaps(projectShortcut)
+                            .padding(.top, 4 * scale)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if currentProject == nil {
-                    action(.addProjects, "folder", "bailey.emptyState.addFolder", run: manager.chooseFolders)
+                    action(.addProjects, "folder", "bailey.blankTab.addProject", run: manager.chooseFolders)
                 }
                 action(.newTerminal, "terminal", "bailey.blankTab.newTerminal") { manager.newSession(inGroup: group.id) }
                 if currentProject != nil {
@@ -1827,6 +1842,14 @@ struct DockTabGroupView: View {
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center, for: .alignment)
+    }
+
+    private func shortcutKeycaps(_ shortcut: ShortcutBinding) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
+                ConfirmationKeycap(text: key)
+            }
+        }
     }
 
     private var finderDrop: FinderWindowDrop {

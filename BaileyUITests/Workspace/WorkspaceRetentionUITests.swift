@@ -669,7 +669,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 12))
+        XCTAssertTrue(main.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 12))
 
         func sample(_ title: String) throws -> NSColor {
             let shot = main.screenshot()
@@ -727,7 +727,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
         let restored = try sample("No-project window, restored Ayu Light")
         XCTAssertLessThan(distance(restored, custom), 0.012)
-        XCTAssertTrue(main.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(main.buttons["bailey.blankTab.addProject"].exists)
     }
 
     func testBuiltInDefaultAndCatalogPalettesRepaintWithoutSwitchingDock() throws {
@@ -883,7 +883,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10),
                       "Command-W must close only the Settings tab")
         XCTAssertEqual(app.windows.count, 1)
-        XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].exists,
+        XCTAssertTrue(app.buttons["bailey.blankTab.addProject"].exists,
                       "Closing Settings must preserve the original workspace window")
     }
 
@@ -1278,7 +1278,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                    clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
-        let add = window.buttons["bailey.emptyState.addFolder"]
+        let add = window.buttons["bailey.blankTab.addProject"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Start New Work")
         XCTAssertEqual(add.value as? String, "⇧⌘A")
@@ -1330,7 +1330,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Adding a Space must retain the active project")
-        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertFalse(window.buttons["bailey.blankTab.addProject"].exists)
 
         let workspaceMenu = app.menuBarItems["Workspace"]
         XCTAssertTrue(workspaceMenu.waitForExistence(timeout: 5))
@@ -1343,14 +1343,15 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(defaultEntry.waitForExistence(timeout: 5))
         XCTAssertTrue(newEntry.isHittable)
         newEntry.click()
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
         XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Start New Work")
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.context"].value as? String, "⌃⌘2")
         let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
         app.typeKey("1", modifierFlags: .control)
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
-        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertFalse(window.buttons["bailey.blankTab.addProject"].exists)
 
         app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(project("alpha").waitForNonExistence(timeout: 5))
@@ -1514,9 +1515,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(tabs.count, 2, "An SF Symbol to Emoji edit must not add a second tab for this Space")
         XCTAssertFalse(WorkspaceUITestSupport.isSpaceTabSelected(research))
         XCTAssertTrue(activeProject.exists, "Creating and editing a Space must not switch the workspace")
-        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertFalse(window.buttons["bailey.blankTab.addProject"].exists)
         research.click()
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
         XCTAssertTrue(initial.exists)
         XCTAssertFalse(project("alpha").exists)
@@ -1568,7 +1569,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(studio.waitForExistence(timeout: 15))
         XCTAssertFalse(WorkspaceUITestSupport.isSpaceTabSelected(studio))
         studio.click()
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
+        XCTAssertTrue(window.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 10))
         XCTAssertFalse(project("alpha").exists)
         initial.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))

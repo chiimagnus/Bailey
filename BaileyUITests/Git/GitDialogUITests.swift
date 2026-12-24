@@ -938,7 +938,7 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("earlier\n".utf8))
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data())
         XCTAssertEqual(try fixture.git(["-C", linked.root.path, "rev-parse", "HEAD"]), head)
-        XCTAssertTrue(other.buttons["bailey.emptyState.addFolder"].exists,
+        XCTAssertTrue(other.buttons["bailey.blankTab.addProject"].exists,
                       "The second workspace must remain empty and unaffected")
     }
 

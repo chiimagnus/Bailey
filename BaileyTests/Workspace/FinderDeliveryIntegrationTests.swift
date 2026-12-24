@@ -425,7 +425,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "let owner = 1")
     }
 
-    func testFinderEmptyStateDropCannotOpenIntoFolderAddedWhileProviderLoads() async throws {
+    func testFinderBlankWorkspaceDropCannotOpenIntoFolderAddedWhileProviderLoads() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -450,7 +450,7 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(manager.projects.count, 1)
         XCTAssertTrue(manager.projects[0].tabs.isEmpty,
-                      "A file dropped into an empty state cannot become an implicit open")
+                      "A file dropped on the blank workspace cannot become an implicit open")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "original")
     }
 

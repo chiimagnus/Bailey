@@ -1237,7 +1237,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             window.displayIfNeeded()
         }
         let blankID = "bailey.tab.blank"
-        let addProjectID = "bailey.emptyState.addFolder"
+        let addProjectID = "bailey.blankTab.addProject"
         let terminalID = "bailey.blankTab.newTerminal"
         let openFileID = "bailey.blankTab.openFile"
         let browserID = "bailey.blankTab.openBrowser"

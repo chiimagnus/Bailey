@@ -1933,7 +1933,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         app.typeKey("n", modifierFlags: [.command, .shift])
         XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 15))
         let emptyWindow = try XCTUnwrap(app.windows.allElementsBoundByIndex.first {
-            $0.buttons["bailey.emptyState.addFolder"].exists
+            $0.buttons["bailey.blankTab.addProject"].exists
         })
         let newWindow = app.windows.matching(identifier: emptyWindow.identifier).firstMatch
         try WorkspaceUITestSupport.addFolder(localFolder, to: app, in: newWindow)
@@ -2596,7 +2596,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         let file = try fixture.file(folderName + "/文件-测试.swift", text: "let 中文 = true\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "zh-Hans")
         let window = app.windows.firstMatch
-        let add = window.buttons["bailey.emptyState.addFolder"]
+        let add = window.buttons["bailey.blankTab.addProject"]
         XCTAssertTrue(add.waitForExistence(timeout: 15))
         XCTAssertEqual(add.label, "添加项目…", "The test must actually launch the Chinese UI")
 
