@@ -1280,10 +1280,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let window = app.windows.firstMatch
         let add = window.buttons["bailey.emptyState.addFolder"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
-        let title = window.staticTexts["bailey.emptyState.title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "No open projects")
-        XCTAssertTrue(window.staticTexts["Drop a folder here to add it as a project."].exists)
+        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertFalse(window.staticTexts["Drop a folder here to add it as a project."].exists)
         XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: window).exists)
         XCTAssertFalse(window.buttons["bailey.project.row"].firstMatch.exists)
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
@@ -1297,7 +1295,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(title.exists)
+        XCTAssertTrue(add.exists)
     }
 
     func testNativeSpaceMenuSwitchesByClickAndNumberKeys() throws {
@@ -1344,8 +1342,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         newEntry.click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
-        let title = window.staticTexts["bailey.emptyState.title"]
-        XCTAssertEqual(title.value as? String, "Dog Park")
+        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
         let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
         app.typeKey("1", modifierFlags: .control)

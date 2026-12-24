@@ -1203,16 +1203,11 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertFalse(project.dock.isMemberVisible(source))
     }
 
-    func testStackedToolsRenderTheVacantWorkGroupAsABlankTabAndBody() async throws {
+    func testDockBlankBodiesOnlyShowTheAddProjectActionWithoutAProject() async throws {
         let (folder, url) = try fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
-        manager.addLocalFolders([folder])
-        let project = try XCTUnwrap(manager.selectedProject)
-        let work = try XCTUnwrap(project.dock.root.groups.first(where: \.isVacant))
-        XCTAssertTrue(project.dock.compose(.git, with: .files))
-        XCTAssertEqual(project.dock.root.group(id: work.id)?.selected, .workspaceBlank(work.id))
         let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: manager.git))
         host.sizingOptions = []
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
@@ -1239,26 +1234,36 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             window.displayIfNeeded()
         }
         let blankID = "bailey.tab.blank"
-        let newTabID = "bailey.blankTab.newTab"
-        try await wait { layout(); return element(blankID) != nil && element(newTabID) != nil }
+        let addProjectID = "bailey.emptyState.addFolder"
+        XCTAssertNil(manager.selectedProject)
+        try await wait { layout(); return element(addProjectID) != nil }
+        XCTAssertNil(element("bailey.emptyState.title"))
+
+        manager.addLocalFolders([folder])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let work = try XCTUnwrap(project.dock.root.groups.first(where: \.isVacant))
+        XCTAssertTrue(project.dock.compose(.git, with: .files))
+        XCTAssertEqual(project.dock.root.group(id: work.id)?.selected, .workspaceBlank(work.id))
+        try await wait { layout(); return element(blankID) != nil }
         let blank = try XCTUnwrap(element(blankID))
-        let button = try XCTUnwrap(element(newTabID))
         let blankFrame = try XCTUnwrap((blank.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
-        let buttonFrame = try XCTUnwrap((button.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
         let pane = try XCTUnwrap(DockLayout(project.dock.root, in: host.bounds).panes.first { $0.id == work.id })
         let horizontal = window.convertToScreen(host.convert(pane.frame, to: nil))
         XCTAssertTrue((horizontal.minX..<horizontal.maxX).contains(blankFrame.midX))
-        XCTAssertTrue((horizontal.minX..<horizontal.maxX).contains(buttonFrame.midX))
+        XCTAssertNil(element(addProjectID))
+        XCTAssertNil(element("bailey.emptyState.title"))
+        XCTAssertNil(element("bailey.blankTab.newTab"))
         XCTAssertTrue(project.tabs.isEmpty)
 
         project.openFile(url.path, inGroup: work.id)
         let tab = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = tab.content else { return XCTFail("Expected the newly opened source") }
         try await wait { layout(); return file.editorView?.window === window && element(blankID) == nil }
-        XCTAssertNil(element(newTabID))
         XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.id, work.id)
         manager.closePanel(.tab(tab.id), in: project)
-        try await wait { layout(); return element(blankID) != nil && element(newTabID) != nil }
+        try await wait { layout(); return element(blankID) != nil }
+        XCTAssertNil(element("bailey.emptyState.title"))
+        XCTAssertNil(element("bailey.blankTab.newTab"))
         XCTAssertTrue(project.tabs.isEmpty)
     }
 

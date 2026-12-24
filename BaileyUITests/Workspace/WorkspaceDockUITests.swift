@@ -2589,10 +2589,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
         XCTAssertTrue(blank.waitForExistence(timeout: 10), window.debugDescription)
         XCTAssertEqual(blank.label, "Blank Tab")
-        let projectTitle = window.staticTexts["bailey.emptyState.title"]
-        XCTAssertTrue(projectTitle.waitForExistence(timeout: 5))
-        XCTAssertEqual(projectTitle.label, "Alpha")
-        XCTAssertTrue(window.buttons["bailey.blankTab.newTab"].exists)
+        XCTAssertFalse(window.staticTexts["bailey.emptyState.title"].exists)
+        XCTAssertFalse(window.buttons["bailey.blankTab.newTab"].exists)
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
         let added = expectation(description: "Add a second project")
@@ -3407,8 +3405,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let blank = WorkspaceUITestSupport.element("bailey.tab.blank", in: app)
         XCTAssertTrue(blank.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(blank.frame.midX, boundaries[1])
-        let newTab = window.buttons["bailey.blankTab.newTab"]
-        XCTAssertTrue(newTab.waitForExistence(timeout: 5))
+        blank.click()
+        let restoredPane = boundaries[1]..<window.frame.maxX
+        let restoredButton = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            WorkspaceUITestSupport.dockNewTabButton(in: window, within: restoredPane) != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restoredButton], timeout: 6), .completed)
+        let newTab = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabButton(in: window, within: restoredPane))
         newTab.click()
         XCTAssertTrue(popup.waitForExistence(timeout: 8))
         let addGit = popup.buttons["Git Manager"].firstMatch

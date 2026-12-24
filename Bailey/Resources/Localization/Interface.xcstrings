@@ -431,26 +431,6 @@
         }
       }
     },
-    "No open projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂无项目"
-          }
-        }
-      }
-    },
-    "Drop a folder here to add it as a project." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "拖入文件夹即可添加为项目。"
-          }
-        }
-      }
-    },
     "Open File…" : {
       "localizations" : {
         "zh-Hans" : {
