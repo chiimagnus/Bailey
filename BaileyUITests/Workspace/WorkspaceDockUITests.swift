@@ -2420,6 +2420,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let secondFile = try fixture.file("Beta/second.txt", text: "beta")
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             files.auto-expand-selected-project = false
+            files.toggle-current-project-on-repeat = false
             files.project-collapse-scope = "none"
             """)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
@@ -2448,7 +2449,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(alpha.isSelected)
         XCTAssertFalse(first.waitForExistence(timeout: 2), "Switching by mouse must not expand Alpha")
         alpha.click()
-        XCTAssertFalse(first.waitForExistence(timeout: 2), "Clicking the current root is not a disclosure action")
+        XCTAssertFalse(first.waitForExistence(timeout: 2), "Repeat selection is disabled")
         app.typeKey(.rightArrow, modifierFlags: [])
         XCTAssertTrue(first.waitForExistence(timeout: 10), "Explicit keyboard expansion still works")
         beta.click()
@@ -2475,15 +2476,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let second = WorkspaceUITestSupport.fileRow(other, in: window)
         XCTAssertTrue(first.waitForExistence(timeout: 15))
         alpha.click()
-        XCTAssertTrue(first.exists, "Clicking the current root must not collapse it")
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "Repeat click collapses the current root")
         app.typeKey(.rightArrow, modifierFlags: [])
         app.typeKey(.leftArrow, modifierFlags: [])
         app.typeKey(.leftArrow, modifierFlags: [])
         XCTAssertTrue(first.waitForNonExistence(timeout: 5), "Left from a top-level file returns to its root, then collapses it")
         app.typeKey(.space, modifierFlags: [])
-        XCTAssertFalse(first.waitForExistence(timeout: 2), "Space selects a project, rather than toggling its root")
-        app.typeKey(.rightArrow, modifierFlags: [])
-        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(first.waitForExistence(timeout: 10), "Space repeats project selection and expands the root")
         app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey(.space, modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
@@ -2503,7 +2502,9 @@ final class WorkspaceDockUITests: XCTestCase {
         alpha.click()
         XCTAssertTrue(first.waitForExistence(timeout: 10), "Switching projects expands a collapsed destination by default")
         alpha.click()
-        XCTAssertTrue(first.exists, "Clicking again does not undo automatic expansion")
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "Repeat click collapses the automatically expanded root")
+        alpha.click()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
         app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey(.downArrow, modifierFlags: [])
         XCTAssertTrue(alpha.isSelected, "Moving to the next root does not switch projects")

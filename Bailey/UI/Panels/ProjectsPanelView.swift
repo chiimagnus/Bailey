@@ -395,10 +395,9 @@ struct ProjectFilesPanel: View {
             return
         }
         focusRoot(project)
-        if manager.selectedProject !== project {
-            manager.selectProject(id: project.id)
-            manager.showPanel(.files)
-        }
+        let switching = manager.selectedProject !== project
+        manager.activateProjectSelection(id: project.id)
+        if switching { manager.showPanel(.files) }
         registerResponder()
         if isListActive { keyboardOwner.focus() }
     }

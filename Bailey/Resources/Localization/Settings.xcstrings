@@ -922,12 +922,12 @@
         }
       }
     },
-    "Toggle expansion by pressing the current project shortcut again" : {
+    "Toggle expansion when selecting the current project again" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "再次按当前项目快捷键时折叠／展开"
+            "value" : "再次选择当前项目时折叠／展开"
           }
         }
       }
@@ -952,12 +952,12 @@
         }
       }
     },
-    "Press the active project's position shortcut again to collapse or expand its root. The active project, nested folders and open tabs are preserved." : {
+    "Select the active project again by clicking its row, pressing its position shortcut, or activating its root with the keyboard. Nested folders and open tabs are preserved." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "再次按下当前项目的数字快捷键，折叠或展开其根目录，不切换项目，不影响内部目录和已打开的标签页。"
+            "value" : "再次点击当前项目行、按其位置快捷键或用键盘激活项目根时，折叠或展开根目录，不影响内部目录和已打开的标签页。"
           }
         }
       }

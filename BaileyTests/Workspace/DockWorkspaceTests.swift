@@ -775,17 +775,20 @@ final class DockWorkspaceTests: XCTestCase {
                         second.filesRootExpanded = alreadyOpen
                         third.filesRootExpanded = true
                         let expectedOpen = alreadyOpen || expand
-                        manager.performProjectPositionCommand(id: second.id)
+                        manager.activateProjectSelection(id: second.id)
                         XCTAssertEqual(manager.selectedProjectID, second.id)
                         XCTAssertEqual(first.filesRootExpanded, scope == .none)
                         XCTAssertEqual(second.filesRootExpanded, expectedOpen)
                         XCTAssertEqual(third.filesRootExpanded, scope != .all)
-                        manager.performProjectPositionCommand(id: second.id)
+                        manager.activateProjectSelection(id: second.id)
                         XCTAssertEqual(manager.selectedProjectID, second.id)
                         XCTAssertEqual(second.filesRootExpanded, repeatToggle ? !expectedOpen : expectedOpen)
                         XCTAssertEqual(first.filesRootExpanded, scope == .none)
                         XCTAssertEqual(third.filesRootExpanded, scope != .all)
-                        manager.performProjectPositionCommand(id: UUID())
+                        manager.selectProject(id: second.id)
+                        XCTAssertEqual(second.filesRootExpanded, repeatToggle ? !expectedOpen : expectedOpen,
+                                       "Programmatic selection must not toggle disclosure")
+                        manager.activateProjectSelection(id: UUID())
                         XCTAssertEqual(manager.selectedProjectID, second.id)
                         XCTAssertEqual(second.filesRootExpanded, repeatToggle ? !expectedOpen : expectedOpen)
                     }

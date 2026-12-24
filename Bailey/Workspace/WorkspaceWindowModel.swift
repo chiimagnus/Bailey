@@ -1188,7 +1188,7 @@ final class WorkspaceWindowModel {
         selectedProjectID = id
     }
 
-    func performProjectPositionCommand(id: UUID) {
+    func activateProjectSelection(id: UUID) {
         guard let project = displayedProjects.first(where: { $0.id == id }) else { return }
         if selectedProjectID == id {
             if AppSettings.shared.filesToggleCurrentProjectOnRepeat {

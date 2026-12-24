@@ -323,8 +323,8 @@ struct FileManagerSettingsSections: View {
             .accessibilityIdentifier("bailey.settings.files.autoExpandSelectedProject")
             Toggle(isOn: $settings.filesToggleCurrentProjectOnRepeat) {
                 SettingsInfoLabel(
-                    String(localized: "Toggle expansion by pressing the current project shortcut again", table: "Settings"),
-                    description: String(localized: "Press the active project's position shortcut again to collapse or expand its root. The active project, nested folders and open tabs are preserved.", table: "Settings")
+                    String(localized: "Toggle expansion when selecting the current project again", table: "Settings"),
+                    description: String(localized: "Select the active project again by clicking its row, pressing its position shortcut, or activating its root with the keyboard. Nested folders and open tabs are preserved.", table: "Settings")
                 )
             }
             .accessibilityIdentifier("bailey.settings.files.toggleCurrentProjectOnRepeat")

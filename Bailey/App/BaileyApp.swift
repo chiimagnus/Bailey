@@ -317,7 +317,7 @@ private struct MainMenuActions {
                     let projects = owner.displayedProjects
                     guard projects.indices.contains(index) else { return nil }
                     let id = projects[index].id
-                    return { owner.performProjectPositionCommand(id: id) }
+                    return { owner.activateProjectSelection(id: id) }
                 }
                 if command == ShortcutCommand.PositionFamily.tab.command(at: index) {
                     guard let project = owner.selectedProject else { return nil }
@@ -667,7 +667,7 @@ private struct BaileyCommands: Commands {
                     ForEach(entries) { item in
                         Button(action: {
                             guard let manager, manager.settingsIdentity == windowID else { return }
-                            manager.performProjectPositionCommand(id: item.id)
+                            manager.activateProjectSelection(id: item.id)
                         }) {
                             ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
                         }
