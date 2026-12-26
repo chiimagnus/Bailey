@@ -2032,6 +2032,45 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
     }
 
+    func testPanelNavigationIncludesAuxiliaryTabsWithoutAddingNumberedWorkStops() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.showPanel(.settings)
+        manager.showPanel(.plugins)
+        let dock = manager.activeTabWorkspace.dock
+        XCTAssertEqual(dock.activeMember, .plugins)
+        XCTAssertTrue(dock.workEntries.isEmpty)
+        manager.selectNextPanel()
+        XCTAssertEqual(dock.activeMember, .settings)
+        manager.selectPreviousPanel()
+        XCTAssertEqual(dock.activeMember, .plugins)
+
+        let workspace = manager.activeTabWorkspace
+        workspace.newBrowserTab(initialFocus: .none)
+        let browser = DockItem.tab(try XCTUnwrap(workspace.selectedTabID))
+        let items: Set<DockItem> = [.settings, .plugins, browser]
+        let order = dock.root.groups.flatMap(\.items).filter(items.contains)
+        XCTAssertEqual(Set(order), items)
+        for (index, item) in order.enumerated() {
+            manager.selectPanel(item)
+            manager.selectNextPanel()
+            XCTAssertEqual(dock.activeGroup?.selected, order[(index + 1) % order.count])
+            manager.selectPreviousPanel()
+            XCTAssertEqual(dock.activeGroup?.selected, item)
+        }
+        XCTAssertEqual(dock.workEntries.map(\.id), [browser])
+
+        XCTAssertTrue(dock.compose(.settings, with: .plugins))
+        let stack = try XCTUnwrap(dock.composition(containing: .plugins)).item
+        manager.selectPanel(.settings)
+        manager.selectNextPanel()
+        XCTAssertEqual(dock.activeGroup?.selected, browser)
+        manager.selectPreviousPanel()
+        XCTAssertEqual(dock.activeGroup?.selected, stack)
+        XCTAssertEqual(dock.activeMember, .settings)
+        XCTAssertEqual(dock.workEntries.map(\.id), [browser])
+    }
+
     func testPanelAndProjectSelectionBeyondNineItems() throws {
         let project = Project(customDirectory: "/fixture/Many panels", layout: .init())
         for _ in 0..<12 {

@@ -3,6 +3,73 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testOrderedTabShortcutsIncludeSettingsAndPluginCenterInTheForegroundWindow() throws {
+        continueAfterFailure = false
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
+        let window = app.windows["main-AppWindow-1"]
+        let settingsTab = window.buttons["bailey.dock.settings"]
+        let pluginsTab = window.buttons["bailey.dock.plugins"]
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        let plugins = window.descendants(matching: .any)["bailey.plugins.detail"].firstMatch
+        func waitForSelection(_ tab: XCUIElement) {
+            let active = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.exists && tab.isSelected },
+                                                    object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [active], timeout: 5), .completed, tab.debugDescription)
+        }
+
+        app.typeKey("t", modifierFlags: .command)
+        let terminalTab = window.buttons["bailey.tab.terminal"]
+        waitForSelection(terminalTab)
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        let git = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Git")).firstMatch
+        XCTAssertTrue(git.waitForExistence(timeout: 5))
+        git.click()
+        XCTAssertEqual(settings.label, "Git")
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        XCTAssertTrue(plugins.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5), "Both tools must share the terminal's tab strip.")
+
+        app.typeKey("[", modifierFlags: .command)
+        waitForSelection(settingsTab)
+        XCTAssertEqual(settings.label, "Git")
+        XCTAssertTrue(plugins.waitForNonExistence(timeout: 5))
+        app.typeKey("]", modifierFlags: .command)
+        waitForSelection(pluginsTab)
+        XCTAssertTrue(plugins.exists)
+
+        app.typeKey("1", modifierFlags: .command)
+        waitForSelection(terminalTab)
+        let order = [settingsTab, pluginsTab, terminalTab].sorted { $0.frame.midX < $1.frame.midX }
+        let start = try XCTUnwrap(order.firstIndex(of: terminalTab))
+        for offset in 1...order.count {
+            app.typeKey("]", modifierFlags: .command)
+            waitForSelection(order[(start + offset) % order.count])
+        }
+        app.typeKey("1", modifierFlags: .command)
+        waitForSelection(terminalTab)
+
+        app.typeKey("p", modifierFlags: .command)
+        let palette = window.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(palette.waitForExistence(timeout: 5))
+        palette.typeText("previous tab")
+        let previous = window.buttons.matching(identifier: "bailey.commandPalette.result")
+            .matching(NSPredicate(format: "value == %@", "prev-panel")).firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        previous.click()
+        waitForSelection(order[(start + order.count - 1) % order.count])
+
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        waitForSelection(pluginsTab)
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let other = app.windows.containing(.button, identifier: "bailey.blankTab.addProject").firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(other.identifier, window.identifier)
+        app.typeKey("]", modifierFlags: .command)
+        XCTAssertTrue(other.buttons["bailey.blankTab.addProject"].exists)
+        XCTAssertTrue(pluginsTab.isSelected, "The foreground window cannot advance tabs in the background window.")
+    }
+
     func testWorkCompositionKeepsNativeInputAndRestoresItsThreeMembersAfterQuit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

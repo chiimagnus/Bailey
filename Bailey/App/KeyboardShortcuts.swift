@@ -584,7 +584,7 @@ struct ShortcutBinding: Equatable {
         switch modifiers {
         case .command:
             // Edit, image duplication, native find/spelling, window lifetime,
-            // Settings history and Help. No rich-text formatting menu in Bailey.
+            // Tab navigation and Help. No rich-text formatting menu in Bailey.
             return "acdeghmqvwxz.;[]`?".contains(key)
         case [.option, .command]:
             // Native app/window variants, including the Close Other Tabs alternate.

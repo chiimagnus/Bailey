@@ -1064,7 +1064,7 @@ struct DockTabGroupView: View {
             let comparison = displayedComparison
             let settingsControls = SettingsDockControls(
                 presentation: manager.settingsPresentation, metrics: metrics,
-                handlesKeys: showsSettingsControls && manager.isSettingsActive,
+                isActive: showsSettingsControls && manager.isSettingsActive,
                 availableWidth: toolBudget
             ) {
                 activateTool(.settings)

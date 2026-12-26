@@ -1214,17 +1214,12 @@ class TabWorkspace: nonisolated Identifiable {
         return true
     }
 
-    func selectNextPanel() { shiftPanel(by: 1) }
+    func selectNextPanel() { selectAdjacentPanel(backward: false) }
 
-    func selectPreviousPanel() { shiftPanel(by: -1) }
+    func selectPreviousPanel() { selectAdjacentPanel(backward: true) }
 
-    private func shiftPanel(by offset: Int) {
-        let entries = dock.workEntries
-        guard let first = entries.first, let last = entries.last else { return }
-        let active = dock.activeWorkItem
-        let current = active.flatMap { item in entries.firstIndex { $0.id == item } }
-        let target = current.map { entries[($0 + offset + entries.count) % entries.count] } ?? (offset > 0 ? first : last)
-        if target.id != active || target.id.tabID != nil { selectPanel(target.id) }
+    private func selectAdjacentPanel(backward: Bool) {
+        if let target = dock.adjacentTab(backward: backward) { selectPanel(target) }
     }
 
     /// Freeze outer identities and use content recency only to choose their ordering and previews.

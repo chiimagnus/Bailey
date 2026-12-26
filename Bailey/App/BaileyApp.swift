@@ -234,7 +234,7 @@ private struct MainMenuActions {
             guard let project = owner.selectedProject else { return nil }
             return { owner.close(project) }
         case .nextTab, .previousTab:
-            guard owner.activeTabWorkspace.dock.workEntries.count >= 2 else { return nil }
+            guard owner.canSelectAdjacentPanel else { return nil }
             return {
                 if command == .nextTab { owner.selectNextPanel() }
                 else { owner.selectPreviousPanel() }
@@ -408,10 +408,7 @@ private struct BaileyCommands: Commands {
     }
 
     private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
-        let shortcut = settings.shortcut(for: command, allowingScopedOverrides: allowsScopedShortcutOverrides)
-        if manager?.isSettingsActive == true, let shortcut, shortcut.modifiers == .command,
-           shortcut.key == "[" || shortcut.key == "]" { return nil }
-        return shortcut
+        settings.shortcut(for: command, allowingScopedOverrides: allowsScopedShortcutOverrides)
     }
 
     private func positionMenuShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {

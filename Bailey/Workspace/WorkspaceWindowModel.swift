@@ -1551,6 +1551,8 @@ final class WorkspaceWindowModel {
         }
     }
 
+    var canSelectAdjacentPanel: Bool { activeTabWorkspace.dock.adjacentTab(backward: false) != nil }
+
     func selectNextPanel() {
         activeTabWorkspace.selectNextPanel()
     }
