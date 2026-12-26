@@ -75,6 +75,8 @@ struct PanelContentView: View {
                                canFocus: canFocus, onFocused: onFocused, onHunk: onDiffHunk,
                                presentationWindow: presentationWindow, onMarkdownLink: onMarkdownLink)
                     .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
+            case .settings, .plugins:
+                EmptyView()
             }
         }
     }

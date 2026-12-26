@@ -24,9 +24,10 @@ class TabWorkspace: nonisolated Identifiable {
         set { setTabs(newValue) }
     }
 
-    private func setTabs(_ updated: [PaneTab], browsing: DockWorkspaceModel.BrowsingPlacement? = nil) {
+    private func setTabs(_ updated: [PaneTab], near anchor: UUID? = nil,
+                         browsing: DockWorkspaceModel.BrowsingPlacement? = nil) {
         storedTabs = updated
-        dock.syncTabs(updated.map(\.id), near: selectedTabID, browsing: browsing)
+        dock.syncTabs(updated.map(\.id), near: anchor ?? selectedTabID, browsing: browsing)
         onSnapshotChange?()
     }
     private(set) var selectedTabID: UUID? {
@@ -47,6 +48,7 @@ class TabWorkspace: nonisolated Identifiable {
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
     @ObservationIgnored var onClosedTab: ((ClosedTab) -> Void)?
+    @ObservationIgnored var settingsSpaceName: ((UUID) -> String?)?
     private(set) var isClosingPanels = false
     @ObservationIgnored private var pendingExitedSessions: Set<UUID> = []
     init(layout: DockWindowLayout) {
@@ -136,6 +138,31 @@ class TabWorkspace: nonisolated Identifiable {
     }
 
     var focusedContent: PaneContent? { focusedTab?.content }
+
+    func builtinTab(_ kind: BuiltinTabKind) -> PaneTab? {
+        tabs.first { $0.content.builtinKind == kind }
+    }
+
+    func openBuiltinTab(_ kind: BuiltinTabKind) -> PaneTab? {
+        guard !isClosingPanels else { return nil }
+        if let existing = builtinTab(kind) {
+            selectTab(existing.id)
+            return existing
+        }
+        let tab = makeTab(content: makeBuiltinContent(kind))
+        insertNextToSelected(tab)
+        selectTab(tab.id)
+        return tab
+    }
+
+    private func makeBuiltinContent(_ kind: BuiltinTabKind) -> PaneContent {
+        switch kind {
+        case .settings:
+            .settings(SettingsPresentation { [weak self] target in self?.settingsSpaceName?(target) })
+        case .plugins:
+            .plugins(PluginCenterPresentation())
+        }
+    }
 
     func filePreviewMode(for tab: PaneTab) -> FilePreviewMode {
         if dock.group(containing: .filePreview(tab.id)) != nil { return .sideBySide }
@@ -925,7 +952,7 @@ class TabWorkspace: nonisolated Identifiable {
                 _ = await saveBeforeClosing(content, in: window,
                                             hadPendingSave: hadPendingSave, rememberingClose: rememberingClose)
             }
-        case .browser:
+        case .browser, .settings, .plugins:
             removeTabWithContent(content.id, rememberingClose: rememberingClose)
         }
     }
@@ -1214,11 +1241,7 @@ class TabWorkspace: nonisolated Identifiable {
         return true
     }
 
-    func selectNextPanel() { selectAdjacentPanel(backward: false) }
-
-    func selectPreviousPanel() { selectAdjacentPanel(backward: true) }
-
-    private func selectAdjacentPanel(backward: Bool) {
+    func selectAdjacentTab(backward: Bool) {
         if let target = dock.adjacentTab(backward: backward) { selectPanel(target) }
     }
 
@@ -1250,6 +1273,7 @@ class TabWorkspace: nonisolated Identifiable {
         case .browser(let browser): browser.onSnapshotChange = notify
         case .file(let file): file.onSnapshotChange = notify
         case .diff(let diff): diff.onSnapshotChange = notify
+        case .settings, .plugins: break
         }
         return tab
     }
@@ -1279,6 +1303,12 @@ class TabWorkspace: nonisolated Identifiable {
             content = .diff(repoRoot: diff.repoRoot, path: diff.path, source: diff.source,
                             untracked: diff.untracked, origPath: diff.origPath)
             localFile = false
+        case .settings:
+            content = .builtin(.settings)
+            localFile = false
+        case .plugins:
+            content = .builtin(.plugins)
+            localFile = false
         }
         return Snapshot.TabSnapshot(content: content, localFile: localFile)
     }
@@ -1294,6 +1324,8 @@ class TabWorkspace: nonisolated Identifiable {
             existing = findDiffTab(repoRoot: repoRoot, path: path, source: source, workspace: workspaceIdentity)
         case .browser, .session:
             existing = nil
+        case .builtin(let kind):
+            existing = builtinTab(kind)
         }
 
         if let existing {
@@ -1362,6 +1394,8 @@ class TabWorkspace: nonisolated Identifiable {
             return .file(file)
         case .browser(let url):
             return .browser(BrowserTab(initialURL: url, initialFocus: .none, deferNativeCreation: true))
+        case .builtin(let kind):
+            return makeBuiltinContent(kind)
         case .diff(let repoRoot, let path, let source, let untracked, let origPath):
             return .diff(DiffTab(
                 repoRoot: repoRoot, path: path, source: source,
@@ -1377,14 +1411,16 @@ class TabWorkspace: nonisolated Identifiable {
     /// strip. Appends when there's no selection — the first tab, or while
     /// restoring, where selection tracks the last tab added.
     private func insertNextToSelected(_ tab: PaneTab, inGroup groupID: UUID? = nil) {
+        let anchor = focusedTab?.id ?? selectedTabID
         let destination = groupID ?? dock.activeGroup.flatMap { $0.isVacant ? $0.id : nil }
         if let destination { _ = dock.place(.tab(tab.id), in: destination) }
-        if let selectedTabID,
-           let index = tabs.firstIndex(where: { $0.id == selectedTabID }) {
-            tabs.insert(tab, at: index + 1)
+        var updated = tabs
+        if let anchor, let index = updated.firstIndex(where: { $0.id == anchor }) {
+            updated.insert(tab, at: index + 1)
         } else {
-            tabs.append(tab)
+            updated.append(tab)
         }
+        setTabs(updated, near: anchor)
     }
 
     private func removeTabWithContent(
@@ -1430,6 +1466,7 @@ class TabWorkspace: nonisolated Identifiable {
         case .diff(let diff):
             diff.onSnapshotChange = nil
             diff.retireContent()
+        case .settings, .plugins: break
         }
     }
 }
@@ -1516,7 +1553,7 @@ final class Project: TabWorkspace {
             switch content {
             case .file(let file): file.reevaluateWorkspace(in: self)
             case .diff(let diff): diff.reevaluateWorkspace(in: self)
-            case .session, .browser: break
+            case .session, .browser, .settings, .plugins: break
             }
         }
     }

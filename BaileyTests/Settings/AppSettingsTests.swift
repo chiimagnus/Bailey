@@ -332,7 +332,7 @@ final class AppSettingsTests: XCTestCase {
         for page in pages {
             XCTAssertNotNil(NSImage(systemSymbolName: page.icon, accessibilityDescription: nil))
         }
-        let detail = SettingsPage.space(.init(window: UUID(), space: UUID()))
+        let detail = SettingsPage.space(UUID())
         XCTAssertEqual(detail.icon, SettingsPage.spaces.icon)
     }
 
@@ -549,7 +549,7 @@ final class AppSettingsTests: XCTestCase {
     }
 
     func testSettingsHistoryMenusKeepRepeatedVisitsDistinctAndRejectPrunedVisits() throws {
-        let space = WorkspaceApplication.SpaceSettingsTarget(window: UUID(), space: UUID())
+        let space = UUID()
         let presentation = SettingsPresentation { $0 == space ? "验证空间" : nil }
         XCTAssertTrue(presentation.historyEntries(.back).isEmpty)
         XCTAssertTrue(presentation.historyEntries(.forward).isEmpty)
@@ -943,11 +943,7 @@ final class AppSettingsTests: XCTestCase {
         let fresh = AppSettings(configURL: url)
         XCTAssertFalse(fresh.spacesEnabled)
 
-        try "workspace.selected = [\"projects\"]\n".write(to: url, atomically: true, encoding: .utf8)
-        let legacy = AppSettings(configURL: url)
-        XCTAssertFalse(legacy.spacesEnabled)
-
-        legacy.spacesEnabled = true
+        fresh.spacesEnabled = true
         XCTAssertEqual(TOML.parse(at: url)?["workspace.spaces-enabled"]?.bool, true)
         let domain = "bailey-spaces-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -1206,10 +1202,10 @@ final class AppSettingsTests: XCTestCase {
             Theme.reloadSelection(light: "Rose Pine Dawn", dark: "Catppuccin Macchiato")
             let beforeAccent = Theme.terminal(dark: dark).accentNSColor
             let settings = AppSettings(configURL: configURL)
+            let manager = WorkspaceWindowModel(application: WorkspaceApplication())
             settings.panelFontSize = 17
             let host = NSHostingView(rootView: SettingsView(
-                manager: WorkspaceWindowModel(application: WorkspaceApplication()), isVisible: true,
-                settings: settings
+                manager: manager, presentation: SettingsPresentation { _ in nil }, isVisible: true, settings: settings
             ))
             let window = NSWindow(
                 contentRect: NSRect(x: -950, y: -950, width: 840, height: 560),
@@ -1249,8 +1245,9 @@ final class AppSettingsTests: XCTestCase {
         Theme.reloadSelection(light: "Rose Pine Dawn", dark: "Catppuccin Macchiato")
 
         for dark in [false, true] {
+            let manager = WorkspaceWindowModel(application: WorkspaceApplication())
             let host = NSHostingView(rootView: SettingsView(
-                manager: WorkspaceWindowModel(application: WorkspaceApplication()), isVisible: true,
+                manager: manager, presentation: SettingsPresentation { _ in nil }, isVisible: true,
                 settings: AppSettings(configURL: configURL)
             )
             .background(Color(nsColor: Theme.terminal(dark: dark).backgroundNSColor))

@@ -3,6 +3,121 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testNewTerminalFromSettingsStaysInTheSettingsTabGroup() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        let settingsTab = window.buttons["bailey.dock.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        XCTAssertTrue(settingsTab.isSelected)
+        app.typeKey("t", modifierFlags: .command)
+        let terminal = window.buttons["bailey.tab.terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        XCTAssertTrue(terminal.isSelected)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5), "The new terminal should replace Settings in the same group.")
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.dock.settings").count, 1)
+
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        let plugins = window.buttons["bailey.dock.plugins"]
+        let pluginList = window.descendants(matching: .any)["bailey.plugins.list"].firstMatch
+        XCTAssertTrue(plugins.waitForExistence(timeout: 8))
+        XCTAssertTrue(plugins.isSelected)
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.dock.plugins").count, 1)
+        XCTAssertTrue(pluginList.waitForExistence(timeout: 5))
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(pluginList.waitForNonExistence(timeout: 5), "A terminal opened from Plugin Center must use its group.")
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.terminal").count, 2)
+    }
+
+    func testSettingsAndPluginTabsFollowTheSelectedProject() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let alpha = try fixture.file("alpha/example.txt", text: "Alpha").deletingLastPathComponent()
+        let bravo = try fixture.file("bravo/example.txt", text: "Bravo").deletingLastPathComponent()
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: alpha, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        let settingsTab = window.buttons["bailey.dock.settings"]
+        let pluginsTab = window.buttons["bailey.dock.plugins"]
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        let git = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Git")).firstMatch
+        XCTAssertTrue(git.waitForExistence(timeout: 5))
+        git.click()
+        XCTAssertEqual(settings.label, "Git")
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        XCTAssertTrue(pluginsTab.waitForExistence(timeout: 5))
+
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Open a second fixture project")
+        NSWorkspace.shared.open([bravo], withApplicationAt: bundle, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            XCTAssertNil(error)
+            added.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        func projectRow(_ name: String) -> XCUIElement {
+            window.descendants(matching: .any).matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        let bravoRow = projectRow("bravo")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            bravoRow.exists && bravoRow.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        XCTAssertFalse(settingsTab.exists)
+        XCTAssertFalse(pluginsTab.exists)
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertEqual(settings.label, "General")
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["bailey.tab.terminal"].isSelected)
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        XCTAssertTrue(pluginsTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(pluginsTab.isSelected)
+
+        projectRow("alpha").click()
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(pluginsTab.exists)
+        XCTAssertFalse(window.buttons["bailey.tab.terminal"].exists)
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertEqual(settings.label, "Git")
+
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
+                                                object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 15), .completed)
+        app.launchEnvironment["BAILEY_UI_TEST_PROJECT"] = nil
+        app.launch()
+        app.activate()
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(pluginsTab.exists)
+        XCTAssertTrue(settingsTab.isSelected)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertEqual(settings.label, "General", "Restoring the tab does not restore its temporary page history")
+        XCTAssertFalse(window.buttons["bailey.tab.terminal"].exists)
+
+        let restoredBravo = projectRow("bravo")
+        XCTAssertTrue(restoredBravo.waitForExistence(timeout: 5))
+        restoredBravo.click()
+        XCTAssertTrue(window.buttons["bailey.tab.terminal"].waitForExistence(timeout: 8))
+        XCTAssertTrue(settingsTab.exists)
+        XCTAssertTrue(pluginsTab.isSelected)
+        app.typeKey("x", modifierFlags: [.command, .shift])
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.dock.plugins").count, 1)
+    }
+
     func testOrderedTabShortcutsIncludeSettingsAndPluginCenterInTheForegroundWindow() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
@@ -42,6 +157,12 @@ final class WorkspaceDockUITests: XCTestCase {
         waitForSelection(terminalTab)
         let order = [settingsTab, pluginsTab, terminalTab].sorted { $0.frame.midX < $1.frame.midX }
         let start = try XCTUnwrap(order.firstIndex(of: terminalTab))
+        for (index, tab) in order.enumerated() {
+            app.typeKey(String(index + 1), modifierFlags: .control)
+            waitForSelection(tab)
+        }
+        app.typeKey("1", modifierFlags: .control)
+        waitForSelection(terminalTab)
         for offset in 1...order.count {
             app.typeKey("]", modifierFlags: .control)
             waitForSelection(order[(start + offset) % order.count])
@@ -54,7 +175,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(palette.waitForExistence(timeout: 5))
         palette.typeText("previous tab")
         let previous = window.buttons.matching(identifier: "bailey.commandPalette.result")
-            .matching(NSPredicate(format: "value == %@", "prev-panel")).firstMatch
+            .matching(NSPredicate(format: "value == %@", "previous-tab")).firstMatch
         XCTAssertTrue(previous.waitForExistence(timeout: 5))
         previous.click()
         waitForSelection(order[(start + order.count - 1) % order.count])

@@ -10,6 +10,8 @@ import WebKit
 enum ToolPanel {
     case files
     case git
+
+    var dockItem: DockItem { self == .files ? .files : .git }
 }
 
 enum DockHistoryDirection: String, CaseIterable {
@@ -87,8 +89,7 @@ final class WorkspaceWindowModel {
     var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
     let windowTabs: TabWorkspace
-    let settingsIdentity = UUID()
-    let settingsPresentation: SettingsPresentation
+    let id = UUID()
     struct Space: Identifiable {
         let id: UUID
         var name: String
@@ -410,7 +411,7 @@ final class WorkspaceWindowModel {
     var canSwitchRecentTabs: Bool {
         !isClosed && !isCommandPaletteVisible && !isSSHFolderPickerVisible
             && dialogs.sheet == nil && dialogs.notice == nil && attachedWindow?.attachedSheet == nil
-            && activeTabWorkspace.dock.workEntries.count > 1 && activeTabWorkspace.selectedTabID != nil
+            && activeTabWorkspace.dock.workItems.count > 1 && activeTabWorkspace.selectedTabID != nil
     }
 
     private var savesSpaces: Bool {
@@ -480,9 +481,6 @@ final class WorkspaceWindowModel {
     /// Constructing a SwiftUI State value must not register or consume a saved window.
     init(application: WorkspaceApplication) {
         self.application = application
-        settingsPresentation = SettingsPresentation { [weak application] target in
-            application?.spaceOwner(for: target)?.space(withID: target.space)?.displayName
-        }
         let defaultSpaceID = UUID()
         self.defaultSpaceID = defaultSpaceID
         spaces = [Space(id: defaultSpaceID, name: "", icon: Space.Dog.face.rawValue)]
@@ -622,9 +620,10 @@ final class WorkspaceWindowModel {
 
     /// Only an explicitly selected folder creates or selects a local project.
     /// A scoped addition never reveals a project in a different Space.
-    func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil) {
+    func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil, activate: Bool = true) {
         let destinationSpace = destination ?? selectedSpaceID
         guard !isClosed, space(withID: destinationSpace) != nil else { return }
+        let select = activate && selectedSpaceID == destinationSpace
         for url in urls {
             guard url.isFileURL, url.host == nil || url.host == "localhost" else { continue }
             let root = url.standardizedFileURL.path
@@ -637,15 +636,12 @@ final class WorkspaceWindowModel {
             if let existing = projects.first(where: {
                 $0.sshHost == nil && $0.customDirectory == root
             }) {
-                if destination == nil || (
-                    spaceID(for: existing.id) == destinationSpace && selectedSpaceID == destinationSpace
-                ) {
+                if select && (destination == nil || spaceID(for: existing.id) == destinationSpace) {
                     selectedProjectID = existing.id
                 }
                 continue
             }
             let project = Project(customDirectory: root, layout: dockLayout)
-            let select = destination == nil || selectedSpaceID == destinationSpace
             insert(project, in: destinationSpace, select: select)
         }
     }
@@ -764,13 +760,11 @@ final class WorkspaceWindowModel {
     /// The SSH picker and Git worktree menu add one remote item per action.
     func addSSHItem(
         host: String, path: String, toSpace destination: UUID? = nil,
-        isCurrentTarget: @MainActor () -> Bool
+        isCurrentTarget: @MainActor () -> Bool = { true }
     ) async throws {
-        let initialSpace = selectedSpaceID
-        let initialProject = selectedProjectID
-        let destinationSpace = destination ?? initialSpace
-        guard !isClosed, space(withID: destinationSpace) != nil,
-              destination == nil || isCurrentTarget() else { return }
+        let destinationSpace = destination ?? selectedSpaceID
+        let select = destination == nil
+        guard !isClosed, space(withID: destinationSpace) != nil, isCurrentTarget() else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard SSHHostWorkspaces.validHost(host) else {
             throw SSHItemError.invalidHost
@@ -782,20 +776,14 @@ final class WorkspaceWindowModel {
               stat.isDirectory || stat.isRegular
         else { throw SSHItemError.notFound(path) }
         guard isCurrentTarget(), !isClosed, space(withID: destinationSpace) != nil,
-              destination != nil || selectedSpaceID == destinationSpace else { return }
+              !select || selectedSpaceID == destinationSpace else { return }
         let root = stat.isDirectory ? path : (path as NSString).deletingLastPathComponent
         let file = stat.isDirectory ? nil : path
-        let select = destination == nil || (
-            initialSpace == destinationSpace && selectedSpaceID == destinationSpace
-                && selectedProjectID == initialProject
-        )
         if let existing = projects.first(where: {
             $0.sshHost == host && $0.customDirectory == root
                 && $0.pinnedFile == file
         }) {
-            if select && (destination == nil || spaceID(for: existing.id) == destinationSpace) {
-                selectedProjectID = existing.id
-            }
+            if select { selectedProjectID = existing.id }
             return
         }
         let project = Project(customDirectory: root, sshHost: host, pinnedFile: file, layout: dockLayout)
@@ -931,6 +919,9 @@ final class WorkspaceWindowModel {
     }
 
     private func bindTabWorkspace(_ workspace: TabWorkspace) {
+        workspace.settingsSpaceName = { [weak self] id in
+            self?.space(withID: id)?.displayName
+        }
         workspace.onSnapshotChange = { [weak self] in
             self?.tabSwitcher.reconcile()
             self?.requestSave()
@@ -1092,16 +1083,16 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
+    func addSpaceForSettings() -> UUID? {
         guard !isClosed else { return nil }
-        if let spaceDraft { return .init(window: settingsIdentity, space: spaceDraft.id) }
+        if let spaceDraft { return spaceDraft.id }
         let dogs = Space.Dog.allCases
         let dog = dogs.first { dog in
             !spaces.contains { $0.icon == dog.rawValue || $0.displayName == dog.name }
         } ?? dogs[spaces.count % dogs.count]
         let draft = Space(id: UUID(), name: dog.name, icon: dog.rawValue)
         spaceDraft = draft
-        return .init(window: settingsIdentity, space: draft.id)
+        return draft.id
     }
 
     /// Settings can edit the provisional Space; navigation and snapshots see only committed spaces.
@@ -1112,9 +1103,23 @@ final class WorkspaceWindowModel {
 
     @discardableResult
     func discardSpaceDraft(_ id: UUID) -> Bool {
-        guard spaceDraft?.id == id else { return false }
+        guard !isClosed, spaceDraft?.id == id else { return false }
+        let workspace = activeTabWorkspace
+        if let tab = workspace.builtinTab(.settings), case .settings(let presentation) = tab.content,
+           presentation.selectedPage.spaceID == id, workspace.dock.isMemberVisible(.tab(tab.id)) {
+            return false
+        }
         spaceDraft = nil
+        forgetSpaceSettings(id)
         return true
+    }
+
+    private func forgetSpaceSettings(_ id: UUID) {
+        for workspace in tabWorkspaces {
+            if case .settings(let presentation)? = workspace.builtinTab(.settings)?.content {
+                presentation.forgetSpace(id)
+            }
+        }
     }
 
     private func commitSpaceDraft(_ edited: Space) {
@@ -1178,6 +1183,7 @@ final class WorkspaceWindowModel {
         if selectedSpaceID == id { selectSpace(defaultSpaceID) }
         removeProjects(targets)
         spaces.removeAll { $0.id == id }
+        forgetSpaceSettings(id)
         requestSave()
         return true
     }
@@ -1355,7 +1361,7 @@ final class WorkspaceWindowModel {
         case .session(let session): session.find.present()
         case .diff(let diff) where !diff.showsVersionPreview: diff.nativeSurface?.presentFind()
         case .file, .diff: focusedRenderedFile?.textFind.present()
-        case .browser, .none: break
+        case .browser, .settings, .plugins, .none: break
         }
     }
 
@@ -1372,7 +1378,7 @@ final class WorkspaceWindowModel {
         case .file, .diff:
             guard let file = focusedRenderedFile, case .text = file.content else { return false }
             return activeTabWorkspace.dock.activeMember?.tabID != nil
-        case .browser, .none: return false
+        case .browser, .settings, .plugins, .none: return false
         }
     }
 
@@ -1473,8 +1479,8 @@ final class WorkspaceWindowModel {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
               let item = project.dock.activeMember else { return nil }
         switch item {
-        case .files, .git, .plugins: return .panel
-        case .composition, .workspaceBlank, .settings: return nil
+        case .files, .git: return .panel
+        case .composition, .workspaceBlank: return nil
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal
@@ -1490,7 +1496,8 @@ final class WorkspaceWindowModel {
                 }
                 if let file = focusedRenderedFile, case .text = file.content { return .editor }
                 return nil
-            case .browser, .none: return nil
+            case .plugins: return .panel
+            case .settings, .browser, .none: return nil
             }
         }
     }
@@ -1579,32 +1586,26 @@ final class WorkspaceWindowModel {
         }
     }
 
-    var canSelectAdjacentPanel: Bool { activeTabWorkspace.dock.adjacentTab(backward: false) != nil }
+    var canSelectAdjacentTab: Bool { activeTabWorkspace.dock.adjacentTab(backward: false) != nil }
 
     func tabShortcut(for event: NSEvent, settings: AppSettings = .shared) -> ShortcutBinding? {
         guard let stroke = ShortcutBinding.keyDown(event) else { return nil }
         let dock = activeTabWorkspace.dock
-        for command in [ShortcutCommand.previousTab, .nextTab] {
-            if let shortcut = settings.shortcutBinding(for: command), !command.usesScopedShortcut(shortcut),
-               shortcut.matches(stroke), dock.adjacentTab(backward: command == .previousTab) != nil {
-                return shortcut
-            }
+        func matchingMenuBinding(_ command: ShortcutCommand) -> ShortcutBinding? {
+            guard let binding = settings.shortcutBinding(for: command), !command.usesScopedShortcut(binding),
+                  binding.matches(stroke) else { return nil }
+            return binding
         }
-        for (index, entry) in dock.workEntries.prefix(9).enumerated() where entry.id != dock.activeWorkItem {
-            guard let command = ShortcutCommand.PositionFamily.tab.command(at: index),
-                  let shortcut = settings.shortcutBinding(for: command), !command.usesScopedShortcut(shortcut),
-                  shortcut.matches(stroke) else { continue }
+        for command in [ShortcutCommand.previousTab, .nextTab] {
+            guard let shortcut = matchingMenuBinding(command) else { continue }
+            return dock.adjacentTab(backward: command == .previousTab) == nil ? nil : shortcut
+        }
+        for (index, command) in ShortcutCommand.PositionFamily.tab.commands.enumerated() {
+            guard let shortcut = matchingMenuBinding(command) else { continue }
+            guard dock.canSwitchToWorkItem(at: index) else { return nil }
             return shortcut
         }
         return nil
-    }
-
-    func selectNextPanel() {
-        activeTabWorkspace.selectNextPanel()
-    }
-
-    func selectPreviousPanel() {
-        activeTabWorkspace.selectPreviousPanel()
     }
 
     func selectPanel(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .focusWork) {
@@ -1620,8 +1621,11 @@ final class WorkspaceWindowModel {
     private var contentHistory: (any DockHistoryNavigating)? {
         guard !isClosed, !workspaceInputCovered,
               dialogs.sheet == nil, dialogs.notice == nil else { return nil }
-        if isSettingsActive { return settingsPresentation }
-        return selectedBrowser
+        switch activeTabWorkspace.focusedContent {
+        case .settings(let settings): return settings
+        case .browser(let browser): return browser
+        default: return nil
+        }
     }
 
     func canNavigateContent(_ direction: DockHistoryDirection, settings: AppSettings = .shared) -> Bool {
@@ -1830,7 +1834,7 @@ final class WorkspaceWindowModel {
             switch target.content {
             case .file(let file): await file.save(as: encoding)
             case .diff(let diff): await diff.save(as: encoding)
-            case .session, .browser: break
+            case .session, .browser, .settings, .plugins: break
             }
         }
     }
@@ -1844,6 +1848,7 @@ final class WorkspaceWindowModel {
             switch displayed.content {
             case .session: break
             case .file, .diff, .browser: return (project, displayed)
+            case .settings, .plugins: return nil
             }
         }
         guard let tab = project.recentTabTarget(matching: { tab in
@@ -2580,6 +2585,7 @@ final class WorkspaceWindowModel {
         case .file(let file): root = file.editorView
         case .browser(let browser): root = browser.preparedWebView
         case .diff(let diff): root = diff.nativeSurface
+        case .settings, .plugins: return false
         }
         guard let root, root.window === window, !root.visibleRect.isEmpty,
               !root.isHiddenOrHasHiddenAncestor else { return false }
@@ -2596,8 +2602,9 @@ final class WorkspaceWindowModel {
 
     /// Reuse an existing panel or reopen it in a tool group; never create
     /// another copy just because the user relocated the original.
-    func showPanel(_ item: DockItem) {
+    func showPanel(_ tool: ToolPanel) {
         guard !isClosed else { return }
+        let item = tool.dockItem
         let layout = dockLayout.root
         let workspace = activeTabWorkspace
         if workspace.dock.group(containing: item) != nil {
@@ -2608,23 +2615,32 @@ final class WorkspaceWindowModel {
             }
             return
         }
-        let target = if item.isAuxiliaryTool {
-            workspace.dock.tabDestination(near: workspace.selectedTabID)
-        } else {
-            layout.groups.last { $0.contains(.files) || $0.contains(.git) }
-                ?? layout.groups.last
-        }
+        let target = layout.groups.last { $0.contains(.files) || $0.contains(.git) } ?? layout.groups.last
         if let target { workspace.dock.place(item, in: target.id) }
     }
 
-    var isSettingsActive: Bool {
-        !workspaceInputCovered && activeTabWorkspace.dock.isMemberActive(.settings)
+    var activeSettingsPresentation: SettingsPresentation? {
+        guard !workspaceInputCovered, case .settings(let settings)? = activeTabWorkspace.focusedContent else { return nil }
+        return settings
     }
 
-    func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        guard target.window == settingsIdentity, space(withID: target.space) != nil else { return }
-        showPanel(.settings)
-        settingsPresentation.openSpace(target)
+    @discardableResult
+    func openSettings() -> SettingsPresentation? {
+        guard !isClosed, case .settings(let settings)? = activeTabWorkspace.openBuiltinTab(.settings)?.content else {
+            return nil
+        }
+        return settings
+    }
+
+    @discardableResult
+    func openPluginCenter() -> PaneTab? {
+        guard !isClosed else { return nil }
+        return activeTabWorkspace.openBuiltinTab(.plugins)
+    }
+
+    func showSpaceSettings(_ id: UUID) {
+        guard space(withID: id) != nil else { return }
+        openSettings()?.openSpace(id)
     }
 
     func openSettingsFile() {
@@ -2826,19 +2842,18 @@ final class WorkspaceWindowModel {
     /// Rebuilds projects and tabs from the saved window snapshot.
     func restore(from snapshot: SessionSnapshot, histories: [String: String]) -> Bool {
         let savedDefault = snapshot.spaces?.first { $0.id == snapshot.defaultSpaceID }
-        let standaloneFilesAreLocal = snapshot.windowTabs?.tabs.allSatisfy { tab in
+        let saved = snapshot.windowTabs
+        let standaloneFilesAreLocal = saved.tabs.allSatisfy { tab in
             if case .file = tab.content { return tab.localFile }
             return true
-        } ?? true
-        guard snapshot.layout.hasValidWindowGroups,
+        }
+        guard snapshot.layout.hasValidWindowGroups, snapshot.hasUniqueBuiltinTabs,
               snapshot.spaces == nil || savedDefault != nil, standaloneFilesAreLocal else { return false }
         dockLayout.root = snapshot.layout
-        if let saved = snapshot.windowTabs {
-            windowTabs.restoreTabs(from: saved.tabs, histories: histories,
-                                   dockLayout: (saved.groups, saved.selectedTabIndex))
-            if let active = saved.activeGroupID, windowTabs.dock.root.group(id: active) != nil {
-                windowTabs.dock.activate(active)
-            }
+        windowTabs.restoreTabs(from: saved.tabs, histories: histories,
+                               dockLayout: (saved.groups, saved.selectedTabIndex))
+        if let active = saved.activeGroupID, windowTabs.dock.root.group(id: active) != nil {
+            windowTabs.dock.activate(active)
         }
         var restoredProjectIDs: [Int: UUID] = [:]
         for (index, saved) in snapshot.projects.enumerated() {

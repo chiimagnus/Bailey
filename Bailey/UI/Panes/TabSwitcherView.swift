@@ -722,6 +722,10 @@ private struct TabContentThumbnail: View {
                 BrowserTabSwitcherPreview(browser: browser)
             case .diff(let diff):
                 diffPreview(diff)
+            case .settings, .plugins:
+                Image(systemName: content.systemImage)
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(Color(nsColor: Theme.accent))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

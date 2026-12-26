@@ -420,8 +420,6 @@ extension DockItem {
         switch self {
         case .files: "folder"
         case .git: "arrow.triangle.branch"
-        case .plugins: "puzzlepiece.extension"
-        case .settings: "gearshape"
         case .workspaceBlank: "rectangle"
         case .tab: "terminal"
         case .filePreview: "doc.richtext"
@@ -433,8 +431,6 @@ extension DockItem {
         switch self {
         case .files: "files"
         case .git: "git"
-        case .plugins: "plugins"
-        case .settings: "settings"
         case .workspaceBlank: "blank"
         case .filePreview: "markdown-preview"
         case .tab: "tab"
@@ -446,8 +442,6 @@ extension DockItem {
         switch self {
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
-        case .plugins: String(localized: "Plugin Center", table: "Interface")
-        case .settings: String(localized: "Settings", table: "Settings")
         case .workspaceBlank: String(localized: "Blank Tab", table: "Interface")
         case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
@@ -481,7 +475,6 @@ private struct DockTreeView: View {
     private typealias CompositionResize = (id: UUID, fraction: Double)
     @GestureState private var resizingComposition: CompositionResize?
     @State private var hoveredTool: DockItem?
-    @State private var pluginCenter = PluginCenterPresentation()
 
     private struct CompositionPlacement {
         let composition: DockComposition
@@ -594,17 +587,12 @@ private struct DockTreeView: View {
                     let top = visible && frame.minY == bounds.minY
                     let leading = min(frame.width, spacing + (top ? max(0, leftReserve - frame.minX) : 0))
                     let trailing = min(frame.width - leading, spacing + (top ? max(0, frame.maxX - bounds.maxX + rightReserve) : 0))
-                    let showsSettings = tools.contains { $0.id == .settings && $0.groupID == pane.id && $0.isVisible }
-                    let showsPlugins = tools.contains { $0.id == .plugins && $0.groupID == pane.id && $0.isVisible }
-                        && (!showsSettings || project.dock.member(in: pane.group) == .plugins)
                     DockTabGroupView(
                         group: pane.group, project: project, manager: manager,
                         git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
                         isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
                         compositionLayout: compositions[pane.id]?.layout,
-                        showsWorkBody: visible && frame.width > 0 && frame.height > metrics.headerHeight,
-                        showsSettingsControls: showsSettings && !showsPlugins,
-                        pluginCenter: showsPlugins ? pluginCenter : nil
+                        showsWorkBody: visible && frame.width > 0 && frame.height > metrics.headerHeight
                     )
                     .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
@@ -779,10 +767,6 @@ private struct DockTreeView: View {
         switch tool.id {
         case .files:
             ProjectFilesPanel(manager: manager, git: git)
-        case .plugins:
-            PluginCenterView(presentation: pluginCenter, copyText: manager.application.copyText)
-        case .settings:
-            SettingsView(manager: manager, isVisible: tool.isVisible)
         case .git:
             Group {
                 if manager.selectedProject != nil {
@@ -1002,8 +986,6 @@ struct DockTabGroupView: View {
     var isToolBodyHovered = false
     var compositionLayout: DockCompositionLayout?
     var showsWorkBody = true
-    var showsSettingsControls = false
-    var pluginCenter: PluginCenterPresentation?
     @State private var showsNewTabPicker = false
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -1076,7 +1058,8 @@ struct DockTabGroupView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DockGroupFocusReader(
-            wantsFocus: isFocused && displayedComposition == nil && active?.contentTabID == nil,
+            wantsFocus: isFocused && displayedComposition == nil
+                && (active?.contentTabID == nil || displayedBuiltinTab != nil),
             canFocus: { inputScope.allowsGroupKeyboard() && dragging.position == nil && !tabKeyboardFocused }
         ).id(project.id))
         .contentShape(Rectangle())
@@ -1098,17 +1081,22 @@ struct DockTabGroupView: View {
             let minimumTabWidth = TabItemChrome.minimumWidth(for: metrics)
             let toolBudget = max(0, available - minimumTabWidth - spacing)
             let comparison = displayedComparison
-            let settingsControls = SettingsDockControls(
-                presentation: manager.settingsPresentation, metrics: metrics,
-                isActive: showsSettingsControls && manager.isSettingsActive,
-                availableWidth: toolBudget
-            ) {
-                activateTool(.settings)
+            let settingsControls = displayedBuiltinTab.flatMap { tab -> SettingsDockControls? in
+                guard case .settings(let presentation) = tab.content else { return nil }
+                let item = DockItem.tab(tab.id)
+                return SettingsDockControls(presentation: presentation, metrics: metrics,
+                                            isActive: manager.activeSettingsPresentation === presentation,
+                                            availableWidth: toolBudget) {
+                    activateTool(item)
+                }
             }
-            let pluginControls = pluginCenter.map { presentation in
-                PluginDockControls(presentation: presentation, metrics: metrics, availableWidth: toolBudget,
-                                   isActive: !manager.workspaceInputCovered && project.dock.isMemberActive(.plugins, in: group.id)) {
-                    activateTool(.plugins)
+            let pluginControls = displayedBuiltinTab.flatMap { tab -> PluginDockControls? in
+                guard case .plugins(let presentation) = tab.content else { return nil }
+                let item = DockItem.tab(tab.id)
+                return PluginDockControls(presentation: presentation, metrics: metrics, availableWidth: toolBudget,
+                                          isActive: !manager.workspaceInputCovered
+                                              && project.dock.isMemberActive(item, in: group.id)) {
+                    activateTool(item)
                 }
             }
             let browserControls = displayedBrowser.map { tabID, browser in
@@ -1123,7 +1111,7 @@ struct DockTabGroupView: View {
                     activate: { activateTool(item) }
                 )
             }
-            let toolWidth = browserControls?.width ?? (showsSettingsControls ? settingsControls.width : (pluginControls?.width ?? 0))
+            let toolWidth = browserControls?.width ?? settingsControls?.width ?? pluginControls?.width ?? 0
             let toolSlot = toolWidth > 0 ? toolWidth + spacing : 0
             let capacity = max(0, Int((available - minimumTabWidth - toolSlot) / buttonSlot))
             // A narrow pane gives the scrollable tab first claim on the available width.
@@ -1153,7 +1141,7 @@ struct DockTabGroupView: View {
                                 .onHover { manager.attachedWindow?.isMovable = !$0 }
                                 .onDisappear { manager.attachedWindow?.isMovable = true }
                         } else if let pluginControls { pluginControls }
-                        else { settingsControls }
+                        else if let settingsControls { settingsControls }
                     }
                     .padding(.leading, toolWidth > 0 ? spacing : 0)
                 }
@@ -1200,6 +1188,12 @@ struct DockTabGroupView: View {
         guard let tab = displayedHeaderTab, case .browser(let browser) = tab.content,
               showsWorkBody, showsContent(.tab(tab.id)), !browser.isRetired else { return nil }
         return (tab.id, browser)
+    }
+
+    private var displayedBuiltinTab: PaneTab? {
+        guard showsWorkBody, let tab = displayedHeaderTab, tab.content.builtinKind != nil,
+              showsContent(.tab(tab.id)) else { return nil }
+        return tab
     }
 
     private func diffLayoutButton(_ diff: DiffTab, tabID: UUID) -> some View {
@@ -1478,7 +1472,7 @@ struct DockTabGroupView: View {
         .overlay {
             if isMounted {
                 Group {
-                    if item == .files || item == .git || item == .settings || item.compositionID != nil {
+                    if item == .files || item == .git || item.compositionID != nil {
                         ContextMenuClickTarget(
                             onContextClick: { project.dock.selectForContextMenu(item) },
                             onMenuClosed: { finishTabContextMenu(for: item) },
@@ -1486,10 +1480,6 @@ struct DockTabGroupView: View {
                             accessibilityID: "bailey.dock.context.\(item.accessibilityName)"
                         ) {
                             compositionMenu(for: item)
-                            if item == .settings {
-                                openSettingsFileMenuItem(manager: manager) { isValidMenuTarget(item) }
-                                Divider()
-                            }
                             if group.isWorkItem(item) {
                                 toolTabCloseButton(item, closesSelection: closesSelection)
                                     .modifierKeyAlternate(.option) { closeOtherTabsButton(keeping: item, hasOthers: hasOtherWorkTabs) }
@@ -1714,9 +1704,9 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private func compositionMenu(for item: DockItem) -> some View {
         if let id = item.compositionID, let composition = group.composition(id: id) {
-            if composition.members.contains(.settings) {
+            if let settingsItem = settingsItem(in: composition) {
                 openSettingsFileMenuItem(manager: manager) {
-                    isValidMenuTarget(item) && project.dock.composition(containing: .settings)?.id == id
+                    isValidMenuTarget(item) && project.dock.composition(containing: settingsItem)?.id == id
                 }
                 Divider()
             }
@@ -1745,6 +1735,11 @@ struct DockTabGroupView: View {
         }
     }
 
+    private func settingsItem(in composition: DockComposition) -> DockItem? {
+        guard let tab = project.builtinTab(.settings), composition.members.contains(.tab(tab.id)) else { return nil }
+        return .tab(tab.id)
+    }
+
     private func detachButton(_ member: DockItem, from compositionID: UUID) -> some View {
         let title = member.label(project: project)
         return Button(String(localized: "Detach \(title)", table: "Sidebar")) {
@@ -1757,6 +1752,7 @@ struct DockTabGroupView: View {
         ZStack(alignment: .topLeading) {
             ForEach(layout.members.filter { !$0.header.isEmpty }) { section in
                 let title = section.id.label(project: project)
+                let builtin = section.id.tabID.flatMap { id in project.tabs.first { $0.id == id }?.content.builtinKind }
                 Button {
                     guard isValidMenuTarget(.composition(composition.id)) else { return }
                     _ = manager.setDockMemberCollapsed(section.id, in: composition.id,
@@ -1765,7 +1761,7 @@ struct DockTabGroupView: View {
                     HStack(spacing: metrics.itemSpacing) {
                         Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
                             .font(.system(size: 8 * metrics.scale, weight: .semibold))
-                        Label(title, systemImage: section.id.symbol)
+                        Label(title, systemImage: builtin?.symbol ?? section.id.symbol)
                             .lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -1781,12 +1777,12 @@ struct DockTabGroupView: View {
                 .accessibilityValue(section.collapsed
                     ? String(localized: "Collapsed", table: "Sidebar")
                     : String(localized: "Expanded", table: "Sidebar"))
-                .accessibilityIdentifier("bailey.dock.composition.member.\(section.id.accessibilityName)")
+                .accessibilityIdentifier("bailey.dock.composition.member.\(builtin?.rawValue ?? section.id.accessibilityName)")
                 .contextMenu {
-                    if section.id == .settings {
+                    if builtin == .settings {
                         openSettingsFileMenuItem(manager: manager) {
                             isValidMenuTarget(composition.item)
-                                && project.dock.composition(containing: .settings)?.id == composition.id
+                                && project.dock.composition(containing: section.id)?.id == composition.id
                         }
                         Divider()
                     }
@@ -1802,7 +1798,7 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private var content: some View {
         switch active {
-        case .files, .git, .plugins, .settings:
+        case .files, .git:
             Color.clear
         case .composition(let id):
             if let composition = group.composition(id: id), let compositionLayout {
@@ -1823,7 +1819,14 @@ struct DockTabGroupView: View {
                 .clipped()
             }
         case .tab(let id):
-            if showsWorkBody { panelContent(.tab(id), tabID: id) }
+            if showsWorkBody {
+                panelContent(.tab(id), tabID: id)
+                    .background {
+                        if displayedBuiltinTab?.id == id {
+                            DockPanelFocusScope(manager: manager, item: .tab(id), groupID: group.id)
+                        }
+                    }
+            }
         case .workspaceBlank(let id):
             if showsWorkBody {
                 startPage(for: .workspaceBlank(id))
@@ -1958,7 +1961,13 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private func panelContent(_ origin: DockItem, tabID id: UUID, viewport: PDFPaneHost? = nil) -> some View {
         if let tab = project.tabs.first(where: { $0.id == id }) {
-            if origin == .filePreview(id), case .file(let file) = tab.content, file.previewKind == nil {
+            if case .settings(let presentation) = tab.content {
+                SettingsView(manager: manager, presentation: presentation, isVisible: showsContent(origin))
+                    .id(id)
+            } else if case .plugins(let presentation) = tab.content {
+                PluginCenterView(presentation: presentation, copyText: manager.application.copyText)
+                    .id(id)
+            } else if origin == .filePreview(id), case .file(let file) = tab.content, file.previewKind == nil {
                 Color.clear.onAppear {
                     guard manager.activeTabWorkspace === project, file.previewKind == nil else { return }
                     project.dock.setFilePreview(of: id, visible: false)
@@ -2089,6 +2098,10 @@ struct DockTabGroupView: View {
         let tabID = tab.id
         let previewToggle = project.filePreviewToggle(for: tab)
         let hasActiveDocument = previewToggle != nil && isProjectActive && project.focusedTab?.id == tabID
+        if case .settings = tab.content {
+            openSettingsFileMenuItem(manager: manager) { currentMenuTab(tabID) != nil }
+            Divider()
+        }
         if case .diff(let diff) = tab.content, diff.workspaceIdentity == project.workspaceIdentity,
            !diff.isRetired, diff.readOnlyReason == nil,
            diff.changesMenuFilePath != nil || diff.historicalMenuRevision != nil {

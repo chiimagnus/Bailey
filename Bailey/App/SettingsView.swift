@@ -10,7 +10,7 @@ enum SettingsPage: Hashable, Identifiable {
     case git
     case shortcuts
     case spaces
-    case space(WorkspaceApplication.SpaceSettingsTarget)
+    case space(UUID)
     case preview(PreviewAppearanceKind)
     case notifications
     case portForwarding
@@ -22,8 +22,8 @@ enum SettingsPage: Hashable, Identifiable {
 
     var id: Self { self }
     var category: Self { if case .space = self { .spaces } else { self } }
-    var spaceTarget: WorkspaceApplication.SpaceSettingsTarget? {
-        if case .space(let target) = self { target } else { nil }
+    var spaceID: UUID? {
+        if case .space(let id) = self { id } else { nil }
     }
 
     var title: String {
@@ -59,6 +59,8 @@ enum SettingsPage: Hashable, Identifiable {
 
 @Observable
 final class SettingsPresentation: DockHistoryNavigating {
+    nonisolated let id = UUID()
+
     private struct Visit {
         let id = UUID()
         let page: SettingsPage
@@ -66,12 +68,12 @@ final class SettingsPresentation: DockHistoryNavigating {
 
     private var visits = [Visit(page: .general)]
     private var visitIndex = 0
-    private let spaceName: (WorkspaceApplication.SpaceSettingsTarget) -> String?
+    private let spaceName: (UUID) -> String?
     var excludedFilesDraft = SettingsRuleDraft()
     var gitHostingDraft = SettingsRuleDraft()
     var shortcutSearch = ShortcutSettingsSearch()
 
-    init(spaceName: @escaping (WorkspaceApplication.SpaceSettingsTarget) -> String?) {
+    init(spaceName: @escaping (UUID) -> String?) {
         self.spaceName = spaceName
     }
 
@@ -85,9 +87,9 @@ final class SettingsPresentation: DockHistoryNavigating {
         visitIndex += 1
     }
 
-    func openSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+    func openSpace(_ id: UUID) {
         if selectedPage.category != .spaces { navigate(to: .spaces) }
-        navigate(to: .space(target))
+        navigate(to: .space(id))
     }
 
     func goBack() { if canGoBack { visitIndex -= 1 } }
@@ -101,20 +103,21 @@ final class SettingsPresentation: DockHistoryNavigating {
     }
 
     private func historyEntry(_ visit: Visit) -> DockHistoryEntry {
-        let title = visit.page.spaceTarget.flatMap(spaceName) ?? visit.page.title
+        let title = visit.page.spaceID.flatMap(spaceName) ?? visit.page.title
         return DockHistoryEntry(title: title) { [weak self] in
             guard let self, let index = visits.firstIndex(where: { $0.id == visit.id }) else { return }
             visitIndex = index
         }
     }
 
-    func forgetSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        let history = visits.prefix(visitIndex).filter { $0.page.spaceTarget != target }
-        if selectedPage.spaceTarget == target {
+    func forgetSpace(_ id: UUID) {
+        guard visits.contains(where: { $0.page.spaceID == id }) else { return }
+        let history = visits.prefix(visitIndex).filter { $0.page.spaceID != id }
+        if selectedPage.spaceID == id {
             visits = history.last?.page == .spaces ? history : history + [Visit(page: .spaces)]
             visitIndex = visits.count - 1
         } else {
-            visits.removeAll { $0.page.spaceTarget == target }
+            visits.removeAll { $0.page.spaceID == id }
             visitIndex = history.count
         }
     }
@@ -174,9 +177,8 @@ struct SettingsView: View {
     @Bindable private var settings: AppSettings
     @Bindable private var presentation: SettingsPresentation
 
-    private var application: WorkspaceApplication { manager.application }
     private var selectedPage: SettingsPage { presentation.selectedPage }
-    private var handlesKeys: Bool { isVisible && manager.isSettingsActive }
+    private var handlesKeys: Bool { isVisible && manager.activeSettingsPresentation === presentation }
 
     private var sidebarSelection: Binding<SettingsPage?> {
         Binding(get: { selectedPage.category }, set: { page in
@@ -185,11 +187,10 @@ struct SettingsView: View {
     }
 
     private struct SSHProjectRequest: Identifiable {
-        let id = UUID()
-        let target: WorkspaceApplication.SpaceSettingsTarget
+        let id: UUID
     }
 
-    @State private var spaceToDelete: WorkspaceApplication.SpaceSettingsTarget?
+    @State private var spaceToDelete: UUID?
     @State private var isDeletingSpace = false
     @State private var spaceDeletionFailed = false
     @State private var sshProjectRequest: SSHProjectRequest?
@@ -198,11 +199,12 @@ struct SettingsView: View {
     @State private var monospaceFontFamilies: [String]?
     @State private var barkSettings = BarkSettingsState()
 
-    init(manager: WorkspaceWindowModel, isVisible: Bool, settings: AppSettings = .shared) {
+    init(manager: WorkspaceWindowModel, presentation: SettingsPresentation,
+         isVisible: Bool, settings: AppSettings = .shared) {
         self.manager = manager
+        self.presentation = presentation
         self.isVisible = isVisible
         self.settings = settings
-        presentation = manager.settingsPresentation
     }
 
     var body: some View {
@@ -216,40 +218,33 @@ struct SettingsView: View {
         .accessibilityIdentifier("bailey.settings.content")
         .clipped()
         .onChange(of: isVisible) { _, visible in
-            if !visible { discardUneditedDraft(selectedPage.spaceTarget) }
+            if !visible { discardUneditedDraft(selectedPage.spaceID) }
         }
-        .onChange(of: settings.spacesEnabled) { _, enabled in
+        .onChange(of: settings.spacesEnabled, initial: true) { _, enabled in
             if !enabled {
                 spaceToDelete = nil
-                if selectedPage.spaceTarget != nil { presentation.navigate(to: .spaces) }
+                if selectedPage.spaceID != nil { presentation.navigate(to: .spaces) }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            guard let target = spaceToDelete else { return }
-            let owner = application.spaceOwner(for: target)
-            if owner == nil || owner?.attachedWindow === note.object as? NSWindow { spaceToDelete = nil }
-        }
-        .onChange(of: selectedPage.spaceTarget) { previous, current in
-            if previous != current { discardUneditedDraft(previous) }
+        .onChange(of: selectedPage.spaceID) { previous, _ in
+            discardUneditedDraft(previous)
         }
         .onDisappear {
-            presentation.shortcutSearch = ShortcutSettingsSearch()
-            discardUneditedDraft(selectedPage.spaceTarget)
+            discardUneditedDraft(selectedPage.spaceID)
         }
         .sheet(isPresented: Binding(
             get: { spaceToDelete != nil },
             set: { if !$0 { spaceToDelete = nil } }
         )) {
-            if let target = spaceToDelete, let owner = application.spaceOwner(for: target),
-               let space = owner.spaces.first(where: { $0.id == target.space }) {
+            if let id = spaceToDelete, let space = manager.space(withID: id) {
                 let name = space.displayName
                 ConfirmationCard(
                     title: String(localized: "Delete \(name)?", table: "Settings"),
                     message: String(localized: "All projects and open tabs in this space will close. Files on disk will not be deleted.", table: "Settings"),
                     confirmTitle: String(localized: "Delete Space", table: "Settings"),
-                    canConfirm: settings.spacesEnabled && owner.canRemoveSpace(space.id),
+                    canConfirm: settings.spacesEnabled && manager.canRemoveSpace(id),
                     cancel: { spaceToDelete = nil },
-                    confirm: { removeSpace(target) }
+                    confirm: { removeSpace(id) }
                 )
                 .systemPresentationTypography()
             }
@@ -258,7 +253,7 @@ struct SettingsView: View {
             SSHFolderPickerView(hosts: SSHHostConfiguration.aliases(), onCancel: { sshProjectRequest = nil },
                                 onChoose: { host, path in
                 sshProjectRequest = nil
-                addRemoteProject(host: host, path: path, to: request.target)
+                addRemoteProject(host: host, path: path, to: request.id)
             })
             .frame(width: 470, height: 470)
             .systemPresentationTypography()
@@ -322,13 +317,12 @@ struct SettingsView: View {
             case .shortcuts: ShortcutSettingsSections(settings: settings, search: presentation.shortcutSearch, isActive: handlesKeys)
             case .spaces, .space:
                 if settings.spacesEnabled {
-                    SettingsSpaceSections(application: application, presentationWindow: { manager.attachedWindow },
-                                          detail: selectedPage.spaceTarget, openSpace: presentation.openSpace,
+                    SettingsSpaceSections(owner: manager, detail: selectedPage.spaceID, openSpace: presentation.openSpace,
                                           isDeletingSpace: isDeletingSpace,
                                           restoreShortcut: settings.shortcutBinding(for: .restoreClosedItem),
                                           deleteSpace: { spaceToDelete = $0 },
-                                          openSSHProject: { target in
-                                              DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
+                                          openSSHProject: { id in
+                                              DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(id: id) }
                                           })
                 } else {
                     Section {
@@ -344,37 +338,32 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
     }
 
-    private func removeSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+    private func removeSpace(_ id: UUID) {
         spaceToDelete = nil
-        guard !isDeletingSpace, settings.spacesEnabled, selectedPage.spaceTarget == target,
-              let owner = application.spaceOwner(for: target) else { return }
+        guard !isDeletingSpace, settings.spacesEnabled, selectedPage.spaceID == id else { return }
         isDeletingSpace = true
         Task {
             defer { isDeletingSpace = false }
-            guard await owner.removeSpace(target.space) else {
-                spaceDeletionFailed = application.spaceOwner(for: target) != nil
-                return
+            if !(await manager.removeSpace(id)) {
+                spaceDeletionFailed = !manager.isClosed && manager.space(withID: id) != nil
             }
-            presentation.forgetSpace(target)
         }
     }
 
-    private func discardUneditedDraft(_ target: WorkspaceApplication.SpaceSettingsTarget?) {
-        guard let target else { return }
+    private func discardUneditedDraft(_ id: UUID?) {
+        guard let id else { return }
         // Give the name editor's focus-loss / onDisappear commit the current turn first.
         DispatchQueue.main.async {
-            guard let owner = application.spaceOwner(for: target), owner.discardSpaceDraft(target.space) else { return }
-            presentation.forgetSpace(target)
+            manager.discardSpaceDraft(id)
         }
     }
 
-    private func addRemoteProject(host: String, path: String, to target: WorkspaceApplication.SpaceSettingsTarget) {
+    private func addRemoteProject(host: String, path: String, to id: UUID) {
         Task {
-            guard let owner = application.spaceOwner(for: target) else { return }
             do {
-                try await owner.addSSHItem(host: host, path: path, toSpace: target.space) { application.spaceOwner(for: target) === owner }
+                try await manager.addSSHItem(host: host, path: path, toSpace: id)
             } catch {
-                if application.spaceOwner(for: target) === owner { projectError = error.localizedDescription }
+                if !manager.isClosed, manager.space(withID: id) != nil { projectError = error.localizedDescription }
             }
         }
     }
@@ -382,7 +371,7 @@ struct SettingsView: View {
     private func sidebarRow(_ page: SettingsPage) -> some View {
         let row = DockSidebarRow(title: page.title, icon: page.icon)
         return Group {
-            if page == .spaces, selectedPage.spaceTarget != nil {
+            if page == .spaces, selectedPage.spaceID != nil {
                 Button {
                     presentation.navigate(to: .spaces)
                 } label: {
@@ -400,7 +389,7 @@ struct SettingsView: View {
 
     private var portForwardingSettings: some View {
         Section {
-            TunnelSettingsView(copyText: application.copyText)
+            TunnelSettingsView(copyText: manager.application.copyText)
         } header: {
             SettingsInfoLabel(
                 String(localized: "Port Forwarding", table: "Settings"),

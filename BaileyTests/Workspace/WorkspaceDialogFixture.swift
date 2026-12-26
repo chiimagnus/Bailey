@@ -44,7 +44,7 @@ func chooseWorkspaceDialog(_ kind: ConfirmationButton.Kind, in window: NSWindow,
 
 @MainActor
 final class WorkspaceDialogLifecycleTests: XCTestCase {
-    func testNativeSheetBlocksContentHistoryExecutionUntilItEnds() async {
+    func testNativeSheetBlocksContentHistoryExecutionUntilItEnds() async throws {
         let application = WorkspaceApplication()
         let manager = application.makeWindow()
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 500, height: 350),
@@ -56,20 +56,20 @@ final class WorkspaceDialogLifecycleTests: XCTestCase {
         manager.attach(to: window)
         defer { window.close() }
         window.orderBack(nil)
-        manager.showPanel(.settings)
-        manager.settingsPresentation.navigate(to: .git)
+        let presentation = try XCTUnwrap(manager.openSettings())
+        presentation.navigate(to: .git)
 
         let ended = expectation(description: "The native sheet ends")
         window.beginSheet(sheet) { _ in ended.fulfill() }
         XCTAssertTrue(window.attachedSheet === sheet)
         XCTAssertTrue(manager.canNavigateContent(.back))
         manager.navigateContent(.back)
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .git)
+        XCTAssertEqual(presentation.selectedPage, .git)
         window.endSheet(sheet)
         await fulfillment(of: [ended], timeout: 3)
         XCTAssertNil(window.attachedSheet)
         manager.navigateContent(.back)
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .general)
+        XCTAssertEqual(presentation.selectedPage, .general)
     }
 
     func testSheetResetsInheritedContentTypography() async throws {

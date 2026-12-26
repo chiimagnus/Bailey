@@ -868,7 +868,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         manager.attach(to: window)
         window.orderFront(nil)
         defer { window.contentView = nil; window.close(); manager.windowClosed() }
-        manager.showPanel(.settings)
+        let presentation = try XCTUnwrap(manager.openSettings())
 
         let pid = ProcessInfo.processInfo.processIdentifier
         let access = await Task.detached {
@@ -899,7 +899,6 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             try XCTUnwrap(attribute(element, "accessibilityFrame") as? CGRect)
         }
 
-        let presentation = manager.settingsPresentation
         let content = try await mounted("bailey.settings.content")
         let back = try await mounted("bailey.dock.history.back")
         let tab = try await mounted("bailey.dock.settings")
@@ -939,7 +938,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         manager.attach(to: window)
         window.orderFront(nil)
         defer { window.contentView = nil; window.close(); manager.windowClosed() }
-        manager.showPanel(.plugins)
+        let plugins = DockItem.tab(try XCTUnwrap(manager.openPluginCenter()).id)
 
         let pid = ProcessInfo.processInfo.processIdentifier
         let access = await Task.detached {
@@ -989,13 +988,14 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertNotNil(element("bailey.plugins.list", in: host))
         XCTAssertNotNil(element("bailey.plugins.detail", in: host))
 
-        manager.showPanel(.settings)
+        manager.openSettings()
+        let settings = DockItem.tab(try XCTUnwrap(manager.activeTabWorkspace.builtinTab(.settings)).id)
         let dock = manager.activeTabWorkspace.dock
-        XCTAssertTrue(dock.compose(.settings, with: .plugins))
-        dock.select(.settings)
+        XCTAssertTrue(dock.compose(settings, with: plugins))
+        dock.select(settings)
         _ = try await mounted("bailey.dock.history.back")
         XCTAssertNil(element("bailey.plugins.openFilters", in: host))
-        dock.select(.plugins)
+        dock.select(plugins)
         _ = try await mounted("bailey.plugins.openFilters")
         XCTAssertNotNil(element("bailey.dock.history.back", in: host), "The shared controls stay in the window chrome")
     }

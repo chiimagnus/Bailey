@@ -16,6 +16,7 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case browser(url: String?)
             case diff(repoRoot: String, path: String, source: DiffTab.Source,
                       untracked: Bool, origPath: String?)
+            case builtin(BuiltinTabKind)
         }
 
         struct TabSnapshot: Codable, Equatable, Sendable {
@@ -44,9 +45,9 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
     }
 
     struct TabWorkspaceSnapshot: Codable, Equatable, Sendable {
-        var tabs: [ProjectSnapshot.TabSnapshot]
+        var tabs: [ProjectSnapshot.TabSnapshot] = []
         var selectedTabIndex: Int?
-        var groups: [DockSavedGroup]
+        var groups: [DockSavedGroup] = []
         var activeGroupID: UUID?
     }
 
@@ -57,10 +58,20 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
     var spaces: [SpaceSnapshot]? = nil
     var selectedSpaceID: UUID? = nil
     var defaultSpaceID: UUID? = nil
-    var windowTabs: TabWorkspaceSnapshot? = nil
+    var windowTabs = TabWorkspaceSnapshot()
 
     var savedTabs: [ProjectSnapshot.TabSnapshot] {
-        projects.flatMap(\.tabs) + (windowTabs?.tabs ?? [])
+        projects.flatMap(\.tabs) + windowTabs.tabs
+    }
+
+    var hasUniqueBuiltinTabs: Bool {
+        (projects.map(\.tabs) + [windowTabs.tabs]).allSatisfy { tabs in
+            var kinds = Set<BuiltinTabKind>()
+            return tabs.allSatisfy { tab in
+                if case .builtin(let kind) = tab.content { return kinds.insert(kind).inserted }
+                return true
+            }
+        }
     }
 }
 
@@ -105,10 +116,7 @@ actor SessionStore {
                 for project in result.windows[window].projects.indices {
                     retainAvailableHistories(&result.windows[window].projects[project].tabs)
                 }
-                if var standalone = result.windows[window].windowTabs {
-                    retainAvailableHistories(&standalone.tabs)
-                    result.windows[window].windowTabs = standalone
-                }
+                retainAvailableHistories(&result.windows[window].windowTabs.tabs)
             }
             if result.histories.count != referenced.count {
                 result.histories = result.histories.filter { referenced.contains($0.key) }
@@ -117,7 +125,7 @@ actor SessionStore {
         }
     }
 
-    private static let key = "workspaceSnapshot"
+    static let snapshotKey = "dockWorkspaceSnapshot"
     private static var defaults: UserDefaults? {
         BaileyInstanceMode.isIsolated
             ? UserDefaults(suiteName: BaileyInstanceMode.snapshotSuiteName) : .standard
@@ -145,7 +153,7 @@ actor SessionStore {
             }
             if existing != required, !writeHistories(required) { return false }
             guard Self.save(state.windows) else { return false }
-            savedLayout = (Self.defaults?.data(forKey: Self.key), state.windows)
+            savedLayout = (Self.defaults?.data(forKey: Self.snapshotKey), state.windows)
         }
 
         let current = savedHistories?.contents
@@ -165,7 +173,7 @@ actor SessionStore {
     }
 
     private func readLayout() -> [SessionSnapshot] {
-        let bytes = Self.defaults?.data(forKey: Self.key)
+        let bytes = Self.defaults?.data(forKey: Self.snapshotKey)
         if let savedLayout, savedLayout.bytes == bytes { return savedLayout.windows }
         let windows = Self.decode(bytes)
         savedLayout = (bytes, windows)
@@ -191,21 +199,20 @@ actor SessionStore {
         guard let defaults,
               let data = try? JSONEncoder().encode(AppSnapshot(windows: windows))
         else { return false }
-        let previous = defaults.data(forKey: key)
-        defaults.set(data, forKey: key)
+        let previous = defaults.data(forKey: snapshotKey)
+        defaults.set(data, forKey: snapshotKey)
         // Persist the new layout before pruning history keys it no longer references.
         guard defaults.synchronize() else {
-            defaults.set(previous, forKey: key)
+            defaults.set(previous, forKey: snapshotKey)
             return false
         }
         return true
     }
 
-    static func load() -> [SessionSnapshot] { decode(defaults?.data(forKey: key)) }
+    static func load() -> [SessionSnapshot] { decode(defaults?.data(forKey: snapshotKey)) }
 
     private static func decode(_ data: Data?) -> [SessionSnapshot] {
-        guard let data, let app = try? JSONDecoder().decode(AppSnapshot.self, from: data)
-        else { return [] }
-        return app.windows
+        guard let data else { return [] }
+        return (try? JSONDecoder().decode(AppSnapshot.self, from: data))?.windows ?? []
     }
 }

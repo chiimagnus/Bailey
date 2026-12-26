@@ -444,10 +444,10 @@ nonisolated enum TerminalHistoryStore {
                 || home.lastPathComponent.hasPrefix("bailey-persistence-bench-")
             let directory = fixtureHome ? home : FileManager.default.temporaryDirectory
             return directory.appendingPathComponent(
-                "bailey-terminal-history-test-\(BaileyInstanceMode.testRunID).json"
+                "bailey-dock-history-test-\(BaileyInstanceMode.testRunID).json"
             )
         }
-        return AppIdentity.historyDirectory.appendingPathComponent("terminal-history.json")
+        return AppIdentity.historyDirectory.appendingPathComponent("dock-terminal-history.json")
     }()
 
     static func revision() -> Revision? {

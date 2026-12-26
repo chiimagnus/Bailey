@@ -7,8 +7,6 @@ import Observation
 nonisolated enum DockItem: Codable, Hashable, Sendable {
     case files
     case git
-    case plugins
-    case settings
     case workspaceBlank(UUID)
     case tab(UUID)
     case filePreview(UUID)
@@ -24,11 +22,8 @@ nonisolated enum DockItem: Codable, Hashable, Sendable {
         return tabID
     }
 
-    static let auxiliaryTools: [DockItem] = [.plugins, .settings]
-    static let windowTools: [DockItem] = [.files, .git] + auxiliaryTools
+    static let windowTools: [DockItem] = [.files, .git]
     var isWindowTool: Bool { Self.windowTools.contains(self) }
-
-    var isAuxiliaryTool: Bool { Self.auxiliaryTools.contains(self) }
 
     var isWorkspaceBlank: Bool {
         if case .workspaceBlank = self { return true }
@@ -244,6 +239,10 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
         }
     }
 
+    var workItems: [DockItem] {
+        groups.flatMap { $0.items.filter($0.isWorkItem) }
+    }
+
     var isToolRegion: Bool {
         switch self {
         case .group(let group):
@@ -404,14 +403,12 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
 /// Saved tab references are indices into the *persistable* project tab list:
 /// restored PaneTab UUIDs are intentionally different from the original IDs.
 nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
-    case files, git, plugins, settings, tab(Int), composition(UUID)
+    case files, git, tab(Int), composition(UUID)
 
     init?(_ item: DockItem, tabIDs: [UUID]) {
         switch item {
         case .files: self = .files
         case .git: self = .git
-        case .plugins: self = .plugins
-        case .settings: self = .settings
         case .composition(let id): self = .composition(id)
         case .workspaceBlank, .filePreview: return nil
         case .tab(let id):
@@ -424,8 +421,6 @@ nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
         switch self {
         case .files: return .files
         case .git: return .git
-        case .plugins: return .plugins
-        case .settings: return .settings
         case .composition(let id): return .composition(id)
         case .tab(let index):
             guard tabIDs.indices.contains(index) else { return nil }
@@ -590,11 +585,6 @@ final class DockWorkspaceModel {
             hidden.formUnion(groups)
         }
         return hidden
-    }
-
-    func tabDestination(near selectedTab: UUID?) -> DockGroup? {
-        let current = root
-        return current.tabDestination(near: selectedTab, excluding: hiddenGroupIDs(in: current))
     }
 
     /// A tree or Git click may show an independent document, never replace its own composition.
@@ -1286,24 +1276,21 @@ final class DockWorkspaceModel {
 
     func adjacentTab(backward: Bool) -> DockItem? {
         let node = root
-        let hidden = hiddenGroupIDs(in: node)
-        let tabs = node.groups.filter { !hidden.contains($0.id) }.flatMap { group in
-            group.items.filter { item in
-                group.isWorkItem(item) || item.isAuxiliaryTool
-                    || item.compositionID.flatMap(group.composition(id:))?.members.contains(where: \.isAuxiliaryTool) == true
-            }
+        let tabs = node.workItems
+        guard let current = activeWorkItem(in: node), let index = tabs.firstIndex(of: current) else {
+            return backward ? tabs.last : tabs.first
         }
-        guard !tabs.isEmpty else { return nil }
-        let group = activeGroupID(in: node).flatMap(node.group(id:))
-        var index = group?.selected.flatMap { tabs.firstIndex(of: $0) }
-        if index == nil, case .filePreview(let id)? = member(in: group) {
-            let source = DockItem.tab(id)
-            index = node.group(containing: source)?.outerItem(containing: source).flatMap { tabs.firstIndex(of: $0) }
-        }
-        guard let index else { return backward ? tabs.last : tabs.first }
         guard tabs.count > 1 else { return nil }
         let offset = backward ? -1 : 1
         return tabs[(index + offset + tabs.count) % tabs.count]
+    }
+
+    var workItems: [DockItem] { root.workItems }
+
+    func canSwitchToWorkItem(at index: Int) -> Bool {
+        let node = root
+        let items = node.workItems
+        return items.indices.contains(index) && items[index] != activeWorkItem(in: node)
     }
 
     var workEntries: [DockWorkEntry] {
@@ -1323,11 +1310,14 @@ final class DockWorkspaceModel {
         })
     }
 
-    var activeWorkItem: DockItem? {
-        guard let group = activeGroup, let selected = group.selected else { return nil }
+    var activeWorkItem: DockItem? { activeWorkItem(in: root) }
+
+    private func activeWorkItem(in node: DockNode) -> DockItem? {
+        guard let group = activeGroupID(in: node).flatMap(node.group(id:)),
+              let selected = group.selected else { return nil }
         if group.isWorkItem(selected) { return selected }
-        if case .filePreview(let id)? = activeMember { return self.group(containing: .tab(id))?.outerItem(containing: .tab(id)) }
-        return nil
+        guard case .filePreview(let id)? = member(in: group) else { return nil }
+        return node.group(containing: .tab(id))?.outerItem(containing: .tab(id))
     }
 
 }

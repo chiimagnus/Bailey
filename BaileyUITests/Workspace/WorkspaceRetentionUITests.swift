@@ -1040,7 +1040,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let testID = try XCTUnwrap(app.launchEnvironment["BAILEY_UI_TEST_RUN_ID"])
         XCTAssertNotNil(UUID(uuidString: testID))
-        let history = fixture.root.appendingPathComponent("bailey-terminal-history-test-\(testID).json")
+        let history = fixture.root.appendingPathComponent("bailey-dock-history-test-\(testID).json")
         defer { try? FileManager.default.removeItem(at: history) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: history.path))
 

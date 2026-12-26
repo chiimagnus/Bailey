@@ -343,11 +343,11 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "show-git", title: LocalizedStringResource("Git Manager", table: "Sidebar"), systemImage: "arrow.triangle.branch", shortcut: settings.shortcutBinding(for: .showGit)?.displayText) {
                 manager.showPanel(.git)
             },
-            PaletteCommand(id: "next-panel", title: LocalizedStringResource("Next Tab", table: "Interface"), systemImage: "arrow.right", shortcut: settings.shortcutBinding(for: .nextTab)?.displayText) {
-                manager.selectNextPanel()
+            PaletteCommand(id: "next-tab", title: LocalizedStringResource("Next Tab", table: "Interface"), systemImage: "arrow.right", shortcut: settings.shortcutBinding(for: .nextTab)?.displayText) {
+                manager.activeTabWorkspace.selectAdjacentTab(backward: false)
             },
-            PaletteCommand(id: "prev-panel", title: LocalizedStringResource("Previous Tab", table: "Interface"), systemImage: "arrow.left", shortcut: settings.shortcutBinding(for: .previousTab)?.displayText) {
-                manager.selectPreviousPanel()
+            PaletteCommand(id: "previous-tab", title: LocalizedStringResource("Previous Tab", table: "Interface"), systemImage: "arrow.left", shortcut: settings.shortcutBinding(for: .previousTab)?.displayText) {
+                manager.activeTabWorkspace.selectAdjacentTab(backward: true)
             },
             PaletteCommand(id: "next-project", title: LocalizedStringResource("Next Project", table: "Interface"), systemImage: "arrow.right.square", shortcut: settings.shortcutBinding(for: .nextProject)?.displayText) {
                 manager.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
@@ -358,7 +358,7 @@ struct CommandPaletteView: View {
         ]
 
         if !manager.canSaveSelectedFile { items.removeAll { $0.id == "save-file" } }
-        if !manager.canSelectAdjacentPanel { items.removeAll { $0.id == "next-panel" || $0.id == "prev-panel" } }
+        if !manager.canSelectAdjacentTab { items.removeAll { $0.id == "next-tab" || $0.id == "previous-tab" } }
 
         if let project = manager.selectedProject {
             items.append(
@@ -390,7 +390,7 @@ struct CommandPaletteView: View {
 
         items.append(
             PaletteCommand(id: "settings", title: LocalizedStringResource("Settings…", table: "Interface"), systemImage: "gearshape", shortcut: settings.shortcutBinding(for: .settings)?.displayText) {
-                manager.showPanel(.settings)
+                manager.openSettings()
             }
         )
         return items
