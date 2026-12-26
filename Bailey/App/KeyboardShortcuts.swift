@@ -460,6 +460,53 @@ struct ShortcutBinding: Equatable {
     let key: Character
     let modifiers: SwiftUI.EventModifiers
 
+    static func keyDown(_ event: NSEvent) -> Self? {
+        guard event.type == .keyDown else { return nil }
+        let modifiers = Self.eventModifiers(event.modifierFlags)
+        let physical = Self.physicalKey(event.keyCode)
+        let characters = event.charactersIgnoringModifiers ?? ""
+        let reported: Character? = characters.count == 1 ? characters.first : nil
+
+        // Fn-transformed navigation can report another real special key.
+        if let physical, Self.isNamedSpecialKey(physical) {
+            let key = reported.flatMap { Self.isNamedSpecialKey($0) ? $0 : nil } ?? physical
+            return Self(key: key, modifiers: modifiers)
+        }
+
+        if let physical, reported == nil, characters.isEmpty,
+           event.characters?.isEmpty != false, !event.modifierFlags.contains(.function) {
+            return Self(key: physical, modifiers: modifiers)
+        }
+
+        guard let reported, let produced = event.characters, produced.count <= 1 else { return nil }
+        var key = switch reported {
+        case "\u{7f}": KeyEquivalent.delete.character
+        case "\u{19}": KeyEquivalent.tab.character
+        default: reported
+        }
+        let isSpecial = Self.isNamedSpecialKey(key)
+        if event.modifierFlags.contains(.function), !isSpecial || key.isASCII { return nil }
+
+        if !isSpecial {
+            if produced.isEmpty || !key.isASCII {
+                let layoutModifiers = event.modifierFlags.intersection([.shift, .capsLock])
+                guard (!produced.isEmpty || modifiers.contains(.option)),
+                      event.characters(byApplyingModifiers: layoutModifiers) == characters else {
+                    return nil
+                }
+            }
+            if modifiers.contains(.shift) || modifiers.contains(.command) {
+                let menuModifiers: NSEvent.ModifierFlags = modifiers.contains(.command) ? .command : []
+                guard let base = event.characters(byApplyingModifiers: menuModifiers), base.count == 1,
+                      let baseKey = base.first else { return nil }
+                key = baseKey
+            }
+            guard key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol
+                    || key == KeyEquivalent.space.character else { return nil }
+        }
+        return Self(key: key, modifiers: modifiers)
+    }
+
     init(key: Character, modifiers: SwiftUI.EventModifiers) {
         let normalized = String(key).precomposedStringWithCanonicalMapping
         let lowercase = normalized.lowercased().precomposedStringWithCanonicalMapping

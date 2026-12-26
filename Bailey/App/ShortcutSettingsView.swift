@@ -353,52 +353,9 @@ struct ShortcutCaptureStroke {
     }
 
     static func input(for event: NSEvent) -> ShortcutCaptureInput {
-        guard event.type == .keyDown else { return .unsupported }
-        let modifiers = ShortcutBinding.eventModifiers(event.modifierFlags)
-        let physical = ShortcutBinding.physicalKey(event.keyCode)
-        let characters = event.charactersIgnoringModifiers ?? ""
-        let reported: Character? = characters.count == 1 ? characters.first : nil
-
-        // Fn-transformed navigation can report another real special key.
-        if let physical, ShortcutBinding.isNamedSpecialKey(physical) {
-            let key = reported.flatMap { ShortcutBinding.isNamedSpecialKey($0) ? $0 : nil } ?? physical
-            if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
-            return .binding(ShortcutBinding(key: key, modifiers: modifiers))
-        }
-
-        if let physical, reported == nil, characters.isEmpty,
-           event.characters?.isEmpty != false, !event.modifierFlags.contains(.function) {
-            return .binding(ShortcutBinding(key: physical, modifiers: modifiers))
-        }
-
-        guard let reported, let produced = event.characters, produced.count <= 1 else { return .unsupported }
-        var key = switch reported {
-        case "\u{7f}": KeyEquivalent.delete.character
-        case "\u{19}": KeyEquivalent.tab.character
-        default: reported
-        }
-        let isSpecial = ShortcutBinding.isNamedSpecialKey(key)
-        if event.modifierFlags.contains(.function), !isSpecial || key.isASCII { return .unsupported }
-        if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
-
-        if !isSpecial {
-            if produced.isEmpty || !key.isASCII {
-                let layoutModifiers = event.modifierFlags.intersection([.shift, .capsLock])
-                guard (!produced.isEmpty || modifiers.contains(.option)),
-                      event.characters(byApplyingModifiers: layoutModifiers) == characters else {
-                    return .unsupported
-                }
-            }
-            if modifiers.contains(.shift) || modifiers.contains(.command) {
-                let menuModifiers: NSEvent.ModifierFlags = modifiers.contains(.command) ? .command : []
-                guard let base = event.characters(byApplyingModifiers: menuModifiers), base.count == 1,
-                      let baseKey = base.first else { return .unsupported }
-                key = baseKey
-            }
-            guard key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol
-                    || key == KeyEquivalent.space.character else { return .unsupported }
-        }
-        return .binding(ShortcutBinding(key: key, modifiers: modifiers))
+        guard let binding = ShortcutBinding.keyDown(event) else { return .unsupported }
+        if binding.modifiers.isEmpty && binding.key == KeyEquivalent.escape.character { return .cancel }
+        return .binding(binding)
     }
 }
 
