@@ -1609,7 +1609,7 @@ final class WorkspaceWindowModel {
     }
 
     private var contentHistory: (any DockHistoryNavigating)? {
-        guard !isClosed, !workspaceInputCovered, window?.attachedSheet == nil,
+        guard !isClosed, !workspaceInputCovered,
               dialogs.sheet == nil, dialogs.notice == nil else { return nil }
         if isSettingsActive { return settingsPresentation }
         return selectedBrowser
@@ -1621,7 +1621,7 @@ final class WorkspaceWindowModel {
     }
 
     func navigateContent(_ direction: DockHistoryDirection, settings: AppSettings = .shared) {
-        guard settings.showContentNavigation, let contentHistory else { return }
+        guard settings.showContentNavigation, window?.attachedSheet == nil, let contentHistory else { return }
         switch direction {
         case .back: if contentHistory.canGoBack { contentHistory.goBack() }
         case .forward: if contentHistory.canGoForward { contentHistory.goForward() }

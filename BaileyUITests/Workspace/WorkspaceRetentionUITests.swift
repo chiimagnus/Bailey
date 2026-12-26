@@ -1735,6 +1735,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             """)
         let second = try fixture.file("second.html", text: """
             <title>History destination</title><h1>Second page</h1><input aria-label="Second page input">
+            <button onclick="if (confirm('Continue on this page?')) this.textContent = 'Confirmed on page'">Confirm page</button>
             """)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
@@ -1765,6 +1766,15 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let input = webView.textFields["Second page input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertTrue(back.isEnabled)
+        webView.buttons["Confirm page"].click()
+        let sheet = window.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+        sheet.buttons["OK"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(webView.buttons["Confirmed on page"].waitForExistence(timeout: 8))
+        let historyReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in back.isEnabled }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [historyReady], timeout: 8), .completed,
+                       "Closing the native sheet must restore page history actions")
         input.click()
         app.typeKey("[", modifierFlags: .command)
         XCTAssertTrue(link.waitForExistence(timeout: 8))
