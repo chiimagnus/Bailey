@@ -45,7 +45,9 @@ struct DockSidebarRow: View {
                 .imageScale(.medium)
                 .frame(width: 18 * metrics.scale)
                 .accessibilityHidden(true)
-            Text(title).lineLimit(1)
+            Text(title)
+                .panelFont(size: PanelTypography.layoutReferenceSize)
+                .lineLimit(1)
         }
     }
 }

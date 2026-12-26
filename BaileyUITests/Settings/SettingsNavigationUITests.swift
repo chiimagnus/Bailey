@@ -3,6 +3,95 @@ import XCTest
 
 @MainActor
 final class SettingsNavigationUITests: XCTestCase {
+    func testInterfaceFontSizeScalesTheRenderedSettingsAndPluginSidebarText() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            theme = "light"
+            panel.font-size = 12
+            """)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows["main-AppWindow-1"]
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(window.buttons["bailey.tab.terminal"].waitForExistence(timeout: 5))
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        let settingsOutline = settings.outlines.firstMatch
+        let pluginList = window.descendants(matching: .any)["bailey.plugins.list"].firstMatch
+
+        func openSettings() {
+            app.typeKey(",", modifierFlags: .command)
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            XCTAssertEqual(settings.label, "General")
+        }
+
+        func inkHeight(_ title: String, in list: XCUIElement, fontSize: Int) throws -> Int {
+            let label = list.staticTexts.matching(
+                NSPredicate(format: "value == %@ OR label == %@", title, title)
+            ).firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 5), list.debugDescription)
+            let screenshot = label.screenshot()
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = "\(title) sidebar text at \(fontSize) pt"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+            let inkRows = (0..<bitmap.pixelsHigh).filter { row in
+                (0..<bitmap.pixelsWide).contains { column in
+                    guard let color = bitmap.colorAt(x: column, y: row)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.5 else { return false }
+                    return max(color.redComponent, color.greenComponent, color.blueComponent) < 0.55
+                }
+            }
+            return try XCTUnwrap(inkRows.last, "Missing rendered text in \(title)")
+                - XCTUnwrap(inkRows.first) + 1
+        }
+
+        func measure(_ fontSize: Int) throws -> (settings: Int, plugins: Int) {
+            XCTAssertTrue(settings.exists)
+            let settingsHeight = try inkHeight("Git", in: settingsOutline, fontSize: fontSize)
+            app.typeKey("x", modifierFlags: [.command, .shift])
+            XCTAssertTrue(pluginList.waitForExistence(timeout: 5))
+            let pluginsHeight = try inkHeight("PDF Preview", in: pluginList, fontSize: fontSize)
+            return (settingsHeight, pluginsHeight)
+        }
+
+        func savedFontSize() throws -> Int {
+            let setting = try XCTUnwrap(String(contentsOf: config, encoding: .utf8)
+                .split(whereSeparator: \.isNewline).first { $0.hasPrefix("panel.font-size = ") })
+            return try XCTUnwrap(Int(setting.dropFirst("panel.font-size = ".count)), String(setting))
+        }
+
+        openSettings()
+        let small = try measure(12)
+        openSettings()
+        let slider = settings.sliders["Font Size"].firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 5), settings.debugDescription)
+        XCTAssertTrue(slider.isHittable)
+        slider.adjust(toNormalizedSliderPosition: 1)
+        let largeSize = try savedFontSize()
+        XCTAssertTrue((26...32).contains(largeSize), "Expected the interface size to increase; saved \(largeSize) pt")
+        let large = try measure(largeSize)
+        let comparison = "12 → \(largeSize) pt: Settings \(small.settings) → \(large.settings) px; "
+            + "Plugin Center \(small.plugins) → \(large.plugins) px"
+        XCTContext.runActivity(named: comparison) { _ in
+            XCTAssertTrue(large.settings > small.settings * 3 / 2 && large.plugins > small.plugins * 3 / 2,
+                          "Expected larger glyphs in both sidebars: \(comparison)")
+        }
+        app.typeKey("0", modifierFlags: .command)
+        let resetSize = try savedFontSize()
+        XCTAssertEqual(resetSize, 17)
+        let resetPlugins = try inkHeight("PDF Preview", in: pluginList, fontSize: resetSize)
+        openSettings()
+        let resetSettings = try inkHeight("Git", in: settingsOutline, fontSize: resetSize)
+        let resetComparison = "\(largeSize) → \(resetSize) pt: Settings \(large.settings) → \(resetSettings) px; "
+            + "Plugin Center \(large.plugins) → \(resetPlugins) px"
+        XCTContext.runActivity(named: resetComparison) { _ in
+            XCTAssertTrue((small.settings + 1..<large.settings).contains(resetSettings), resetComparison)
+            XCTAssertTrue((small.plugins + 1..<large.plugins).contains(resetPlugins), resetComparison)
+        }
+    }
+
     func testAppIconDisclosurePreviewConfirmationAndRelaunch() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
