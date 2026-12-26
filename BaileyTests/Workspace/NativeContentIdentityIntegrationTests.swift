@@ -857,6 +857,149 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Name,Value\nAlpha,25\n")
     }
 
+    func testSettingsControlsUseTheDockHeaderAtBothPaneWidths() async throws {
+        let manager = workspaceApplication.makeWindow()
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        manager.showPanel(.settings)
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+
+        func attribute(_ element: NSObject, _ name: String) -> Any? {
+            guard element.responds(to: NSSelectorFromString(name)) else { return nil }
+            return element.value(forKey: name)
+        }
+        func element(_ identifier: String, in node: NSObject) -> NSObject? {
+            if attribute(node, "accessibilityIdentifier") as? String == identifier { return node }
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return children.lazy.compactMap { element(identifier, in: $0) }.first
+        }
+        func mounted(_ identifier: String) async throws -> NSObject {
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return element(identifier, in: host) != nil
+            }
+            return try XCTUnwrap(element(identifier, in: host))
+        }
+        func frame(_ element: NSObject) throws -> CGRect {
+            try XCTUnwrap(attribute(element, "accessibilityFrame") as? CGRect)
+        }
+
+        let presentation = manager.settingsPresentation
+        let content = try await mounted("bailey.settings.content")
+        let back = try await mounted("bailey.settings.back")
+        let tab = try await mounted("bailey.dock.settings")
+        XCTAssertEqual(try frame(back).midY, try frame(tab).midY, accuracy: 2)
+        XCTAssertGreaterThan(try frame(back).minY, try frame(content).maxY)
+        XCTAssertEqual(attribute(content, "accessibilityLabel") as? String, SettingsPage.general.title)
+        XCTAssertNil(element("bailey.settings.pageTitle", in: host))
+
+        presentation.navigate(to: .spaces)
+        let toggle = try await mounted("bailey.settings.spacesEnabled")
+        XCTAssertEqual(try frame(toggle).midY, try frame(tab).midY, accuracy: 2)
+
+        presentation.navigate(to: .shortcuts)
+        let search = try await mounted("bailey.settings.shortcuts.search")
+        let keySearch = try await mounted("bailey.settings.shortcuts.keySearch")
+        XCTAssertNil(element("bailey.settings.spacesEnabled", in: host))
+        XCTAssertEqual(try frame(search).midY, try frame(tab).midY, accuracy: 2)
+        XCTAssertLessThan(try frame(search).maxX, try frame(keySearch).minX)
+
+        presentation.shortcutSearch.query = "new-terminal"
+        _ = try await mounted("bailey.settings.shortcuts.new-terminal")
+        window.setContentSize(NSSize(width: 430, height: 650))
+        let compactSearch = try await mounted("bailey.settings.shortcuts.openSearch")
+        XCTAssertNil(element("bailey.settings.shortcuts.search", in: host))
+        XCTAssertGreaterThan(try frame(compactSearch).minY, try frame(content).maxY)
+        XCTAssertNotNil(element("bailey.settings.shortcuts.new-terminal", in: host))
+    }
+
+    func testPluginCenterSearchUsesTheDockHeaderAboveTwoColumns() async throws {
+        let manager = workspaceApplication.makeWindow()
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        manager.showPanel(.plugins)
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+
+        func attribute(_ element: NSObject, _ name: String) -> Any? {
+            guard element.responds(to: NSSelectorFromString(name)) else { return nil }
+            return element.value(forKey: name)
+        }
+        func element(_ identifier: String, in node: NSObject) -> NSObject? {
+            if attribute(node, "accessibilityIdentifier") as? String == identifier { return node }
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return children.lazy.compactMap { element(identifier, in: $0) }.first
+        }
+        func mounted(_ identifier: String) async throws -> NSObject {
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return element(identifier, in: host) != nil
+            }
+            return try XCTUnwrap(element(identifier, in: host))
+        }
+        func bounds(_ element: NSObject) throws -> CGRect {
+            try XCTUnwrap(attribute(element, "accessibilityFrame") as? CGRect)
+        }
+
+        let header = try await bounds(mounted("bailey.dock.plugins"))
+        let field = try await bounds(mounted("bailey.plugins.search"))
+        let category = try await bounds(mounted("bailey.plugins.category"))
+        XCTAssertEqual(field.midY, header.midY, accuracy: 2)
+        XCTAssertEqual(category.midY, header.midY, accuracy: 2)
+        XCTAssertLessThan(field.maxX, category.midX)
+        let list = try await bounds(mounted("bailey.plugins.list"))
+        let detail = try await bounds(mounted("bailey.plugins.detail"))
+        XCTAssertLessThanOrEqual(list.maxX, detail.minX)
+        XCTAssertGreaterThan(field.minY, list.maxY)
+        XCTAssertGreaterThan(field.minY, detail.maxY)
+
+        window.setContentSize(NSSize(width: 430, height: 650))
+        let compact = try await bounds(mounted("bailey.plugins.openFilters"))
+        XCTAssertNil(element("bailey.plugins.search", in: host))
+        XCTAssertGreaterThan(compact.minY, list.maxY)
+        XCTAssertNotNil(element("bailey.plugins.list", in: host))
+        XCTAssertNotNil(element("bailey.plugins.detail", in: host))
+
+        manager.showPanel(.settings)
+        let dock = manager.activeTabWorkspace.dock
+        XCTAssertTrue(dock.compose(.settings, with: .plugins))
+        dock.select(.settings)
+        _ = try await mounted("bailey.settings.back")
+        XCTAssertNil(element("bailey.plugins.openFilters", in: host))
+        dock.select(.plugins)
+        _ = try await mounted("bailey.plugins.openFilters")
+        XCTAssertNil(element("bailey.settings.back", in: host))
+    }
+
     func testDisplayedTabExposesRealAccessibilitySelection() async throws {
         let host = NSHostingView(rootView: TabItemChrome(
             systemImage: "doc", title: "Selected document", isDisplayed: true,

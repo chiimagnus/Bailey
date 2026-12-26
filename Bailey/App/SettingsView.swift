@@ -63,6 +63,7 @@ final class SettingsPresentation {
     private var visitIndex = 0
     var excludedFilesDraft = SettingsRuleDraft()
     var gitHostingDraft = SettingsRuleDraft()
+    var shortcutSearch = ShortcutSettingsSearch()
 
     var selectedPage: SettingsPage { visits[visitIndex] }
     var canGoBack: Bool { visitIndex > 0 }
@@ -94,12 +95,74 @@ final class SettingsPresentation {
     }
 }
 
+struct SettingsDockControls: View {
+    @Bindable var presentation: SettingsPresentation
+    let metrics: DockMetrics
+    let handlesKeys: Bool
+    let availableWidth: CGFloat
+    let activate: () -> Bool
+
+    private var inlineSearchWidth: CGFloat { 266 * metrics.scale }
+    private var compactSearch: Bool { availableWidth < inlineSearchWidth }
+
+    var width: CGFloat {
+        let navigation = 2 * metrics.itemHeight + metrics.itemSpacing
+        let desired: CGFloat
+        switch presentation.selectedPage.category {
+        case .spaces: desired = navigation + metrics.itemSpacing + 44 * metrics.scale
+        case .shortcuts: desired = compactSearch ? 4 * metrics.itemHeight + 3 * metrics.itemSpacing : inlineSearchWidth
+        default: desired = navigation
+        }
+        return min(availableWidth, desired)
+    }
+
+    var body: some View {
+        HStack(spacing: metrics.itemSpacing) {
+            navigationButton(String(localized: "Back", table: "Settings"), icon: "chevron.left",
+                             key: "[", identifier: "bailey.settings.back", action: presentation.goBack)
+                .disabled(!presentation.canGoBack)
+            navigationButton(String(localized: "Forward", table: "Settings"), icon: "chevron.right",
+                             key: "]", identifier: "bailey.settings.forward", action: presentation.goForward)
+                .disabled(!presentation.canGoForward)
+
+            switch presentation.selectedPage.category {
+            case .spaces:
+                let settings = AppSettings.shared
+                Toggle(String(localized: "Enable Spaces", table: "Settings"), isOn: Binding(
+                    get: { settings.spacesEnabled },
+                    set: { if activate() { settings.spacesEnabled = $0 } }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 44 * metrics.scale, alignment: .trailing)
+                .accessibilityIdentifier("bailey.settings.spacesEnabled")
+            case .shortcuts:
+                SettingsShortcutFilters(search: $presentation.shortcutSearch, isActive: handlesKeys,
+                                        isCompact: compactSearch, activate: activate)
+            default:
+                EmptyView()
+            }
+        }
+        .frame(width: width, alignment: .trailing)
+        .clipped()
+        .contentShape(Rectangle())
+    }
+
+    private func navigationButton(_ title: String, icon: String, key: KeyEquivalent,
+                                  identifier: String, action: @escaping () -> Void) -> some View {
+        ChromeIconButton(systemImage: icon, tooltip: title, fontSize: 10, fontWeight: .semibold) {
+            if activate() { action() }
+        }
+        .keyboardShortcut(handlesKeys ? KeyboardShortcut(key) : nil)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 struct SettingsView: View {
     let manager: WorkspaceWindowModel
     let isVisible: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dockMetrics) private var metrics
-    private let themeChanges = Theme.changes
     @Bindable private var settings: AppSettings
     @Bindable private var presentation: SettingsPresentation
 
@@ -111,22 +174,6 @@ struct SettingsView: View {
         Binding(get: { selectedPage.category }, set: { page in
             if let page { presentation.navigate(to: page) }
         })
-    }
-
-    private func receiveShortcutKeySearch(_ input: ShortcutCaptureInput) -> Bool {
-        switch input {
-        case .preview(let keys):
-            shortcutKeyPreview = keys
-            return false
-        case .unsupported:
-            return false
-        case .binding(let binding):
-            shortcutSearch.keyQuery = binding
-        case .cancel, .captureUnavailable:
-            break
-        }
-        shortcutKeyPreview = nil
-        return true
     }
 
     private struct SSHProjectRequest: Identifiable {
@@ -142,8 +189,6 @@ struct SettingsView: View {
 
     @State private var monospaceFontFamilies: [String]?
     @State private var barkSettings = BarkSettingsState()
-    @State private var shortcutSearch = ShortcutSettingsSearch()
-    @State private var shortcutKeyPreview: [String]?
 
     init(manager: WorkspaceWindowModel, isVisible: Bool, settings: AppSettings = .shared) {
         self.manager = manager
@@ -153,33 +198,15 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        let _ = themeChanges.revision
-        let palette = Theme.terminal(dark: colorScheme == .dark)
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: min(195 * metrics.scale, geometry.size.width * 0.32))
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
-                VStack(spacing: 0) {
-                    navigationHeader
-                    if selectedPage == .shortcuts { shortcutSearchBar }
-                    Rectangle().fill(Color(nsColor: Theme.divider)).frame(height: 1)
-                    settingsForm
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+        DockSidebarDetail(fontSize: settings.panelFontSize) {
+            sidebar
+        } detail: {
+            settingsForm
         }
-        .foregroundStyle(Color(nsColor: palette.foregroundNSColor))
-        .tint(Color(nsColor: palette.accentNSColor))
-        .environment(\.font, .system(size: CGFloat(settings.panelFontSize)))
-        .environment(\.panelFontScale, PanelTypography.scale(for: settings.panelFontSize))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Settings", tableName: "Settings"))
+        .accessibilityLabel(selectedPage.title)
         .accessibilityIdentifier("bailey.settings.content")
         .clipped()
-        .onChange(of: handlesKeys) { _, active in
-            if !active { shortcutKeyPreview = nil }
-        }
         .onChange(of: isVisible) { _, visible in
             if !visible { discardUneditedDraft(selectedPage.spaceTarget) }
         }
@@ -197,7 +224,10 @@ struct SettingsView: View {
         .onChange(of: selectedPage.spaceTarget) { previous, current in
             if previous != current { discardUneditedDraft(previous) }
         }
-        .onDisappear { discardUneditedDraft(selectedPage.spaceTarget) }
+        .onDisappear {
+            presentation.shortcutSearch = ShortcutSettingsSearch()
+            discardUneditedDraft(selectedPage.spaceTarget)
+        }
         .sheet(isPresented: Binding(
             get: { spaceToDelete != nil },
             set: { if !$0 { spaceToDelete = nil } }
@@ -251,61 +281,6 @@ struct SettingsView: View {
                 ForEach(SettingsPage.builtInExtensionPages, content: sidebarRow)
             }
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-    }
-
-    private var navigationHeader: some View {
-        HStack(spacing: metrics.itemSpacing) {
-            ControlGroup {
-                Button(action: presentation.goBack) {
-                    Label(String(localized: "Back", table: "Settings"), systemImage: "chevron.left")
-                }
-                .keyboardShortcut(handlesKeys ? KeyboardShortcut("[") : nil)
-                .disabled(!presentation.canGoBack)
-                .accessibilityIdentifier("bailey.settings.back")
-
-                Button(action: presentation.goForward) {
-                    Label(String(localized: "Forward", table: "Settings"), systemImage: "chevron.right")
-                }
-                .keyboardShortcut(handlesKeys ? KeyboardShortcut("]") : nil)
-                .disabled(!presentation.canGoForward)
-                .accessibilityIdentifier("bailey.settings.forward")
-            }
-            .labelStyle(.iconOnly)
-            Text(selectedPage.title)
-                .fontWeight(.semibold)
-                .lineLimit(1)
-                .accessibilityIdentifier("bailey.settings.pageTitle")
-            Spacer(minLength: 0)
-            if selectedPage.category == .spaces {
-                Toggle(String(localized: "Enable Spaces", table: "Settings"), isOn: $settings.spacesEnabled)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .accessibilityIdentifier("bailey.settings.spacesEnabled")
-            }
-        }
-        .padding(.horizontal, 2 * metrics.itemSpacing)
-        .frame(minHeight: metrics.headerHeight)
-    }
-
-    private var shortcutSearchBar: some View {
-        HStack(spacing: metrics.itemSpacing) {
-            TextField(text: $shortcutSearch.query) {
-                Text("Search Shortcuts", tableName: "Settings")
-            }
-            .accessibilityIdentifier("bailey.settings.shortcuts.search")
-            ShortcutKeySearchButton(query: $shortcutSearch.keyQuery, preview: $shortcutKeyPreview)
-        }
-        .padding(.horizontal, 2 * metrics.itemSpacing)
-        .padding(.bottom, metrics.itemSpacing)
-        .background {
-            if handlesKeys && shortcutKeyPreview != nil {
-                ShortcutKeyboardCapture(onInput: receiveShortcutKeySearch)
-            }
-        }
-        .onDisappear { shortcutKeyPreview = nil }
     }
 
     private var settingsForm: some View {
@@ -336,7 +311,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-            case .shortcuts: ShortcutSettingsSections(settings: settings, search: shortcutSearch, isActive: handlesKeys)
+            case .shortcuts: ShortcutSettingsSections(settings: settings, search: presentation.shortcutSearch, isActive: handlesKeys)
             case .spaces, .space:
                 if settings.spacesEnabled {
                     SettingsSpaceSections(application: application, presentationWindow: { manager.attachedWindow },
@@ -397,17 +372,8 @@ struct SettingsView: View {
     }
 
     private func sidebarRow(_ page: SettingsPage) -> some View {
-        // Keep the glyph and title in one row content view. Sidebar Label's
-        // native icon slot may be populated after the text is already visible.
-        HStack(spacing: 7 * metrics.scale) {
-            Image(systemName: page.icon)
-                .symbolRenderingMode(.monochrome)
-                .imageScale(.medium)
-                .frame(width: 18 * metrics.scale)
-                .accessibilityHidden(true)
-            Text(page.title).lineLimit(1)
-        }
-        .tag(page)
+        DockSidebarRow(title: page.title, icon: page.icon)
+            .tag(page)
     }
 
     private var portForwardingSettings: some View {

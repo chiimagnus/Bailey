@@ -201,7 +201,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed,
                        "Rules must save while the editor remains open")
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "Git")
+        XCTAssertEqual(window.label, "Git")
         let original = try Data(contentsOf: config)
         hostRules.click()
         hostRules.typeKey("a", modifierFlags: .command)
@@ -1426,7 +1426,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let spacesRow = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
         XCTAssertTrue(spacesRow.waitForExistence(timeout: 8))
         spacesRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-        let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
+        let toggle = WorkspaceUITestSupport.element("bailey.settings.spacesEnabled", in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         toggle.click()
         app.typeKey("w", modifierFlags: .command)

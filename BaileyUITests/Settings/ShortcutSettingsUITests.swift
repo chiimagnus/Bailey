@@ -11,9 +11,9 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        searchShortcuts("toggle left panels", in: window)
+        searchShortcuts("toggle left panels", in: app)
         let row = shortcut("toggle-left-panels", in: window)
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
         let command = NSEvent.ModifierFlags.command.rawValue
@@ -57,7 +57,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        searchShortcuts("tab", in: window)
+        searchShortcuts("tab", in: app)
         let nextTab = shortcut("next-tab", in: window)
         let previousTab = shortcut("previous-tab", in: window)
         let recording = recorder(in: window)
@@ -123,7 +123,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(saved.contains("shortcuts.next-tab = \"control+a\""))
         XCTAssertTrue(saved.contains("shortcuts.previous-tab = \"control+0\""))
 
-        searchShortcuts("prvtb", in: window)
+        searchShortcuts("prvtb", in: app)
         XCTAssertTrue(previousTab.waitForExistence(timeout: 5))
         XCTAssertTrue(nextTab.waitForNonExistence(timeout: 5))
 
@@ -139,8 +139,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         let window = openShortcuts(in: app)
         let terminal = shortcut("new-terminal", in: window)
         let reopen = shortcut("restore-closed-item", in: window)
-        let query = window.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let query = WorkspaceUITestSupport.element("bailey.settings.shortcuts.search", in: app)
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
 
@@ -198,7 +198,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
         app.typeKey("j", modifierFlags: [.option, .command])
@@ -207,11 +207,11 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(commit.waitForExistence(timeout: 5))
         XCTAssertFalse(shortcut("diff-layout", in: window).exists)
 
-        searchShortcuts("File Manager", in: window)
+        searchShortcuts("File Manager", in: app)
         XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
         XCTAssertFalse(commit.exists)
 
-        searchShortcuts("git", in: window)
+        searchShortcuts("git", in: app)
         XCTAssertTrue(commit.waitForExistence(timeout: 5))
         XCTAssertFalse(shortcut("diff-layout", in: window).exists)
         XCTAssertEqual(try Data(contentsOf: config), initial)
@@ -231,7 +231,7 @@ final class ShortcutSettingsUITests: XCTestCase {
             ("Tabs", "restore-closed-item"), ("Layout", "toggle-left-panels"),
             ("Editor", "toggle-preview")
         ] {
-            searchShortcuts(category, in: window)
+            searchShortcuts(category, in: app)
             XCTAssertTrue(shortcut(command, in: window).waitForExistence(timeout: 5), category)
             XCTAssertTrue(window.staticTexts[category].exists, category)
             if command == "next-space" || command == "previous-space" {
@@ -260,14 +260,14 @@ final class ShortcutSettingsUITests: XCTestCase {
             ("save-file", "Save"), ("find", "Find…"), ("settings", "Settings…"),
         ]
         for (id, label) in fixedCommands {
-            searchShortcuts(id, in: window)
+            searchShortcuts(id, in: app)
             XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5), id)
             XCTAssertFalse(shortcut(id, in: window).exists, id)
             XCTAssertFalse(restoreShortcut(id, in: window).exists, id)
             XCTAssertFalse(window.staticTexts[label].exists, "A fixed command must not be a grayed-out row: \(label)")
         }
 
-        searchShortcuts("new terminal", in: window)
+        searchShortcuts("new terminal", in: app)
         let terminal = shortcut("new-terminal", in: window)
         XCTAssertTrue(terminal.waitForExistence(timeout: 5))
         XCTAssertTrue(terminal.isEnabled)
@@ -284,7 +284,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let window = openShortcuts(in: app)
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
         app.typeKey("1", modifierFlags: [.control])
@@ -308,7 +308,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let window = openShortcuts(in: app)
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
-        searchShortcuts("tab-positions", in: window)
+        searchShortcuts("tab-positions", in: app)
         let row = shortcut("tab-positions", in: window)
         assertValue("⌘1–9", of: row)
         row.click()
@@ -355,7 +355,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         )
         let window = openShortcuts(in: app)
         let original = try Data(contentsOf: config)
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
         app.typeKey(.forwardDelete, modifierFlags: [])
@@ -363,12 +363,12 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), original, "Key search never edits a binding.")
         keySearch.click()
 
-        searchShortcuts("show-files", in: window)
+        searchShortcuts("show-files", in: app)
         let action = shortcut("show-files", in: window)
         assertValue("⌃⌘U", of: action)
         app.typeKey(.delete, modifierFlags: [])
         XCTAssertEqual(try Data(contentsOf: config), original)
-        searchShortcuts("show-files", in: window)
+        searchShortcuts("show-files", in: app)
 
         action.click()
         assertValue("Press Shortcut", of: action)
@@ -417,7 +417,7 @@ final class ShortcutSettingsUITests: XCTestCase {
 
         let app = try launch()
         let settings = openShortcuts(in: app)
-        searchShortcuts("new terminal", in: settings)
+        searchShortcuts("new terminal", in: app)
         let terminal = shortcut("new-terminal", in: settings)
         terminal.click()
         XCTAssertTrue(recorder(in: settings).waitForExistence(timeout: 5), settings.debugDescription)
@@ -438,13 +438,13 @@ final class ShortcutSettingsUITests: XCTestCase {
         app.typeKey("j", modifierFlags: modifiers)
         XCTAssertTrue(tab.waitForExistence(timeout: 10), "The reconfigured native shortcut must open a terminal.")
         let reopenedSettings = openShortcuts(in: app)
-        searchShortcuts("new terminal", in: reopenedSettings)
+        searchShortcuts("new terminal", in: app)
         XCTAssertEqual(shortcut("new-terminal", in: reopenedSettings).value as? String, "⇧⌘J")
 
         WorkspaceUITestSupport.finishSession()
         let relaunched = try launch()
         let relaunchedSettings = openShortcuts(in: relaunched)
-        searchShortcuts("new terminal", in: relaunchedSettings)
+        searchShortcuts("new terminal", in: relaunched)
         XCTAssertEqual(shortcut("new-terminal", in: relaunchedSettings).value as? String, "⇧⌘J")
     }
 
@@ -557,7 +557,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(tab.waitForExistence(timeout: 10), "The actual Files focus uses the saved binding.")
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "unchanged")
         let window = openShortcuts(in: app)
-        searchShortcuts("new terminal", in: window)
+        searchShortcuts("new terminal", in: app)
         XCTAssertEqual(shortcut("new-terminal", in: window).value as? String, "⇧J")
         XCTAssertEqual(try String(contentsOf: configURL(in: fixture), encoding: .utf8),
                        #"shortcuts.new-terminal = "shift+j""# + "\n")
@@ -569,7 +569,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        searchShortcuts("next tab", in: window)
+        searchShortcuts("next tab", in: app)
         let nextTab = shortcut("next-tab", in: window)
         let recording = recorder(in: window)
         let config = configURL(in: fixture)
@@ -598,7 +598,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("shortcuts.next-tab",
             in: try String(contentsOf: config, encoding: .utf8)))
         let reopened = openShortcuts(in: app)
-        searchShortcuts("next tab", in: reopened)
+        searchShortcuts("next tab", in: app)
         XCTAssertEqual(shortcut("next-tab", in: reopened).value as? String, "⌘]")
     }
 
@@ -612,7 +612,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        searchShortcuts("tab", in: window)
+        searchShortcuts("tab", in: app)
         let nextTab = shortcut("next-tab", in: window)
         let previousTab = shortcut("previous-tab", in: window)
         XCTAssertEqual(nextTab.value as? String, "⌘]")
@@ -658,7 +658,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let window = openShortcuts(in: app)
         let nextTab = shortcut("next-tab", in: window)
         let previousTab = shortcut("previous-tab", in: window)
-        let search = searchShortcuts("next tab", in: window)
+        let search = searchShortcuts("next tab", in: app)
         XCTAssertTrue(nextTab.waitForExistence(timeout: 5))
         XCTAssertTrue(previousTab.waitForNonExistence(timeout: 5))
         let reset = restoreShortcut("next-tab", in: window)
@@ -702,11 +702,17 @@ final class ShortcutSettingsUITests: XCTestCase {
         let moved = window.frame
         XCTAssertEqual(moved.maxX, display.maxX - 12, accuracy: 22)
 
-        let textSearch = settings.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
-        let keySearch = settings.buttons["bailey.settings.shortcuts.keySearch"]
+        let textSearch = WorkspaceUITestSupport.element("bailey.settings.shortcuts.search", in: app)
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
+        let settingsTab = window.buttons["bailey.dock.settings"]
+        XCTAssertTrue(settingsTab.isHittable)
+        XCTAssertLessThan(settingsTab.frame.midX, textSearch.frame.midX)
+        XCTAssertLessThan(textSearch.frame.midX, keySearch.frame.midX)
         for control in [textSearch, keySearch] {
             XCTAssertTrue(control.isHittable)
             XCTAssertTrue(display.contains(control.frame))
+            XCTAssertEqual(control.frame.midY, settingsTab.frame.midY, accuracy: 2)
+            XCTAssertLessThan(control.frame.maxY, settings.frame.minY)
         }
     }
 
@@ -724,15 +730,15 @@ final class ShortcutSettingsUITests: XCTestCase {
         let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Shortcuts")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         XCTAssertTrue(keySearch.waitForExistence(timeout: 5), window.debugDescription)
         return window
     }
 
     @discardableResult
-    private func searchShortcuts(_ text: String, in window: XCUIElement) -> XCUIElement {
-        let field = window.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5), window.debugDescription)
+    private func searchShortcuts(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        let field = WorkspaceUITestSupport.element("bailey.settings.shortcuts.search", in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
         field.click()
         field.typeKey("a", modifierFlags: .command)
         field.typeText(text)

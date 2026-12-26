@@ -16,7 +16,7 @@ final class SettingsNavigationUITests: XCTestCase {
             app.typeKey(",", modifierFlags: .command)
             let window = WorkspaceUITestSupport.settingsContent(in: app)
             XCTAssertTrue(window.waitForExistence(timeout: 10))
-            XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "General")
+            XCTAssertEqual(window.label, "General")
             return window
         }
         func waitForButton(_ button: XCUIElement, enabled: Bool) {
@@ -202,12 +202,12 @@ final class SettingsNavigationUITests: XCTestCase {
                 CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
             ).click()
             XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value == %@", page),
-                object: WorkspaceUITestSupport.settingsPageTitle(in: window)
+                predicate: NSPredicate(format: "label == %@", page),
+                object: window
             )], timeout: 5) == .completed)
         }
 
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "General")
+        XCTAssertEqual(window.label, "General")
         XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
         XCTAssertTrue(window.popUpButtons["bailey.settings.monospaceFont"].exists)
         let hoverClose = window.descendants(matching: .any)["bailey.settings.showTabCloseOnHover"].firstMatch
@@ -307,7 +307,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "通用")
+        XCTAssertEqual(window.label, "通用")
         let sidebar = window.outlines.firstMatch
         // Native outline section headers appear in the AX hierarchy as
         // nested static text, but XCTest's typed outline query omits them.
@@ -349,7 +349,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         let window = WorkspaceUITestSupport.settingsContent(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "General")
+        XCTAssertEqual(window.label, "General")
         XCTAssertFalse(window.buttons["Reset to Defaults"].exists)
         XCTAssertEqual(try Data(contentsOf: config), original)
 
@@ -371,7 +371,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(afterFiles.contains(#"theme = "dark""#))
 
         choose("Shortcuts")
-        let query = window.descendants(matching: .any)["bailey.settings.shortcuts.search"].firstMatch
+        let query = WorkspaceUITestSupport.element("bailey.settings.shortcuts.search", in: app)
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         query.click()
         query.typeText("new terminal")
@@ -397,22 +397,24 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(main.frame, originalFrame)
         XCTAssertEqual(main.title, originalTitle)
 
-        let initial = XCTAttachment(screenshot: window.screenshot())
+        let initial = XCTAttachment(screenshot: main.screenshot())
         initial.name = "Settings navigation inside the Dock"
         initial.lifetime = .keepAlways
         add(initial)
 
-        let back = window.buttons["bailey.settings.back"]
-        let forward = window.buttons["bailey.settings.forward"]
+        let back = main.buttons["bailey.settings.back"]
+        let forward = main.buttons["bailey.settings.forward"]
         XCTAssertTrue(back.waitForExistence(timeout: 5), window.debugDescription)
         XCTAssertTrue(forward.exists)
-        let title = WorkspaceUITestSupport.settingsPageTitle(in: window)
-        XCTAssertEqual(title.value as? String, "General")
+        let settingsTab = main.buttons["bailey.dock.settings"]
+        XCTAssertTrue(settingsTab.exists)
+        XCTAssertEqual(back.frame.midY, settingsTab.frame.midY, accuracy: 2)
+        XCTAssertLessThan(back.frame.maxY, window.frame.minY)
+        XCTAssertEqual(window.label, "General")
         XCTAssertFalse(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
         XCTAssertEqual(back.frame.midY, forward.frame.midY, accuracy: 1)
         XCTAssertLessThan(back.frame.midX, forward.frame.midX)
-        XCTAssertLessThan(back.frame.midY - window.frame.minY, 36)
 
         let readerControl = window.sliders["Reading font size"].firstMatch
         let filesControl = window.textViews["Excluded file patterns"].firstMatch
@@ -421,14 +423,14 @@ final class SettingsNavigationUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
             row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
             let titleChanged = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value == %@", page), object: title
+                predicate: NSPredicate(format: "label == %@", page), object: window
             )
             XCTAssertEqual(XCTWaiter.wait(for: [titleChanged], timeout: 5), .completed)
         }
 
         choose("Markdown Preview")
         XCTAssertTrue(readerControl.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Markdown Preview")
+        XCTAssertEqual(window.label, "Markdown Preview")
         XCTAssertTrue(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
         choose("File Manager")
@@ -448,7 +450,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         XCTAssertEqual(app.windows.count, 1)
         XCTAssertEqual(main.buttons.matching(identifier: "bailey.dock.settings").count, 1)
-        XCTAssertEqual(title.value as? String, "Git", "Opening the visible settings tab must not change selection")
+        XCTAssertEqual(window.label, "Git", "Opening the visible settings tab must not change selection")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         XCTAssertTrue(main.exists)
@@ -456,7 +458,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Git", "Closing and reopening must preserve selection")
+        XCTAssertEqual(window.label, "Git", "Closing and reopening must preserve selection")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         app.typeKey("[", modifierFlags: .command)
@@ -465,7 +467,7 @@ final class SettingsNavigationUITests: XCTestCase {
         // without relying on XCTest's AppKit menu-bar hit testing.
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, "Git", "The workspace shortcut does not navigate hidden Settings")
+        XCTAssertEqual(window.label, "Git", "The workspace shortcut does not navigate hidden Settings")
         XCTAssertTrue(back.isEnabled, "Reopening the settings tab preserves its history")
         choose("General")
         let dark = if #available(macOS 27.0, *) {
@@ -501,8 +503,11 @@ final class SettingsNavigationUITests: XCTestCase {
         let row = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-        let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
+        let toggle = WorkspaceUITestSupport.element("bailey.settings.spacesEnabled", in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let settingsTab = app.windows.firstMatch.buttons["bailey.dock.settings"]
+        XCTAssertEqual(toggle.frame.midY, settingsTab.frame.midY, accuracy: 2)
+        XCTAssertLessThan(toggle.frame.maxY, settings.frame.minY)
         toggle.click()
         let indicator = WorkspaceUITestSupport.spacePicker(in: app)
         XCTAssertTrue(indicator.waitForExistence(timeout: 5))
@@ -519,7 +524,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(projectRow.label, "OverlayProject")
         XCTAssertFalse(settings.staticTexts["Current Space"].exists)
         XCTAssertFalse(settings.staticTexts["1 project"].exists)
-        settings.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
 
         toggle.click()
         XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
@@ -539,12 +544,12 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         let title = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", "Spaces"),
-            object: WorkspaceUITestSupport.settingsPageTitle(in: window)
+            predicate: NSPredicate(format: "label == %@", "Spaces"),
+            object: window
         )
         XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 6), .completed)
         XCTAssertFalse(window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Projects")).firstMatch.exists)
-        let toggle = window.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
+        let toggle = WorkspaceUITestSupport.element("bailey.settings.spacesEnabled", in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
         let initialShot = XCTAttachment(screenshot: window.screenshot())
@@ -565,7 +570,7 @@ final class SettingsNavigationUITests: XCTestCase {
                       "The detail page lists the projects in this Space: \(window.debugDescription)")
         XCTAssertFalse(window.buttons["Cancel"].exists)
         XCTAssertFalse(window.buttons["Save Space"].exists)
-        window.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
         let addSpace = window.buttons["bailey.settings.addSpace"]
         XCTAssertTrue(addSpace.waitForExistence(timeout: 5))
         addSpace.click()
@@ -591,7 +596,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         folder.click()
         XCTAssertEqual(icon.value as? String, "Folder")
-        window.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
         let rows = window.buttons.matching(identifier: "bailey.settings.spaceRow")
         let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Settings Space")).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 5), window.debugDescription)
@@ -631,7 +636,7 @@ final class SettingsNavigationUITests: XCTestCase {
         detailShot.name = "Native Space settings with no save or cancel"
         detailShot.lifetime = .keepAlways
         add(detailShot)
-        window.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
         let studio = rows.matching(NSPredicate(format: "label CONTAINS %@", "Studio")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 5), window.debugDescription)
         toggle.click()
@@ -668,7 +673,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(window.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
         XCTAssertFalse(delete.exists, "The default Space cannot be deleted")
         XCTAssertFalse(window.staticTexts["Current Space"].exists)
-        window.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
 
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         add.click()
@@ -676,7 +681,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         XCTAssertEqual(name.value as? String, "Dog")
         XCTAssertFalse(delete.exists, "An unedited draft is not a Space that needs deletion")
-        window.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertEqual(rows.count, 1)
 
@@ -702,7 +707,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: .command)
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertEqual(rows.count, 1)
-        XCTAssertFalse(window.buttons["bailey.settings.forward"].isEnabled)
+        XCTAssertFalse(app.windows.firstMatch.buttons["bailey.settings.forward"].isEnabled)
 
         app.typeKey("t", modifierFlags: [.command, .shift])
         let restored = rows.matching(NSPredicate(format: "label CONTAINS %@", "Dog Park")).firstMatch
@@ -755,7 +760,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let unbind = app.menuItems["Remove Shortcut"].firstMatch
         XCTAssertTrue(unbind.waitForExistence(timeout: 5))
         unbind.click()
-        settings.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
         verifyRestorationHint("Closes its projects.")
     }
 
@@ -783,7 +788,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Preview Space")
         app.typeKey(.return, modifierFlags: [])
-        settings.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.settings.back"].click()
 
         let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Preview Space")).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 8))
@@ -997,7 +1002,7 @@ final class SettingsNavigationUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed,
                        "Editing must save without leaving the input")
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "File Manager")
+        XCTAssertEqual(window.label, "File Manager")
         XCTAssertFalse(window.staticTexts["Changes are saved automatically."].exists)
         XCTAssertFalse(window.buttons["Done"].exists)
         field.typeKey("a", modifierFlags: .command)
@@ -1005,7 +1010,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey("x", modifierFlags: [])
         XCTAssertEqual(field.value as? String, "**/cache", "Escape must release the editor's keyboard focus")
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: window).value as? String, "File Manager")
+        XCTAssertEqual(window.label, "File Manager")
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/cache"))
         field.click()
         field.typeKey("a", modifierFlags: .command)
@@ -1120,7 +1125,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(git.waitForExistence(timeout: 5))
         git.click()
         app.typeKey(",", modifierFlags: .command)
-        XCTAssertEqual(WorkspaceUITestSupport.settingsPageTitle(in: settings).value as? String, "Git")
+        XCTAssertEqual(settings.label, "Git")
         XCTAssertEqual(tabs.count, 1)
         XCTAssertEqual(app.windows.count, 1)
 

@@ -675,7 +675,7 @@ final class DockWorkspaceModel {
     }
     var activeMember: DockItem? { member(in: activeGroup) }
 
-    private func member(in group: DockGroup?) -> DockItem? {
+    func member(in group: DockGroup?) -> DockItem? {
         guard let group, let item = group.selected,
               let id = item.compositionID, let composition = group.composition(id: id) else { return group?.selected }
         let presentation = compositionPresentation[id]
