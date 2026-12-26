@@ -1640,6 +1640,60 @@ final class WorkspaceRetentionUITests: XCTestCase {
         assertTerminalSelected()
     }
 
+    func testSharedDockNavigationUsesTheActiveBrowserHistory() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("first.html", text: """
+            <title>History origin</title><h1>First page</h1><a href="second.html">Open second page</a>
+            """)
+        _ = try fixture.file("second.html", text: """
+            <title>History destination</title><h1>Second page</h1><input aria-label="Second page input">
+            """)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("t", modifierFlags: .command)
+        let terminal = window.buttons["bailey.tab.terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        app.menuItems["New Browser Tab"].click()
+        let address = window.textFields["Search or enter website name"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.click()
+        address.typeText(first.absoluteString)
+        address.typeKey(.return, modifierFlags: [])
+        let webView = window.webViews.firstMatch
+        let link = webView.links["Open second page"]
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        let back = window.buttons["bailey.dock.history.back"]
+        let forward = window.buttons["bailey.dock.history.forward"]
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.dock.history.back").count, 1)
+        XCTAssertFalse(forward.isEnabled)
+        XCTAssertLessThan(forward.frame.maxX, address.frame.minX)
+        link.click()
+        let input = webView.textFields["Second page input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(back.isEnabled)
+        input.click()
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCTAssertTrue(forward.isEnabled)
+        forward.click()
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        back.click()
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        app.typeKey("]", modifierFlags: .command)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+
+        app.typeKey("1", modifierFlags: .control)
+        XCTAssertTrue(terminal.isSelected)
+        XCTAssertFalse(back.isEnabled)
+        XCTAssertFalse(forward.isEnabled)
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertTrue(terminal.isSelected, "Navigation must not switch outer tabs.")
+        app.typeKey("2", modifierFlags: .control)
+        XCTAssertTrue(input.waitForExistence(timeout: 8), "An inactive browser's history must not change.")
+        XCTAssertTrue(back.isEnabled)
+    }
+
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

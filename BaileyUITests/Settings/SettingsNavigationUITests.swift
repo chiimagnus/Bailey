@@ -474,6 +474,80 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(afterShortcut.contains(#"theme = "dark""#))
     }
 
+    func testContentNavigationCanBeHiddenWithoutLosingSettingsHistory() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            panel.font-size = 12
+            workspace.spaces-enabled = true
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        let main = app.windows.firstMatch
+        let back = main.buttons["bailey.dock.history.back"]
+        let forward = main.buttons["bailey.dock.history.forward"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "The Dock shows navigation even before opening Settings.")
+        XCTAssertTrue(forward.exists)
+        XCTAssertFalse(back.isEnabled)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsContent(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        func choose(_ name: String) {
+            let row = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", name)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.click()
+            XCTAssertEqual(settings.label, name)
+        }
+        choose("Git")
+        XCTAssertTrue(back.isEnabled)
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertEqual(settings.label, "General")
+        XCTAssertTrue(forward.isEnabled)
+
+        let toggle = settings.descendants(matching: .any)["bailey.settings.showContentNavigation"].firstMatch
+        func changeVisibility() throws {
+            let form = settings.scrollViews.containing(.any, identifier: toggle.identifier).firstMatch
+            XCTAssertTrue(form.waitForExistence(timeout: 5))
+            form.scroll(byDeltaX: 0, deltaY: -600)
+            try WorkspaceUITestSupport.clickVisible(toggle, in: main, viewport: form)
+        }
+        try changeVisibility()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(forward.exists)
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("workspace.show-content-navigation = false"))
+        let workspaceMenu = app.menuBarItems["Workspace"]
+        workspaceMenu.click()
+        XCTAssertFalse(workspaceMenu.menuItems["Go Back"].exists)
+        XCTAssertFalse(workspaceMenu.menuItems["Go Forward"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("]", modifierFlags: .command)
+        XCTAssertEqual(settings.label, "General", "A hidden menu command cannot consume its shortcut.")
+
+        try changeVisibility()
+        XCTAssertTrue(forward.waitForExistence(timeout: 5))
+        workspaceMenu.click()
+        let forwardItem = workspaceMenu.menuItems["Go Forward"]
+        XCTAssertTrue(forwardItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(forwardItem.isEnabled)
+        forwardItem.click()
+        XCTAssertEqual(settings.label, "Git")
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertEqual(settings.label, "General")
+        try changeVisibility()
+        XCTAssertTrue(forward.waitForNonExistence(timeout: 5))
+        choose("Spaces")
+        let defaultSpace = settings.buttons.matching(identifier: "bailey.settings.spaceRow").firstMatch
+        XCTAssertTrue(defaultSpace.waitForExistence(timeout: 5))
+        defaultSpace.click()
+        XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
+        let overview = settings.outlines.buttons["bailey.settings.spacesOverview"].firstMatch
+        XCTAssertTrue(overview.waitForExistence(timeout: 5))
+        overview.click()
+        XCTAssertTrue(defaultSpace.waitForExistence(timeout: 5), "The category can return to the list with history hidden.")
+    }
+
     func testSettingsTabTracksWindowLocalHistoryWithoutResizingTheWorkspace() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
@@ -491,13 +565,14 @@ final class SettingsNavigationUITests: XCTestCase {
         initial.lifetime = .keepAlways
         add(initial)
 
-        let back = main.buttons["bailey.settings.back"]
-        let forward = main.buttons["bailey.settings.forward"]
+        let back = main.buttons["bailey.dock.history.back"]
+        let forward = main.buttons["bailey.dock.history.forward"]
         XCTAssertTrue(back.waitForExistence(timeout: 5), window.debugDescription)
         XCTAssertTrue(forward.exists)
         let settingsTab = main.buttons["bailey.dock.settings"]
         XCTAssertTrue(settingsTab.exists)
         XCTAssertEqual(back.frame.midY, settingsTab.frame.midY, accuracy: 2)
+        XCTAssertLessThan(forward.frame.maxX, settingsTab.frame.minX)
         XCTAssertLessThan(back.frame.maxY, window.frame.minY)
         XCTAssertEqual(window.label, "General")
         XCTAssertFalse(back.isEnabled)
@@ -613,7 +688,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(projectRow.label, "OverlayProject")
         XCTAssertFalse(settings.staticTexts["Current Space"].exists)
         XCTAssertFalse(settings.staticTexts["1 project"].exists)
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
 
         toggle.click()
         XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
@@ -659,7 +734,7 @@ final class SettingsNavigationUITests: XCTestCase {
                       "The detail page lists the projects in this Space: \(window.debugDescription)")
         XCTAssertFalse(window.buttons["Cancel"].exists)
         XCTAssertFalse(window.buttons["Save Space"].exists)
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
         let addSpace = window.buttons["bailey.settings.addSpace"]
         XCTAssertTrue(addSpace.waitForExistence(timeout: 5))
         addSpace.click()
@@ -685,7 +760,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         folder.click()
         XCTAssertEqual(icon.value as? String, "Folder")
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
         let rows = window.buttons.matching(identifier: "bailey.settings.spaceRow")
         let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Settings Space")).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 5), window.debugDescription)
@@ -725,7 +800,7 @@ final class SettingsNavigationUITests: XCTestCase {
         detailShot.name = "Native Space settings with no save or cancel"
         detailShot.lifetime = .keepAlways
         add(detailShot)
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
         let studio = rows.matching(NSPredicate(format: "label CONTAINS %@", "Studio")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 5), window.debugDescription)
         toggle.click()
@@ -762,7 +837,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(window.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
         XCTAssertFalse(delete.exists, "The default Space cannot be deleted")
         XCTAssertFalse(window.staticTexts["Current Space"].exists)
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
 
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         add.click()
@@ -770,7 +845,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         XCTAssertEqual(name.value as? String, "Dog")
         XCTAssertFalse(delete.exists, "An unedited draft is not a Space that needs deletion")
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertEqual(rows.count, 1)
 
@@ -796,7 +871,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: .command)
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertEqual(rows.count, 1)
-        XCTAssertFalse(app.windows.firstMatch.buttons["bailey.settings.forward"].isEnabled)
+        XCTAssertFalse(app.windows.firstMatch.buttons["bailey.dock.history.forward"].isEnabled)
 
         app.typeKey("t", modifierFlags: [.command, .shift])
         let restored = rows.matching(NSPredicate(format: "label CONTAINS %@", "Dog Park")).firstMatch
@@ -849,7 +924,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let unbind = app.menuItems["Remove Shortcut"].firstMatch
         XCTAssertTrue(unbind.waitForExistence(timeout: 5))
         unbind.click()
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
         verifyRestorationHint("Closes its projects.")
     }
 
@@ -877,7 +952,7 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Preview Space")
         app.typeKey(.return, modifierFlags: [])
-        app.windows.firstMatch.buttons["bailey.settings.back"].click()
+        app.windows.firstMatch.buttons["bailey.dock.history.back"].click()
 
         let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Preview Space")).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 8))

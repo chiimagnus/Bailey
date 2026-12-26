@@ -286,6 +286,7 @@ final class AppSettings {
     }
 
     var showTabCloseOnHover: Bool { didSet { save() } }
+    var showContentNavigation: Bool { didSet { if showContentNavigation != oldValue { save() } } }
 
     var spacesEnabled: Bool {
         didSet { if spacesEnabled != oldValue { save() } }
@@ -443,6 +444,7 @@ final class AppSettings {
             toml[$0.configurationKey]?.bool == true
         })
         showTabCloseOnHover = toml["workspace.show-tab-close-on-hover"]?.bool ?? false
+        showContentNavigation = toml["workspace.show-content-navigation"]?.bool ?? true
         spacesEnabled = toml["workspace.spaces-enabled"]?.bool ?? false
         openWebLinksInDefaultBrowser = toml["browser.open-web-links-in-default-browser"]?.bool ?? true
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
@@ -609,6 +611,8 @@ final class AppSettings {
         section("Workspace and browser")
         setting("workspace.show-tab-close-on-hover", String(showTabCloseOnHover), "false",
                 "Replace the leading tab icon with a close button while hovered.")
+        setting("workspace.show-content-navigation", String(showContentNavigation), "true",
+                "Show Back and Forward in the Dock and enable their menu commands.")
         setting("workspace.spaces-enabled", String(spacesEnabled), "false", "Group projects into spaces.")
         setting("browser.open-web-links-in-default-browser", String(openWebLinksInDefaultBrowser), "true",
                 "False opens document web links in Bailey.")

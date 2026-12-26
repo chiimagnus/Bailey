@@ -219,6 +219,10 @@ private struct MainMenuActions {
         guard let owner = manager else { return nil }
         switch command {
         case .commandPalette: return { owner.toggleCommandPalette() }
+        case .navigateBack, .navigateForward:
+            let direction: DockHistoryDirection = command == .navigateBack ? .back : .forward
+            guard owner.canNavigateContent(direction, settings: settings) else { return nil }
+            return { owner.navigateContent(direction, settings: settings) }
         case .nextSpace, .previousSpace:
             guard settings.spacesEnabled, owner.spaces.count >= 2 else { return nil }
             return { owner.selectAdjacentSpace(backward: command == .previousSpace) }
@@ -520,6 +524,16 @@ private struct BaileyCommands: Commands {
             }
             .keyboardShortcut(menuShortcut(.commandPalette))
             .disabled(!actions.enabled(.commandPalette))
+
+            if settings.showContentNavigation {
+                Divider()
+                ForEach(DockHistoryDirection.allCases, id: \.self) { direction in
+                    let command = direction.command
+                    Button(String(localized: command.title)) { actions.run(command) }
+                        .keyboardShortcut(menuShortcut(command))
+                        .disabled(!actions.enabled(command))
+                }
+            }
 
             Divider()
 

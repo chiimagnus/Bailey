@@ -12,6 +12,20 @@ enum ToolPanel {
     case git
 }
 
+enum DockHistoryDirection: String, CaseIterable {
+    case back, forward
+
+    var command: ShortcutCommand { self == .back ? .navigateBack : .navigateForward }
+}
+
+@MainActor
+protocol DockHistoryNavigating: AnyObject {
+    var canGoBack: Bool { get }
+    var canGoForward: Bool { get }
+    func goBack()
+    func goForward()
+}
+
 @MainActor
 struct DockInputScope {
     private weak var manager: WorkspaceWindowModel?
@@ -1591,6 +1605,26 @@ final class WorkspaceWindowModel {
         project.selectPanel(item, extending: change)
         if requestsStackInput, project.dock.activeGroup?.selected == item {
             requestDockToolFocus(in: project)
+        }
+    }
+
+    private var contentHistory: (any DockHistoryNavigating)? {
+        guard !isClosed, !workspaceInputCovered, window?.attachedSheet == nil,
+              dialogs.sheet == nil, dialogs.notice == nil else { return nil }
+        if isSettingsActive { return settingsPresentation }
+        return selectedBrowser
+    }
+
+    func canNavigateContent(_ direction: DockHistoryDirection, settings: AppSettings = .shared) -> Bool {
+        guard settings.showContentNavigation, let contentHistory else { return false }
+        return direction == .back ? contentHistory.canGoBack : contentHistory.canGoForward
+    }
+
+    func navigateContent(_ direction: DockHistoryDirection, settings: AppSettings = .shared) {
+        guard settings.showContentNavigation, let contentHistory else { return }
+        switch direction {
+        case .back: if contentHistory.canGoBack { contentHistory.goBack() }
+        case .forward: if contentHistory.canGoForward { contentHistory.goForward() }
         }
     }
 

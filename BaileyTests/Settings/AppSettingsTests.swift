@@ -27,6 +27,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# theme = \"system\""))
         XCTAssertTrue(source.contains("# app-icon = \"default\""))
         XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
+        XCTAssertTrue(source.contains("# workspace.show-content-navigation = true"))
         XCTAssertTrue(source.contains("# git.smart-scroll = true"))
         XCTAssertFalse(source.contains("files.auto-collapse-previous-project"))
         XCTAssertTrue(source.contains("# files.project-collapse-scope = \"previous\""))
@@ -526,6 +527,25 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(saved.contains("toolbar.visibility"))
         XCTAssertEqual(AppSettings(configURL: configURL).gitViewMode, .list)
         XCTAssertEqual(AppSettings(configURL: configURL).panelFontSize, 15)
+    }
+
+    func testContentNavigationVisibilityPreservesCustomShortcutsAcrossReload() throws {
+        let settings = AppSettings(configURL: configURL)
+        let binding = try XCTUnwrap(ShortcutBinding(configValue: "control+command+j"))
+        XCTAssertTrue(settings.showContentNavigation)
+        try settings.setShortcut(binding, for: .navigateBack)
+        settings.showContentNavigation = false
+        let hidden = AppSettings(configURL: configURL)
+        XCTAssertFalse(hidden.showContentNavigation)
+        XCTAssertEqual(hidden.shortcutBinding(for: .navigateBack), binding)
+        XCTAssertFalse(ShortcutSettingsEntry.entries(in: hidden).contains {
+            $0.command == .navigateBack || $0.command == .navigateForward
+        })
+        hidden.showContentNavigation = true
+        let restored = AppSettings(configURL: configURL)
+        XCTAssertTrue(restored.showContentNavigation)
+        XCTAssertEqual(ShortcutSettingsEntry.entries(in: restored).first { $0.command == .navigateBack }?.binding,
+                       binding)
     }
 
     func testIndependentFontSizesUseUnifiedDefaultAndRoundTrip() throws {

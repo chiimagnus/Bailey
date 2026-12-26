@@ -182,6 +182,9 @@ struct GeneralSettingsSections: View {
             Toggle(String(localized: "Show tab close button on hover", table: "Settings"),
                    isOn: $settings.showTabCloseOnHover)
                 .accessibilityIdentifier("bailey.settings.showTabCloseOnHover")
+            Toggle(String(localized: "Show content navigation in the Dock", table: "Settings"),
+                   isOn: $settings.showContentNavigation)
+                .accessibilityIdentifier("bailey.settings.showContentNavigation")
         }
 
         Section(String(localized: "Links", table: "Settings")) {

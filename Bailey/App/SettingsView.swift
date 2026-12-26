@@ -58,7 +58,7 @@ enum SettingsPage: Hashable, Identifiable {
 }
 
 @Observable
-final class SettingsPresentation {
+final class SettingsPresentation: DockHistoryNavigating {
     private var visits: [SettingsPage] = [.general]
     private var visitIndex = 0
     var excludedFilesDraft = SettingsRuleDraft()
@@ -102,29 +102,21 @@ struct SettingsDockControls: View {
     let availableWidth: CGFloat
     let activate: () -> Bool
 
-    private var inlineSearchWidth: CGFloat { 266 * metrics.scale }
+    private var inlineSearchWidth: CGFloat { 210 * metrics.scale }
     private var compactSearch: Bool { availableWidth < inlineSearchWidth }
 
     var width: CGFloat {
-        let navigation = 2 * metrics.itemHeight + metrics.itemSpacing
         let desired: CGFloat
         switch presentation.selectedPage.category {
-        case .spaces: desired = navigation + metrics.itemSpacing + 44 * metrics.scale
-        case .shortcuts: desired = compactSearch ? 4 * metrics.itemHeight + 3 * metrics.itemSpacing : inlineSearchWidth
-        default: desired = navigation
+        case .spaces: desired = 44 * metrics.scale
+        case .shortcuts: desired = compactSearch ? 2 * metrics.itemHeight + metrics.itemSpacing : inlineSearchWidth
+        default: desired = 0
         }
-        return min(availableWidth, desired)
+        return availableWidth >= desired ? desired : 0
     }
 
     var body: some View {
         HStack(spacing: metrics.itemSpacing) {
-            navigationButton(String(localized: "Back", table: "Settings"), icon: "chevron.left",
-                             identifier: "bailey.settings.back", action: presentation.goBack)
-                .disabled(!presentation.canGoBack)
-            navigationButton(String(localized: "Forward", table: "Settings"), icon: "chevron.right",
-                             identifier: "bailey.settings.forward", action: presentation.goForward)
-                .disabled(!presentation.canGoForward)
-
             switch presentation.selectedPage.category {
             case .spaces:
                 let settings = AppSettings.shared
@@ -149,14 +141,6 @@ struct SettingsDockControls: View {
         .contentShape(Rectangle())
     }
 
-    private func navigationButton(_ title: String, icon: String,
-                                  identifier: String, action: @escaping () -> Void) -> some View {
-        ChromeIconButton(systemImage: icon, tooltip: title, fontSize: 10, fontWeight: .semibold) {
-            if activate() { action() }
-        }
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(identifier)
-    }
 }
 
 struct SettingsView: View {
@@ -371,8 +355,22 @@ struct SettingsView: View {
     }
 
     private func sidebarRow(_ page: SettingsPage) -> some View {
-        DockSidebarRow(title: page.title, icon: page.icon)
-            .tag(page)
+        let row = DockSidebarRow(title: page.title, icon: page.icon)
+        return Group {
+            if page == .spaces, selectedPage.spaceTarget != nil {
+                Button {
+                    presentation.navigate(to: .spaces)
+                } label: {
+                    row.frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("bailey.settings.spacesOverview")
+            } else {
+                row
+            }
+        }
+        .tag(page)
     }
 
     private var portForwardingSettings: some View {

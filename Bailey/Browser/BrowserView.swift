@@ -310,7 +310,7 @@ final class BrowserWebView: WKWebView {
 /// preserves page state, history, forms, and scroll position.
 @MainActor
 @Observable
-final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
+final class BrowserTab: NSObject, Identifiable, DockHistoryNavigating, WKNavigationDelegate, WKUIDelegate {
     enum InitialFocus {
         case addressBar
         case webContent
@@ -1121,18 +1121,6 @@ struct BrowserView: View {
     private var toolbar: some View {
         HStack(spacing: 10) {
             HStack(spacing: 2) {
-                toolbarButton(
-                    "chevron.left",
-                    help: String(localized: "Back", table: "Browser"),
-                    disabled: !browser.canGoBack,
-                    action: browser.goBack
-                )
-                toolbarButton(
-                    "chevron.right",
-                    help: String(localized: "Forward", table: "Browser"),
-                    disabled: !browser.canGoForward,
-                    action: browser.goForward
-                )
                 toolbarButton(
                     browser.isLoading ? "xmark" : "arrow.clockwise",
                     help: browser.isLoading

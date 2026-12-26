@@ -901,7 +901,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
 
         let presentation = manager.settingsPresentation
         let content = try await mounted("bailey.settings.content")
-        let back = try await mounted("bailey.settings.back")
+        let back = try await mounted("bailey.dock.history.back")
         let tab = try await mounted("bailey.dock.settings")
         XCTAssertEqual(try frame(back).midY, try frame(tab).midY, accuracy: 2)
         XCTAssertGreaterThan(try frame(back).minY, try frame(content).maxY)
@@ -993,11 +993,11 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let dock = manager.activeTabWorkspace.dock
         XCTAssertTrue(dock.compose(.settings, with: .plugins))
         dock.select(.settings)
-        _ = try await mounted("bailey.settings.back")
+        _ = try await mounted("bailey.dock.history.back")
         XCTAssertNil(element("bailey.plugins.openFilters", in: host))
         dock.select(.plugins)
         _ = try await mounted("bailey.plugins.openFilters")
-        XCTAssertNil(element("bailey.settings.back", in: host))
+        XCTAssertNotNil(element("bailey.dock.history.back", in: host), "The shared controls stay in the window chrome")
     }
 
     func testDisplayedTabExposesRealAccessibilitySelection() async throws {

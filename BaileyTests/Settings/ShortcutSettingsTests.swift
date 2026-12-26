@@ -28,7 +28,7 @@ final class ShortcutSettingsTests: XCTestCase {
 
     func testShortcutRowsKeepTheirDisplayGroupsWithoutRestrictingSearch() {
         let groups: [(String, [ShortcutCommand])] = [
-            ("workspace", [.pluginCenter, .commandPalette]),
+            ("workspace", [.pluginCenter, .commandPalette, .navigateBack, .navigateForward]),
             ("space", [.nextSpace, .previousSpace, .spacePosition1]),
             ("project", [.addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject, .projectPosition1]),
             ("tabs", [.restoreClosedItem, .nextTab, .previousTab, .tabPosition1]),

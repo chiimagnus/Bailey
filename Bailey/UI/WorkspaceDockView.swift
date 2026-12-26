@@ -577,7 +577,9 @@ private struct DockTreeView: View {
             let spacing = metrics.itemSpacing
             let buttonSlot = metrics.itemHeight + spacing
             let nativeReserve = manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve
+            let showsContentNavigation = AppSettings.shared.showContentNavigation
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
+                + (showsContentNavigation ? 2 * buttonSlot : 0)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
             let compositions = compositionPlacements(in: visiblePanes, dock: project.dock)
             let tools = toolPlacements(in: layout, dock: project.dock, compositions: compositions)
@@ -677,11 +679,18 @@ private struct DockTreeView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if !leftGroups.isEmpty {
-                    sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
-                        .padding(.leading, nativeReserve + spacing)
-                        .padding(.top, spacing)
+                HStack(spacing: spacing) {
+                    if !leftGroups.isEmpty {
+                        sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
+                    }
+                    if showsContentNavigation {
+                        ForEach(DockHistoryDirection.allCases, id: \.self) { direction in
+                            historyButton(direction)
+                        }
+                    }
                 }
+                .padding(.leading, nativeReserve + spacing)
+                .padding(.top, spacing)
             }
             .overlay(alignment: .topTrailing) {
                 if !rightGroups.isEmpty {
@@ -829,6 +838,22 @@ private struct DockTreeView: View {
         }
         .accessibilityLabel(title)
         .accessibilityIdentifier("bailey.dock.sidebar.\(side.rawValue)")
+        .onHover { manager.attachedWindow?.isMovable = !$0 }
+        .onDisappear { manager.attachedWindow?.isMovable = true }
+    }
+
+    private func historyButton(_ direction: DockHistoryDirection) -> some View {
+        let command = direction.command
+        let title = String(localized: command.title)
+        return ChromeIconButton(systemImage: direction == .back ? "chevron.left" : "chevron.right",
+                                tooltip: title, fontSize: 10, fontWeight: .semibold,
+                                shortcut: AppSettings.shared.shortcutBinding(for: command)) {
+            guard manager.attachedWindow?.isKeyWindow == true else { return }
+            manager.navigateContent(direction)
+        }
+        .disabled(!manager.canNavigateContent(direction))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("bailey.dock.history.\(direction.rawValue)")
         .onHover { manager.attachedWindow?.isMovable = !$0 }
         .onDisappear { manager.attachedWindow?.isMovable = true }
     }
