@@ -585,7 +585,7 @@ final class AppIdentityTests: XCTestCase {
         ] {
             let localized = String(localized: String.LocalizationValue(title), table: "Interface")
             let item = try XCTUnwrap(tabs.items.first { $0.title == localized })
-            XCTAssertEqual(command.defaultBinding, ShortcutBinding(key: key, modifiers: .command))
+            XCTAssertEqual(command.defaultBinding, ShortcutBinding(key: key, modifiers: .control))
             XCTAssertTrue(item.keyEquivalent.isEmpty, "Without a focused workspace, the tab shortcut is not registered.")
             XCTAssertFalse(item.isEnabled)
         }

@@ -43,9 +43,9 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertTrue(source.contains("# shortcuts.\(command.configurationKey) = "),
                           "The reference must document every configurable shortcut")
         }
-        XCTAssertTrue(source.contains("# shortcuts.tab-positions = \"command\""))
+        XCTAssertTrue(source.contains("# shortcuts.tab-positions = \"control\""))
         XCTAssertTrue(source.contains("# shortcuts.project-positions = \"option+command\""))
-        XCTAssertTrue(source.contains("# shortcuts.space-positions = \"control\""))
+        XCTAssertTrue(source.contains("# shortcuts.space-positions = \"control+shift\""))
         XCTAssertFalse(source.contains("# shortcuts.tab-position-1 = "))
         XCTAssertTrue(source.contains("# shortcuts.next-space = false"))
         XCTAssertTrue(source.contains("# shortcuts.previous-space = false"))

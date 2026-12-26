@@ -233,7 +233,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9:
-            ShortcutBinding(key: Character(positionLabel), modifiers: .control)
+            ShortcutBinding(key: Character(positionLabel), modifiers: [.control, .shift])
         case .projectPosition1, .projectPosition2, .projectPosition3,
              .projectPosition4, .projectPosition5, .projectPosition6,
              .projectPosition7, .projectPosition8, .projectPosition9:
@@ -241,7 +241,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .tabPosition1, .tabPosition2, .tabPosition3,
              .tabPosition4, .tabPosition5, .tabPosition6,
              .tabPosition7, .tabPosition8, .tabPosition9:
-            ShortcutBinding(key: Character(positionLabel), modifiers: .command)
+            ShortcutBinding(key: Character(positionLabel), modifiers: .control)
         case .newFile: ShortcutBinding(key: "n", modifiers: .command)
         case .newFolder: ShortcutBinding(key: "n", modifiers: [.command, .option])
         case .openFile: ShortcutBinding(key: "o", modifiers: .command)
@@ -262,8 +262,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .addProjects: ShortcutBinding(key: "a", modifiers: [.command, .shift])
         case .nextProject: ShortcutBinding(key: "]", modifiers: [.command, .option])
         case .previousProject: ShortcutBinding(key: "[", modifiers: [.command, .option])
-        case .nextTab: ShortcutBinding(key: "]", modifiers: .command)
-        case .previousTab: ShortcutBinding(key: "[", modifiers: .command)
+        case .nextTab: ShortcutBinding(key: "]", modifiers: .control)
+        case .previousTab: ShortcutBinding(key: "[", modifiers: .control)
         case .togglePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift])
         case .sideBySidePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift, .option])
         case .commit: ShortcutBinding(key: KeyEquivalent.return.character, modifiers: .command)
@@ -584,8 +584,8 @@ struct ShortcutBinding: Equatable {
         switch modifiers {
         case .command:
             // Edit, image duplication, native find/spelling, window lifetime,
-            // Tab navigation and Help. No rich-text formatting menu in Bailey.
-            return "acdeghmqvwxz.;[]`?".contains(key)
+            // and Help. No rich-text formatting menu in Bailey.
+            return "acdeghmqvwxz.;`?".contains(key)
         case [.option, .command]:
             // Native app/window variants, including the Close Other Tabs alternate.
             return "hmqw".contains(key)

@@ -394,6 +394,11 @@ final class KeyboardShortcutsTests: XCTestCase {
 
     func testFunctionKeysAndKeypadMultiplyCanBeAssignedWithoutStealingTextInput() throws {
         let settings = load()
+        let multiply = try XCTUnwrap(ShortcutBinding(configValue: "control+*"))
+        XCTAssertThrowsError(try settings.setShortcut(multiply, for: .newWindow)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.spacePosition8))
+        }
+        try settings.setShortcut(nil, for: .spacePosition1)
         for wire in ["f8", "f20", "control+*", "control+help"] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             try settings.setShortcut(binding, for: .newWindow)
@@ -849,7 +854,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.restoreClosedItem, "t", [.shift, .command]),
             (.addProjects, "a", [.shift, .command]),
             (.nextProject, "]", [.option, .command]), (.previousProject, "[", [.option, .command]),
-            (.nextTab, "]", .command), (.previousTab, "[", .command),
+            (.nextTab, "]", .control), (.previousTab, "[", .control),
             (.showFiles, "e", [.shift, .command]), (.showGit, "g", [.shift, .command]),
             (.newFile, "n", .command), (.newFolder, "n", [.option, .command]),
             (.openFile, "o", .command), (.stageAll, "y", [.shift, .command]),
@@ -866,7 +871,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.zoomIn, "+", .command), (.zoomOut, "-", .command), (.resetZoom, "0", .command),
         ]
         let positions: [(ShortcutCommand.PositionFamily, EventModifiers)] = [
-            (.space, .control), (.project, [.option, .command]), (.tab, .command),
+            (.space, [.control, .shift]), (.project, [.option, .command]), (.tab, .control),
         ]
         var nativeDefaults = evidence
         for (family, modifiers) in positions {
@@ -1007,7 +1012,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         let reloaded = load()
         for index in 0..<9 {
             XCTAssertEqual(reloaded.positionShortcut(.project, at: index)?.keycaps, ["⌃", "⌘", String(index + 1)])
-            XCTAssertEqual(reloaded.positionShortcut(.space, at: index)?.keycaps, ["⌃", String(index + 1)])
+            XCTAssertEqual(reloaded.positionShortcut(.space, at: index)?.keycaps, ["⌃", "⇧", String(index + 1)])
             XCTAssertNil(reloaded.positionShortcut(.tab, at: index))
         }
         XCTAssertNil(reloaded.positionShortcut(.tab, at: 9))
@@ -1019,13 +1024,13 @@ final class KeyboardShortcutsTests: XCTestCase {
         try reloaded.resetShortcut(for: projectOne)
         try reloaded.resetShortcut(for: tabNine)
         XCTAssertEqual(load().positionShortcut(.project, at: 0)?.keycaps, ["⌥", "⌘", "1"])
-        XCTAssertEqual(load().positionShortcut(.tab, at: 8)?.keycaps, ["⌘", "9"])
+        XCTAssertEqual(load().positionShortcut(.tab, at: 8)?.keycaps, ["⌃", "9"])
     }
 
     func testPositionDefaultsHaveARealOwnerAndDigitsAreReusableWhenReleased() throws {
         let settings = load()
         for (owner, wire) in [
-            (ShortcutCommand.tabPosition1, "command+1"),
+            (ShortcutCommand.tabPosition1, "control+1"),
             (.projectPosition2, "option+command+2"),
         ] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
@@ -1051,7 +1056,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertNil(load().shortcut(for: .spacePosition1))
         try settings.setShortcut(builtInControlDigit, for: .newWindow)
         XCTAssertNil(load().shortcut(for: .newWindow))
-        XCTAssertEqual(load().shortcut(for: .newWindow, allowingScopedOverrides: true)?.keycaps, ["⌃", "1"])
+        XCTAssertEqual(load().shortcut(for: .newWindow, allowingScopedOverrides: true)?.keycaps, ["⌃", "⇧", "1"])
         XCTAssertThrowsError(try settings.resetShortcut(for: .spacePosition1)) {
             XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newWindow))
         }
@@ -1401,8 +1406,8 @@ final class KeyboardShortcutsTests: XCTestCase {
     func testNativeMenuStillDispatchesTheBuiltInControlNumber() throws {
         let settings = load()
         var calls = 0
-        let menu = NSHostingMenu(rootView: Button("Space 1") { calls += 1 }
-            .keyboardShortcut(settings.positionShortcut(.space, at: 0)))
+        let menu = NSHostingMenu(rootView: Button("Tab 1") { calls += 1 }
+            .keyboardShortcut(settings.positionShortcut(.tab, at: 0)))
         menu.update()
         let item = try XCTUnwrap(menu.items.first)
         XCTAssertEqual(item.keyEquivalent, "1")

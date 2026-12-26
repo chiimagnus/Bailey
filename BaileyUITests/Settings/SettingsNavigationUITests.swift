@@ -550,7 +550,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(window.label, "Git", "Closing and reopening must preserve selection")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
-        app.typeKey("[", modifierFlags: .command)
+        app.typeKey("[", modifierFlags: .control)
 
         // The same native Settings command can be invoked by its key equivalent
         // without relying on XCTest's AppKit menu-bar hit testing.

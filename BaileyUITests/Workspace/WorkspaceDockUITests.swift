@@ -30,23 +30,23 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(plugins.waitForExistence(timeout: 5))
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5), "Both tools must share the terminal's tab strip.")
 
-        app.typeKey("[", modifierFlags: .command)
+        app.typeKey("[", modifierFlags: .control)
         waitForSelection(settingsTab)
         XCTAssertEqual(settings.label, "Git")
         XCTAssertTrue(plugins.waitForNonExistence(timeout: 5))
-        app.typeKey("]", modifierFlags: .command)
+        app.typeKey("]", modifierFlags: .control)
         waitForSelection(pluginsTab)
         XCTAssertTrue(plugins.exists)
 
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: .control)
         waitForSelection(terminalTab)
         let order = [settingsTab, pluginsTab, terminalTab].sorted { $0.frame.midX < $1.frame.midX }
         let start = try XCTUnwrap(order.firstIndex(of: terminalTab))
         for offset in 1...order.count {
-            app.typeKey("]", modifierFlags: .command)
+            app.typeKey("]", modifierFlags: .control)
             waitForSelection(order[(start + offset) % order.count])
         }
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: .control)
         waitForSelection(terminalTab)
 
         app.typeKey("p", modifierFlags: .command)
@@ -65,7 +65,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let other = app.windows.containing(.button, identifier: "bailey.blankTab.addProject").firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 8))
         XCTAssertNotEqual(other.identifier, window.identifier)
-        app.typeKey("]", modifierFlags: .command)
+        app.typeKey("]", modifierFlags: .control)
         XCTAssertTrue(other.buttons["bailey.blankTab.addProject"].exists)
         XCTAssertTrue(pluginsTab.isSelected, "The foreground window cannot advance tabs in the background window.")
     }
@@ -209,7 +209,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(header.value as? String, "Collapsed")
         try WorkspaceUITestSupport.visibleDockTabPoint(stack, id: "bailey.dock.composition", in: window).click()
         XCTAssertEqual(header.value as? String, "Collapsed", "Reselecting the active stack must not steal Files input")
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: .control)
         let restoredByCommand = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             header.value as? String == "Expanded"
         }, object: nil)
@@ -1487,7 +1487,7 @@ final class WorkspaceDockUITests: XCTestCase {
         for file in files {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).exists)
         }
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: .control)
         panel.click()
         panel.menuItems["Tabs"].hover()
         XCTAssertTrue(menu.menuItems[files[0].lastPathComponent].exists)
@@ -1620,7 +1620,7 @@ final class WorkspaceDockUITests: XCTestCase {
         reopened.menuItems[files[0].lastPathComponent].click()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[0], in: window).isSelected,
                       "A pinned menu entry must still select its real tab")
-        app.typeKey("2", modifierFlags: .command)
+        app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[1], in: window).isSelected,
                       "Command-2 must retain the native tab shortcut after tracking ends")
         for (index, file) in files.enumerated() {
@@ -2573,15 +2573,15 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed)
         }
         waitForSource(secondSource)
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: .control)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource)
         app.typeKey("1", modifierFlags: [.control, .command])
         waitForSource(firstSource)
-        app.typeKey("2", modifierFlags: .command)
+        app.typeKey("2", modifierFlags: .control)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, firstSource)
         app.typeKey("2", modifierFlags: [.control, .command])
         waitForSource(secondSource)
-        app.typeKey("[", modifierFlags: .command)
+        app.typeKey("[", modifierFlags: .control)
         waitForSource(firstSource)
 
         let workspace = app.menuBarItems["Workspace"]

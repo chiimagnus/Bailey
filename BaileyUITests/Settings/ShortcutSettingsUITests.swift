@@ -348,11 +348,11 @@ final class ShortcutSettingsUITests: XCTestCase {
         let keySearch = app.windows.firstMatch.buttons["bailey.settings.shortcuts.keySearch"]
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
-        app.typeKey("1", modifierFlags: [.control])
-        assertValue("⌃1", of: keySearch)
+        app.typeKey("1", modifierFlags: [.control, .shift])
+        assertValue("⌃⇧1", of: keySearch)
         let family = shortcut("space-positions", in: window)
         XCTAssertTrue(family.waitForExistence(timeout: 5))
-        XCTAssertEqual(family.value as? String, "⌃1–9")
+        XCTAssertEqual(family.value as? String, "⌃⇧1–9")
         XCTAssertFalse(shortcut("space-position-1", in: window).exists)
         XCTAssertFalse(shortcut("space-position-2", in: window).exists)
         XCTAssertFalse(shortcut("next-space", in: window).exists)
@@ -371,7 +371,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let initial = try Data(contentsOf: config)
         searchShortcuts("tab-positions", in: app)
         let row = shortcut("tab-positions", in: window)
-        assertValue("⌘1–9", of: row)
+        assertValue("⌃1–9", of: row)
         row.click()
         assertValue("Press Modifiers", of: row)
         let command = NSEvent.ModifierFlags.command.rawValue
@@ -397,7 +397,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
             .contains("shortcuts.tab-positions = \"control+command\""))
         restoreShortcut("tab-positions", in: window).click()
-        assertValue("⌘1–9", of: row)
+        assertValue("⌃1–9", of: row)
         row.click()
         assertValue("Press Modifiers", of: row)
         app.typeKey(.delete, modifierFlags: [])
@@ -660,7 +660,7 @@ final class ShortcutSettingsUITests: XCTestCase {
             in: try String(contentsOf: config, encoding: .utf8)))
         let reopened = openShortcuts(in: app)
         searchShortcuts("next tab", in: app)
-        XCTAssertEqual(shortcut("next-tab", in: reopened).value as? String, "⌘]")
+        XCTAssertEqual(shortcut("next-tab", in: reopened).value as? String, "⌃]")
     }
 
     func testManualConflictsStayVisibleAndCanBeResolvedByRowActions() throws {
@@ -676,8 +676,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         searchShortcuts("tab", in: app)
         let nextTab = shortcut("next-tab", in: window)
         let previousTab = shortcut("previous-tab", in: window)
-        XCTAssertEqual(nextTab.value as? String, "⌘]")
-        XCTAssertEqual(previousTab.value as? String, "⌘[")
+        XCTAssertEqual(nextTab.value as? String, "⌃]")
+        XCTAssertEqual(previousTab.value as? String, "⌃[")
         let issues = window.staticTexts.matching(identifier: "bailey.settings.shortcuts.issue")
         XCTAssertEqual(issues.count, 2)
 
@@ -699,7 +699,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(resetNext.isEnabled)
         resetNext.click()
         XCTAssertFalse(resetNext.isEnabled)
-        XCTAssertEqual(nextTab.value as? String, "⌘]")
+        XCTAssertEqual(nextTab.value as? String, "⌃]")
         XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("shortcuts.next-tab",
             in: try String(contentsOf: configURL(in: fixture), encoding: .utf8)))
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
@@ -727,7 +727,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(reset.label, "Restore the default shortcut for Next Tab")
         XCTAssertTrue(reset.isHittable)
         XCTAssertTrue(reset.isEnabled, "An inactive stored override must be removable.")
-        XCTAssertEqual(nextTab.value as? String, "⌘]", "A bare key falls back before any reset.")
+        XCTAssertEqual(nextTab.value as? String, "⌃]", "A bare key falls back before any reset.")
         let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
         XCTAssertTrue(issue.waitForExistence(timeout: 5))
         XCTAssertTrue((issue.value as? String ?? issue.label).contains("using the default shortcut"))
@@ -741,7 +741,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(recorder(in: window).waitForNonExistence(timeout: 5))
         XCTAssertEqual(search.value as? String, "next tab")
         XCTAssertFalse(reset.isEnabled)
-        XCTAssertEqual(nextTab.value as? String, "⌘]")
+        XCTAssertEqual(nextTab.value as? String, "⌃]")
         XCTAssertFalse(issue.exists)
         XCTAssertFalse(previousTab.exists)
         let saved = try String(contentsOf: config, encoding: .utf8)
