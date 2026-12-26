@@ -548,6 +548,44 @@ final class AppSettingsTests: XCTestCase {
                        binding)
     }
 
+    func testSettingsHistoryMenusKeepRepeatedVisitsDistinctAndRejectPrunedVisits() throws {
+        let space = WorkspaceApplication.SpaceSettingsTarget(window: UUID(), space: UUID())
+        let presentation = SettingsPresentation { $0 == space ? "验证空间" : nil }
+        XCTAssertTrue(presentation.historyEntries(.back).isEmpty)
+        XCTAssertTrue(presentation.historyEntries(.forward).isEmpty)
+        presentation.navigate(to: .git)
+        presentation.navigate(to: .general)
+        presentation.openSpace(space)
+        presentation.navigate(to: .terminal)
+
+        let back = presentation.historyEntries(.back)
+        XCTAssertEqual(back.map(\.title),
+                       ["验证空间", SettingsPage.spaces.title, SettingsPage.general.title,
+                        SettingsPage.git.title, SettingsPage.general.title])
+        try XCTUnwrap(back.last).navigate()
+        XCTAssertEqual(presentation.selectedPage, .general)
+        XCTAssertFalse(presentation.canGoBack)
+        XCTAssertEqual(presentation.historyEntries(.forward).map(\.title),
+                       [SettingsPage.git.title, SettingsPage.general.title, SettingsPage.spaces.title,
+                        "验证空间", SettingsPage.terminal.title])
+
+        try XCTUnwrap(back.first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .space(space))
+        presentation.forgetSpace(space)
+        XCTAssertEqual(presentation.selectedPage, .spaces)
+        try XCTUnwrap(back.first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .spaces)
+        XCTAssertFalse(presentation.canGoForward)
+        try XCTUnwrap(presentation.historyEntries(.back).first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .general)
+        XCTAssertTrue(presentation.canGoBack, "The second General visit is not the initial one.")
+        let spacesVisit = try XCTUnwrap(presentation.historyEntries(.forward).first)
+        presentation.navigate(to: .spaces)
+        presentation.navigate(to: .terminal)
+        spacesVisit.navigate()
+        XCTAssertEqual(presentation.selectedPage, .terminal, "A replaced visit cannot jump to its same-title replacement.")
+    }
+
     func testIndependentFontSizesUseUnifiedDefaultAndRoundTrip() throws {
         XCTAssertEqual(FontSizeRole.panel.range, 8...32)
         let source = "font-size = 19\npanel.font-size = 15\n"

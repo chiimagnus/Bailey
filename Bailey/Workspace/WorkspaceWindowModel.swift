@@ -18,12 +18,18 @@ enum DockHistoryDirection: String, CaseIterable {
     var command: ShortcutCommand { self == .back ? .navigateBack : .navigateForward }
 }
 
+struct DockHistoryEntry {
+    let title: String
+    let navigate: @MainActor () -> Void
+}
+
 @MainActor
 protocol DockHistoryNavigating: AnyObject {
     var canGoBack: Bool { get }
     var canGoForward: Bool { get }
     func goBack()
     func goForward()
+    func historyEntries(_ direction: DockHistoryDirection) -> [DockHistoryEntry]
 }
 
 @MainActor
@@ -82,7 +88,7 @@ final class WorkspaceWindowModel {
     let dockLayout: DockWindowLayout
     let windowTabs: TabWorkspace
     let settingsIdentity = UUID()
-    let settingsPresentation = SettingsPresentation()
+    let settingsPresentation: SettingsPresentation
     struct Space: Identifiable {
         let id: UUID
         var name: String
@@ -474,6 +480,9 @@ final class WorkspaceWindowModel {
     /// Constructing a SwiftUI State value must not register or consume a saved window.
     init(application: WorkspaceApplication) {
         self.application = application
+        settingsPresentation = SettingsPresentation { [weak application] target in
+            application?.spaceOwner(for: target)?.space(withID: target.space)?.displayName
+        }
         let defaultSpaceID = UUID()
         self.defaultSpaceID = defaultSpaceID
         spaces = [Space(id: defaultSpaceID, name: "", icon: Space.Dog.face.rawValue)]
@@ -1621,11 +1630,27 @@ final class WorkspaceWindowModel {
     }
 
     func navigateContent(_ direction: DockHistoryDirection, settings: AppSettings = .shared) {
-        guard settings.showContentNavigation, window?.attachedSheet == nil, let contentHistory else { return }
+        guard let contentHistory = navigableContentHistory(settings) else { return }
         switch direction {
         case .back: if contentHistory.canGoBack { contentHistory.goBack() }
         case .forward: if contentHistory.canGoForward { contentHistory.goForward() }
         }
+    }
+
+    func contentHistoryEntries(_ direction: DockHistoryDirection, settings: AppSettings = .shared) -> [DockHistoryEntry] {
+        guard window?.isKeyWindow == true, let history = navigableContentHistory(settings) else { return [] }
+        return history.historyEntries(direction).map { entry in
+            DockHistoryEntry(title: entry.title) { [weak self, weak history] in
+                guard let self, let history, window?.isKeyWindow == true,
+                      navigableContentHistory(settings) === history else { return }
+                entry.navigate()
+            }
+        }
+    }
+
+    private func navigableContentHistory(_ settings: AppSettings) -> (any DockHistoryNavigating)? {
+        guard settings.showContentNavigation, window?.attachedSheet == nil else { return nil }
+        return contentHistory
     }
 
     // MARK: - Browser

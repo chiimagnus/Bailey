@@ -501,7 +501,25 @@ final class SettingsNavigationUITests: XCTestCase {
             XCTAssertEqual(settings.label, name)
         }
         choose("Git")
+        choose("Terminal")
         XCTAssertTrue(back.isEnabled)
+        back.rightClick()
+        let generalVisit = main.menuItems["General"]
+        let gitVisit = main.menuItems["Git"]
+        let terminalVisit = main.menuItems["Terminal"]
+        XCTAssertTrue(generalVisit.waitForExistence(timeout: 5))
+        XCTAssertTrue(gitVisit.exists)
+        XCTAssertLessThan(gitVisit.frame.minY, generalVisit.frame.minY)
+        generalVisit.click()
+        XCTAssertEqual(settings.label, "General")
+        forward.rightClick()
+        XCTAssertTrue(terminalVisit.waitForExistence(timeout: 5))
+        XCTAssertTrue(gitVisit.exists)
+        XCTAssertLessThan(gitVisit.frame.minY, terminalVisit.frame.minY)
+        terminalVisit.click()
+        XCTAssertEqual(settings.label, "Terminal")
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertEqual(settings.label, "Git")
         app.typeKey("[", modifierFlags: .command)
         XCTAssertEqual(settings.label, "General")
         XCTAssertTrue(forward.isEnabled)

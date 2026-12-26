@@ -1801,6 +1801,75 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(back.isEnabled, "Reloading from the right side must retain the shared navigation history")
     }
 
+    func testDockHistoryMenusJumpWithinTheActiveBrowserTab() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("first.html", text: """
+            <title>History origin</title><h1>First page</h1><a href="second.html">Open second page</a>
+            """)
+        _ = try fixture.file("second.html", text: """
+            <title>History middle</title><h1>Second page</h1><a href="third.html">Open third page</a>
+            """)
+        _ = try fixture.file("third.html", text: "<h1>Third page without a title</h1>")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.menuItems["New Browser Tab"].click()
+        let address = window.textFields["Search or enter website name"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.click()
+        address.typeText(first.absoluteString)
+        address.typeKey(.return, modifierFlags: [])
+
+        let webView = window.webViews.firstMatch
+        let firstLink = webView.links["Open second page"]
+        let secondLink = webView.links["Open third page"]
+        let thirdPage = webView.staticTexts["Third page without a title"]
+        let back = window.buttons["bailey.dock.history.back"]
+        let forward = window.buttons["bailey.dock.history.forward"]
+        let origin = window.menuItems["History origin"]
+        let middle = window.menuItems["History middle"]
+        let destination = window.menuItems.matching(
+            NSPredicate(format: "title BEGINSWITH %@ AND title ENDSWITH %@", "file://", "/third.html")
+        ).firstMatch
+        XCTAssertTrue(firstLink.waitForExistence(timeout: 10))
+        firstLink.click()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 10))
+        secondLink.click()
+        XCTAssertTrue(thirdPage.waitForExistence(timeout: 10))
+        XCTAssertTrue(back.isEnabled)
+        XCTAssertFalse(forward.isEnabled)
+
+        back.rightClick()
+        XCTAssertTrue(origin.waitForExistence(timeout: 5))
+        XCTAssertTrue(middle.exists)
+        XCTAssertLessThan(middle.frame.minY, origin.frame.minY)
+        XCTAssertFalse(destination.exists)
+        origin.click()
+        XCTAssertTrue(firstLink.waitForExistence(timeout: 8))
+        XCTAssertFalse(back.isEnabled)
+
+        forward.rightClick()
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
+        XCTAssertTrue(middle.exists)
+        XCTAssertLessThan(middle.frame.minY, destination.frame.minY)
+        XCTAssertFalse(origin.exists)
+        destination.click()
+        XCTAssertTrue(thirdPage.waitForExistence(timeout: 8))
+        back.click()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+
+        app.typeKey("t", modifierFlags: .command)
+        let terminal = window.buttons["bailey.tab.terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        XCTAssertTrue(terminal.isSelected)
+        XCTAssertFalse(back.isEnabled)
+        XCTAssertFalse(forward.isEnabled)
+        back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
+        XCTAssertFalse(origin.exists, "An inactive browser must not lend its history to the current tab.")
+        app.typeKey("1", modifierFlags: .control)
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+    }
+
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

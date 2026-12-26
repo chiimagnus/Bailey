@@ -845,15 +845,26 @@ private struct DockTreeView: View {
     private func historyButton(_ direction: DockHistoryDirection) -> some View {
         let command = direction.command
         let title = String(localized: command.title)
+        let enabled = manager.canNavigateContent(direction)
         return ChromeIconButton(systemImage: direction == .back ? "chevron.left" : "chevron.right",
                                 tooltip: title, fontSize: 10, fontWeight: .semibold,
                                 shortcut: AppSettings.shared.shortcutBinding(for: command)) {
             guard manager.attachedWindow?.isKeyWindow == true else { return }
             manager.navigateContent(direction)
         }
-        .disabled(!manager.canNavigateContent(direction))
+        .disabled(!enabled)
         .accessibilityLabel(title)
         .accessibilityIdentifier("bailey.dock.history.\(direction.rawValue)")
+        .overlay {
+            if enabled {
+                ContextMenuClickTarget(onContextClick: {}, onMenuClosed: {}) {
+                    let entries = manager.contentHistoryEntries(direction)
+                    ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                        Button(action: entry.navigate) { Text(verbatim: entry.title) }
+                    }
+                }
+            }
+        }
         .onHover { manager.attachedWindow?.isMovable = !$0 }
         .onDisappear { manager.attachedWindow?.isMovable = true }
     }

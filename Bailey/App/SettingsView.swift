@@ -59,19 +59,29 @@ enum SettingsPage: Hashable, Identifiable {
 
 @Observable
 final class SettingsPresentation: DockHistoryNavigating {
-    private var visits: [SettingsPage] = [.general]
+    private struct Visit {
+        let id = UUID()
+        let page: SettingsPage
+    }
+
+    private var visits = [Visit(page: .general)]
     private var visitIndex = 0
+    private let spaceName: (WorkspaceApplication.SpaceSettingsTarget) -> String?
     var excludedFilesDraft = SettingsRuleDraft()
     var gitHostingDraft = SettingsRuleDraft()
     var shortcutSearch = ShortcutSettingsSearch()
 
-    var selectedPage: SettingsPage { visits[visitIndex] }
+    init(spaceName: @escaping (WorkspaceApplication.SpaceSettingsTarget) -> String?) {
+        self.spaceName = spaceName
+    }
+
+    var selectedPage: SettingsPage { visits[visitIndex].page }
     var canGoBack: Bool { visitIndex > 0 }
     var canGoForward: Bool { visitIndex < visits.count - 1 }
 
     func navigate(to page: SettingsPage) {
         guard page != selectedPage else { return }
-        visits.replaceSubrange((visitIndex + 1)..., with: [page])
+        visits.replaceSubrange((visitIndex + 1)..., with: [Visit(page: page)])
         visitIndex += 1
     }
 
@@ -83,13 +93,28 @@ final class SettingsPresentation: DockHistoryNavigating {
     func goBack() { if canGoBack { visitIndex -= 1 } }
     func goForward() { if canGoForward { visitIndex += 1 } }
 
+    func historyEntries(_ direction: DockHistoryDirection) -> [DockHistoryEntry] {
+        switch direction {
+        case .back: visits[..<visitIndex].reversed().map(historyEntry)
+        case .forward: visits[(visitIndex + 1)...].map(historyEntry)
+        }
+    }
+
+    private func historyEntry(_ visit: Visit) -> DockHistoryEntry {
+        let title = visit.page.spaceTarget.flatMap(spaceName) ?? visit.page.title
+        return DockHistoryEntry(title: title) { [weak self] in
+            guard let self, let index = visits.firstIndex(where: { $0.id == visit.id }) else { return }
+            visitIndex = index
+        }
+    }
+
     func forgetSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        let history = visits.prefix(visitIndex).filter { $0.spaceTarget != target }
+        let history = visits.prefix(visitIndex).filter { $0.page.spaceTarget != target }
         if selectedPage.spaceTarget == target {
-            visits = history.last == .spaces ? history : history + [.spaces]
+            visits = history.last?.page == .spaces ? history : history + [Visit(page: .spaces)]
             visitIndex = visits.count - 1
         } else {
-            visits.removeAll { $0.spaceTarget == target }
+            visits.removeAll { $0.page.spaceTarget == target }
             visitIndex = history.count
         }
     }

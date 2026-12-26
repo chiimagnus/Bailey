@@ -36,6 +36,55 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
                        [ObjectIdentifier(second)])
     }
 
+    func testDockHistoryEntriesRecheckTheActiveContentWindowAndSheet() async throws {
+        final class HistoryWindow: NSWindow {
+            var keyForTest = true
+            override var isKeyWindow: Bool { keyForTest }
+        }
+
+        let manager = workspaceApplication.makeWindow()
+        let owner = HistoryWindow(contentRect: .init(x: -2000, y: -2000, width: 400, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+        let sheet = NSWindow(contentRect: .init(x: 0, y: 0, width: 150, height: 90),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        sheet.isReleasedWhenClosed = false
+        defer { owner.close(); sheet.close() }
+        manager.attach(to: owner)
+        owner.orderBack(nil)
+        manager.showPanel(.settings)
+        XCTAssertTrue(manager.isSettingsActive)
+        let presentation = manager.settingsPresentation
+        presentation.navigate(to: .git)
+        let general = try XCTUnwrap(manager.contentHistoryEntries(.back).first)
+
+        owner.keyForTest = false
+        XCTAssertTrue(manager.contentHistoryEntries(.back).isEmpty)
+        general.navigate()
+        XCTAssertEqual(presentation.selectedPage, .git)
+
+        owner.keyForTest = true
+        let ended = expectation(description: "The native sheet ends")
+        owner.beginSheet(sheet) { _ in ended.fulfill() }
+        XCTAssertTrue(owner.attachedSheet === sheet)
+        XCTAssertTrue(manager.contentHistoryEntries(.back).isEmpty)
+        general.navigate()
+        XCTAssertEqual(presentation.selectedPage, .git)
+        owner.endSheet(sheet)
+        await fulfillment(of: [ended], timeout: 3)
+        XCTAssertNil(owner.attachedSheet)
+
+        manager.newBrowserTab()
+        XCTAssertTrue(manager.hasSelectedBrowser)
+        XCTAssertTrue(manager.contentHistoryEntries(.back).isEmpty)
+        general.navigate()
+        XCTAssertEqual(presentation.selectedPage, .git)
+        manager.showPanel(.settings)
+        XCTAssertTrue(manager.isSettingsActive)
+        try XCTUnwrap(manager.contentHistoryEntries(.back).first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .general)
+    }
+
     func testClosedProjectCannotPresentLateFileErrorInItsFormerWindow() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let removedRoot = root.appendingPathComponent("removed")

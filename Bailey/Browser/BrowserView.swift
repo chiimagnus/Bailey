@@ -532,6 +532,18 @@ final class BrowserTab: NSObject, Identifiable, DockHistoryNavigating, WKNavigat
         webView.goForward()
     }
 
+    func historyEntries(_ direction: DockHistoryDirection) -> [DockHistoryEntry] {
+        guard let webView = preparedWebView else { return [] }
+        let history = webView.backForwardList
+        let items: [WKBackForwardListItem] = direction == .back ? history.backList.reversed() : history.forwardList
+        return items.map { item in
+            let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return DockHistoryEntry(title: title.isEmpty ? item.url.absoluteString : title) { [weak webView] in
+                webView?.go(to: item)
+            }
+        }
+    }
+
     func reloadOrStop() {
         if preparedWebView?.isLoading == true {
             stopLoading()
