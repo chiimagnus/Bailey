@@ -411,7 +411,7 @@ final class WorkspaceWindowModel {
     var canSwitchRecentTabs: Bool {
         !isClosed && !isCommandPaletteVisible && !isSSHFolderPickerVisible
             && dialogs.sheet == nil && dialogs.notice == nil && attachedWindow?.attachedSheet == nil
-            && activeTabWorkspace.dock.workEntries.count > 1 && activeTabWorkspace.selectedTabID != nil
+            && activeTabWorkspace.dock.workItems.count > 1 && activeTabWorkspace.selectedTabID != nil
     }
 
     private var savesSpaces: Bool {
@@ -1583,32 +1583,26 @@ final class WorkspaceWindowModel {
         }
     }
 
-    var canSelectAdjacentPanel: Bool { activeTabWorkspace.dock.adjacentTab(backward: false) != nil }
+    var canSelectAdjacentTab: Bool { activeTabWorkspace.dock.adjacentTab(backward: false) != nil }
 
     func tabShortcut(for event: NSEvent, settings: AppSettings = .shared) -> ShortcutBinding? {
         guard let stroke = ShortcutBinding.keyDown(event) else { return nil }
         let dock = activeTabWorkspace.dock
-        for command in [ShortcutCommand.previousTab, .nextTab] {
-            if let shortcut = settings.shortcutBinding(for: command), !command.usesScopedShortcut(shortcut),
-               shortcut.matches(stroke), dock.adjacentTab(backward: command == .previousTab) != nil {
-                return shortcut
-            }
+        func matchingMenuBinding(_ command: ShortcutCommand) -> ShortcutBinding? {
+            guard let binding = settings.shortcutBinding(for: command), !command.usesScopedShortcut(binding),
+                  binding.matches(stroke) else { return nil }
+            return binding
         }
-        for (index, entry) in dock.workEntries.prefix(9).enumerated() where entry.id != dock.activeWorkItem {
-            guard let command = ShortcutCommand.PositionFamily.tab.command(at: index),
-                  let shortcut = settings.shortcutBinding(for: command), !command.usesScopedShortcut(shortcut),
-                  shortcut.matches(stroke) else { continue }
+        for command in [ShortcutCommand.previousTab, .nextTab] {
+            guard let shortcut = matchingMenuBinding(command) else { continue }
+            return dock.adjacentTab(backward: command == .previousTab) == nil ? nil : shortcut
+        }
+        for (index, command) in ShortcutCommand.PositionFamily.tab.commands.enumerated() {
+            guard let shortcut = matchingMenuBinding(command) else { continue }
+            guard dock.canSwitchToWorkItem(at: index) else { return nil }
             return shortcut
         }
         return nil
-    }
-
-    func selectNextPanel() {
-        activeTabWorkspace.selectNextPanel()
-    }
-
-    func selectPreviousPanel() {
-        activeTabWorkspace.selectPreviousPanel()
     }
 
     func selectPanel(_ item: DockItem, extending change: DockWorkspaceModel.SelectionChange = .focusWork) {

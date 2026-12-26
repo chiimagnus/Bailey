@@ -114,7 +114,7 @@ final class DockWorkspaceTests: XCTestCase {
         project.selectTab(second.id)
         XCTAssertEqual(dock.activeGroup?.selected, composition.item)
         XCTAssertTrue(project.focusedTab === second)
-        project.selectNextPanel()
+        project.selectAdjacentTab(backward: false)
         XCTAssertEqual(dock.activeGroup?.selected, composition.item)
         XCTAssertTrue(project.focusedTab === second, "A second member is not a second keyboard stop")
 
@@ -2093,26 +2093,63 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(snapshots, 0)
     }
 
-    func testPanelNavigationSkipsToolPanels() throws {
+    func testBrowserTabShortcutFeedbackTracksActualDockTargets() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let dock = manager.windowTabs.dock
+        let settings = AppSettings.shared
+        func key(_ character: String, code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
+                windowNumber: 0, context: nil, characters: character, charactersIgnoringModifiers: character,
+                isARepeat: false, keyCode: code
+            ))
+        }
+        let firstPosition = try key("1", code: 18)
+        let secondPosition = try key("2", code: 19)
+        let next = try key("]", code: 30)
+        let unrelated = try key("g", code: 5)
+
+        XCTAssertNil(manager.tabShortcut(for: firstPosition))
+        _ = try XCTUnwrap(manager.openSettings())
+        let settingsTab = try XCTUnwrap(manager.windowTabs.builtinTab(.settings))
+        XCTAssertNil(manager.tabShortcut(for: firstPosition))
+        XCTAssertNil(manager.tabShortcut(for: secondPosition))
+        XCTAssertNil(manager.tabShortcut(for: next))
+
+        let pluginTab = try XCTUnwrap(manager.openPluginCenter())
+        XCTAssertEqual(dock.workItems, [.tab(settingsTab.id), .tab(pluginTab.id)])
+        XCTAssertEqual(manager.tabShortcut(for: firstPosition), settings.shortcutBinding(for: .tabPosition1))
+        XCTAssertNil(manager.tabShortcut(for: secondPosition))
+        XCTAssertEqual(manager.tabShortcut(for: next), settings.shortcutBinding(for: .nextTab))
+        XCTAssertNil(manager.tabShortcut(for: unrelated))
+
+        manager.windowTabs.selectAdjacentTab(backward: false)
+        XCTAssertEqual(dock.activeWorkItem, .tab(settingsTab.id))
+        XCTAssertNil(manager.tabShortcut(for: firstPosition))
+        XCTAssertEqual(manager.tabShortcut(for: secondPosition), settings.shortcutBinding(for: .tabPosition2))
+    }
+
+    func testTabNavigationSkipsToolPanels() throws {
         let project = Project(customDirectory: "/fixture/Panels", layout: .init())
         let emptyGroup = try XCTUnwrap(project.dock.root.groups.first { $0.isVacant })
         project.dock.activate(emptyGroup.id)
-        project.selectNextPanel()
-        project.selectPreviousPanel()
+        project.selectAdjacentTab(backward: false)
+        project.selectAdjacentTab(backward: true)
         XCTAssertEqual(project.dock.activeGroupID, emptyGroup.id)
         XCTAssertEqual(project.dock.activeGroup?.selected, .workspaceBlank(emptyGroup.id))
         project.dock.select(.git)
-        project.selectNextPanel()
-        project.selectPreviousPanel()
+        project.selectAdjacentTab(backward: false)
+        project.selectAdjacentTab(backward: true)
         XCTAssertEqual(project.dock.activeGroup?.selected, .git)
 
         project.newBrowserTab(initialFocus: .none)
         let onlyTab = try XCTUnwrap(project.selectedTabID)
         project.dock.select(.files)
-        project.selectNextPanel()
+        project.selectAdjacentTab(backward: false)
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(onlyTab))
         project.dock.select(.git)
-        project.selectPreviousPanel()
+        project.selectAdjacentTab(backward: true)
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(onlyTab))
 
         project.newBrowserTab(initialFocus: .none)
@@ -2121,25 +2158,25 @@ final class DockWorkspaceTests: XCTestCase {
 
         for (index, id) in order.enumerated() {
             project.selectPanel(.tab(id))
-            project.selectNextPanel()
+            project.selectAdjacentTab(backward: false)
             XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[(index + 1) % order.count]))
-            project.selectPreviousPanel()
+            project.selectAdjacentTab(backward: true)
             XCTAssertEqual(project.dock.activeGroup?.selected, .tab(id))
         }
 
         for tool in [DockItem.files, .git] {
             project.selectPanel(tool)
             XCTAssertEqual(project.dock.activeGroup?.selected, tool)
-            project.selectNextPanel()
+            project.selectAdjacentTab(backward: false)
             XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
             project.selectPanel(tool)
-            project.selectPreviousPanel()
+            project.selectAdjacentTab(backward: true)
             XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[1]))
         }
 
         project.dock.closeLayoutItems([.files])
         XCTAssertEqual(project.dock.workEntries.compactMap { $0.id.tabID }, order)
-        project.selectNextPanel()
+        project.selectAdjacentTab(backward: false)
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
     }
 
@@ -2150,9 +2187,9 @@ final class DockWorkspaceTests: XCTestCase {
         let settingsTab = try XCTUnwrap(manager.windowTabs.builtinTab(.settings))
         let pluginTab = try XCTUnwrap(manager.openPluginCenter())
         let dock = manager.activeTabWorkspace.dock
-        manager.selectPreviousPanel()
+        manager.activeTabWorkspace.selectAdjacentTab(backward: true)
         XCTAssertEqual(dock.activeMember, .tab(settingsTab.id))
-        manager.selectNextPanel()
+        manager.activeTabWorkspace.selectAdjacentTab(backward: false)
         XCTAssertEqual(dock.activeMember, .tab(pluginTab.id))
         XCTAssertEqual(Set(dock.workEntries.flatMap(\.tabIDs)), [settingsTab.id, pluginTab.id])
         XCTAssertFalse(manager.isSettingsActive)
@@ -2167,9 +2204,9 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(Set(order), items)
         for (index, item) in order.enumerated() {
             manager.selectPanel(item)
-            manager.selectNextPanel()
+            manager.activeTabWorkspace.selectAdjacentTab(backward: false)
             XCTAssertEqual(dock.activeGroup?.selected, order[(index + 1) % order.count])
-            manager.selectPreviousPanel()
+            manager.activeTabWorkspace.selectAdjacentTab(backward: true)
             XCTAssertEqual(dock.activeGroup?.selected, item)
         }
         XCTAssertEqual(Set(dock.workEntries.flatMap(\.tabIDs)), Set([settingsTab.id, pluginTab.id, try XCTUnwrap(browser.tabID)]))
@@ -2177,9 +2214,9 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(dock.compose(settingsItem, with: pluginItem))
         let stack = try XCTUnwrap(dock.composition(containing: pluginItem)).item
         manager.selectPanel(settingsItem)
-        manager.selectNextPanel()
+        manager.activeTabWorkspace.selectAdjacentTab(backward: false)
         XCTAssertEqual(dock.activeGroup?.selected, browser)
-        manager.selectPreviousPanel()
+        manager.activeTabWorkspace.selectAdjacentTab(backward: true)
         XCTAssertEqual(dock.activeGroup?.selected, stack)
         XCTAssertEqual(dock.activeMember, settingsItem)
         XCTAssertEqual(Set(dock.workEntries.map(\.id)), Set([stack, browser]))

@@ -175,7 +175,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(palette.waitForExistence(timeout: 5))
         palette.typeText("previous tab")
         let previous = window.buttons.matching(identifier: "bailey.commandPalette.result")
-            .matching(NSPredicate(format: "value == %@", "prev-panel")).firstMatch
+            .matching(NSPredicate(format: "value == %@", "previous-tab")).firstMatch
         XCTAssertTrue(previous.waitForExistence(timeout: 5))
         previous.click()
         waitForSelection(order[(start + order.count - 1) % order.count])

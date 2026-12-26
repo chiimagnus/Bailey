@@ -238,11 +238,8 @@ private struct MainMenuActions {
             guard let project = owner.selectedProject else { return nil }
             return { owner.close(project) }
         case .nextTab, .previousTab:
-            guard owner.canSelectAdjacentPanel else { return nil }
-            return {
-                if command == .nextTab { owner.selectNextPanel() }
-                else { owner.selectPreviousPanel() }
-            }
+            guard owner.canSelectAdjacentTab else { return nil }
+            return { owner.activeTabWorkspace.selectAdjacentTab(backward: command == .previousTab) }
         case .showFiles: return { owner.showPanel(.files) }
         case .showGit:
             return { owner.showPanel(.git) }
@@ -968,8 +965,8 @@ struct PanelMenuEntry: Identifiable {
     static func entries(for project: TabWorkspace?, captureDisplay: Bool = false) -> [Self] {
         guard let project else { return [] }
         let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
-        return project.dock.workEntries.enumerated().map { index, entry in
-            Self(item: entry.id, tab: entry.id.tabID.flatMap { tabsByID[$0] },
+        return project.dock.workItems.enumerated().map { index, item in
+            Self(item: item, tab: item.tabID.flatMap { tabsByID[$0] },
                  project: project, index: index, captureDisplay: captureDisplay)
         }
     }

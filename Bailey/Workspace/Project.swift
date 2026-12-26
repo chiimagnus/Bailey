@@ -1241,11 +1241,7 @@ class TabWorkspace: nonisolated Identifiable {
         return true
     }
 
-    func selectNextPanel() { selectAdjacentPanel(backward: false) }
-
-    func selectPreviousPanel() { selectAdjacentPanel(backward: true) }
-
-    private func selectAdjacentPanel(backward: Bool) {
+    func selectAdjacentTab(backward: Bool) {
         if let target = dock.adjacentTab(backward: backward) { selectPanel(target) }
     }
 
