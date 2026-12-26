@@ -40,12 +40,12 @@ delegate 的 `WorkspaceApplication` 只负责跨窗口登记、路由及恢复�
 
 Finder 的 `fileURL` 拖放按接收区域分流：空工作区、普通编辑／Diff、顶部工作标签栏、
 空停靠组及 Git 面板为**打开或复用文件标签**；
-每个分屏的顶部标签栏、空组内容区及普通编辑／Diff／Git／浏览器工具栏区域锁定实际接收的 `DockGroup`，
+每个分屏的顶部标签栏、空组内容区及普通编辑／Diff／Git 区域锁定实际接收的 `DockGroup`，
 新文件在该组建立标签（含空组），已打开的文件仍激活原标签而不强制搬组；
 文件管理器中当前项目的根节点及目录行接收文件或目录复制；
 文件管理器留白处的文件打开当前标签工作区的标签，文件夹添加目录项目。
 原生 WebKit 正文自行处理网页文件上传，Ghostty 终端正文只处理本机 Shell 路径文本，
-**两者上方都不挂通用 Drop**；浏览器工具栏可打开文件。
+**两者上方都不挂通用 Drop**；浏览器所在 Dock 标签栏可打开文件。
 唯一的 Finder `NSItemProvider<NSURL>` 异步转换由 `FinderWindowDrop.receive` 持有，再交给相应动作；
 始终绑定触发时的 `WorkspaceWindowModel`、`NSWindow`、Space 和标签工作区身份；
 文件 provider 晚到或跨窗口恢复队列延迟时，也不得重定向到后来选中的工作区。

@@ -1100,7 +1100,19 @@ struct DockTabGroupView: View {
                     activateTool(.plugins)
                 }
             }
-            let toolWidth = showsSettingsControls ? settingsControls.width : (pluginControls?.width ?? 0)
+            let browserControls = displayedBrowser.map { tabID, browser in
+                let item = DockItem.tab(tabID)
+                let scope = inputScope
+                let widthAfterTabs = available - tabStripContentWidth - buttonSlot - spacing
+                return BrowserDockControls(
+                    browser: browser, metrics: metrics,
+                    availableWidth: min(toolBudget, available * 0.6, max(metrics.itemHeight, widthAfterTabs)),
+                    isActive: project.dock.isMemberActive(item, in: group.id) && !manager.workspaceInputCovered,
+                    canFocus: { scope.allowsKeyboard(for: item) },
+                    activate: { activateTool(item) }
+                )
+            }
+            let toolWidth = browserControls?.width ?? (showsSettingsControls ? settingsControls.width : (pluginControls?.width ?? 0))
             let toolSlot = toolWidth > 0 ? toolWidth + spacing : 0
             let capacity = max(0, Int((available - minimumTabWidth - toolSlot) / buttonSlot))
             // A narrow pane gives the scrollable tab first claim on the available width.
@@ -1122,12 +1134,17 @@ struct DockTabGroupView: View {
                     headerAction(.newTab) { headerNewTabButton }
                         .padding(.leading, spacing)
                 }
-                if toolWidth > 0 {
+                if browserControls != nil || toolWidth > 0 {
                     Group {
-                        if let pluginControls { pluginControls }
+                        if let browserControls {
+                            browserControls
+                                .id(browserControls.browser.id)
+                                .onHover { manager.attachedWindow?.isMovable = !$0 }
+                                .onDisappear { manager.attachedWindow?.isMovable = true }
+                        } else if let pluginControls { pluginControls }
                         else { settingsControls }
                     }
-                    .padding(.leading, spacing)
+                    .padding(.leading, toolWidth > 0 ? spacing : 0)
                 }
             }
             .padding(.leading, leadingInset)
@@ -1166,6 +1183,12 @@ struct DockTabGroupView: View {
     private var displayedComparison: (UUID, DiffTab)? {
         guard let tab = displayedHeaderTab, case .diff(let diff) = tab.content, diff.canChangeLayout else { return nil }
         return (tab.id, diff)
+    }
+
+    private var displayedBrowser: (UUID, BrowserTab)? {
+        guard let tab = displayedHeaderTab, case .browser(let browser) = tab.content,
+              showsWorkBody, showsContent(.tab(tab.id)), !browser.isRetired else { return nil }
+        return (tab.id, browser)
     }
 
     private func diffLayoutButton(_ diff: DiffTab, tabID: UUID) -> some View {

@@ -978,9 +978,11 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: BrowserView(
-            browser: browser, isFocused: true, onFocused: {}, onNewBrowserTab: { _ in }
-        ))
+        let host = NSHostingView(rootView: VStack {
+            BrowserDockControls(browser: browser, metrics: .standard, availableWidth: 400,
+                                isActive: true, canFocus: { true }, activate: { true })
+            BrowserView(browser: browser, isFocused: true, onFocused: {}, onNewBrowserTab: { _ in })
+        })
         window.contentView = host
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
@@ -1016,18 +1018,22 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
 
         let focused = expectation(description: "Repeated address focus requests are observable")
         withObservationTracking({ _ = browser.focusAddressRequest }) { focused.fulfill() }
-        let initialRequest = browser.focusAddressRequest
         browser.requestAddressFocus()
+        let initialRequest = try XCTUnwrap(browser.focusAddressRequest)
         await fulfillment(of: [focused], timeout: 1)
         try await settle {
             (window.firstResponder as? NSTextView)?.string == second.absoluteString
         }
         let addressEditor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertNil(browser.focusAddressRequest)
         XCTAssertEqual(addressEditor.selectedRange(), NSRange(location: 0, length: second.absoluteString.utf16.count))
         addressEditor.setSelectedRange(NSRange(location: 0, length: 0))
         browser.requestAddressFocus()
-        XCTAssertEqual(browser.focusAddressRequest, initialRequest + 2)
-        try await settle { addressEditor.selectedRange().length == second.absoluteString.utf16.count }
+        XCTAssertNotEqual(try XCTUnwrap(browser.focusAddressRequest), initialRequest)
+        try await settle {
+            browser.focusAddressRequest == nil
+                && addressEditor.selectedRange().length == second.absoluteString.utf16.count
+        }
         XCTAssertTrue(browser.webView === native)
     }
 

@@ -420,17 +420,17 @@ final class WorkspaceRetentionUITests: XCTestCase {
         newBrowser.click()
         XCTAssertTrue(main.textFields["Search or enter website name"].waitForExistence(timeout: 15))
 
-        func sample() throws -> (projects: NSColor, browser: NSColor, toolbar: NSColor) {
+        func sample() throws -> (projects: NSColor, browser: NSColor) {
             let image = main.screenshot().image
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
             let scale = CGFloat(bitmap.pixelsWide) / main.frame.width
-            func color(_ x: Int, _ y: Int = 250) throws -> NSColor {
+            func color(_ x: Int) throws -> NSColor {
                 let point = try XCTUnwrap(bitmap.colorAt(
-                    x: Int(CGFloat(x) * scale), y: Int(CGFloat(y) * scale)
+                    x: Int(CGFloat(x) * scale), y: Int(250 * scale)
                 ))
                 return try XCTUnwrap(point.usingColorSpace(.deviceRGB))
             }
-            return try (color(50), color(350), color(740, 58))
+            return try (color(50), color(350))
         }
         func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
             max(abs(a.redComponent - b.redComponent),
@@ -464,8 +464,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
                              "The root background must switch to the chosen palette")
         XCTAssertLessThan(distance(after.projects, after.browser), 0.012,
                           "Blank WKWebView overlay must repaint with the root, not retain the old shade")
-        XCTAssertLessThan(distance(after.projects, after.toolbar), 0.012,
-                          "Browser toolbar background must follow the selected color theme")
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
@@ -481,7 +479,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         add(darkShot)
         XCTAssertGreaterThan(distance(after.projects, darkColors.projects), 0.25)
         XCTAssertLessThan(distance(darkColors.projects, darkColors.browser), 0.012)
-        XCTAssertLessThan(distance(darkColors.projects, darkColors.toolbar), 0.012)
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
@@ -492,7 +489,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
         let restored = try sample()
         XCTAssertLessThan(distance(restored.projects, restored.browser), 0.012)
-        XCTAssertLessThan(distance(restored.projects, restored.toolbar), 0.012)
         XCTAssertLessThan(distance(restored.browser, after.browser), 0.012)
 
         app.typeKey(",", modifierFlags: .command)
@@ -507,7 +503,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
         let builtIn = try sample()
         XCTAssertLessThan(distance(builtIn.projects, builtIn.browser), 0.03)
-        XCTAssertLessThan(distance(builtIn.browser, builtIn.toolbar), 0.03)
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
@@ -524,7 +519,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         add(lastShot)
         XCTAssertLessThan(distance(restoredAyu.projects, before.projects), 0.012)
         XCTAssertLessThan(distance(restoredAyu.browser, before.browser), 0.012)
-        XCTAssertLessThan(distance(restoredAyu.toolbar, before.toolbar), 0.012)
     }
 
     func testGitHubLightFilesAndGitUseTheWorkspaceCanvas() throws {
@@ -1125,6 +1119,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testBrowserAddressFocusSurvivesPaletteAndRepeatedCommandL() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("browser/untouched.txt", text: "saved bytes\n")
         let app = try WorkspaceUITestSupport.launch(
@@ -1136,6 +1131,11 @@ final class WorkspaceRetentionUITests: XCTestCase {
         newBrowser.click()
         let address = window.textFields["Search or enter website name"]
         XCTAssertTrue(address.waitForExistence(timeout: 15))
+        let browserTab = window.buttons["bailey.tab.browser"]
+        XCTAssertTrue(browserTab.exists)
+        XCTAssertEqual(address.frame.midY, browserTab.frame.midY, accuracy: 2,
+                       "The address must share the Dock header, not occupy a second row.")
+        XCTAssertGreaterThan(address.frame.midX, browserTab.frame.midX)
 
         app.typeKey("l", modifierFlags: .command)
         app.typeText("first focus marker")
@@ -1155,6 +1155,85 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(address.value as? String, "second focus marker",
                        "Repeating Command-L after a palette handoff must select the whole address")
         XCTAssertEqual(try Data(contentsOf: file), Data("saved bytes\n".utf8))
+    }
+
+    func testCompactBrowserControlsKeepAddressKeyboardAndPageReachable() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "panel.font-size = 32\n")
+        let page = try fixture.file("compact.html", text: "<title>Compact fixture</title><h1>Compact page</h1>")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows["main-AppWindow-1"]
+        let openBrowser = window.buttons["bailey.blankTab.openBrowser"]
+        XCTAssertTrue(openBrowser.waitForExistence(timeout: 8))
+        openBrowser.click()
+        let browserTab = window.buttons["bailey.tab.browser"]
+        XCTAssertTrue(browserTab.waitForExistence(timeout: 8))
+        let controls = window.buttons["bailey.browser.openControls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 8), window.debugDescription)
+        XCTAssertEqual(controls.frame.midY, browserTab.frame.midY, accuracy: 2)
+
+        app.typeKey("l", modifierFlags: .command)
+        let address = app.textFields["bailey.browser.address"].firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        app.typeText(page.absoluteString)
+        XCTAssertEqual(address.value as? String, page.absoluteString)
+        app.typeKey(.return, modifierFlags: [])
+        let heading = window.webViews.firstMatch.staticTexts["Compact page"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 12))
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["bailey.dock.history.back"].exists)
+        controls.click()
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertEqual(address.value as? String, page.absoluteString)
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(browserTab.waitForNonExistence(timeout: 5))
+        let bounds = window.frame
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
+        let leftDivider = try XCTUnwrap(dividers.allElementsBoundByIndex.min { $0.frame.midX < $1.frame.midX })
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        func resizeLeftGroup(to width: CGFloat) {
+            let dividerPoint = origin.withOffset(CGVector(dx: leftDivider.frame.midX - bounds.minX,
+                                                          dy: leftDivider.frame.midY - bounds.minY))
+            dividerPoint.click(forDuration: 0.2, thenDragTo: origin.withOffset(CGVector(dx: width, dy: bounds.height / 2)))
+        }
+        resizeLeftGroup(to: bounds.width * 0.42)
+        let boundary = leftDivider.frame.midX
+        XCTAssertGreaterThan(boundary - bounds.minX, 320, "Expose the left group's New Tab control")
+        let files = window.buttons["bailey.dock.files"]
+        try WorkspaceUITestSupport.visibleDockTabPoint(files, id: files.identifier, in: window).click()
+        origin.withOffset(CGVector(dx: boundary - bounds.minX - 20, dy: 30)).hover()
+        let add = try XCTUnwrap(WorkspaceUITestSupport.dockNewTabButton(in: window, within: bounds.minX..<boundary),
+                                window.debugDescription)
+        add.click()
+        let newBrowser = app.popovers.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Browser Tab")).firstMatch
+        XCTAssertTrue(newBrowser.waitForExistence(timeout: 8))
+        newBrowser.click()
+        app.typeKey("l", modifierFlags: .command)
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        app.typeText(page.absoluteString)
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(heading.waitForExistence(timeout: 12))
+        let web = window.webViews.firstMatch
+        XCTAssertLessThanOrEqual(web.frame.maxX, boundary + 2, "The browser must belong to the leftmost group")
+        XCTAssertTrue(controls.exists)
+        resizeLeftGroup(to: 100)
+        let narrowed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            web.exists && web.frame.width < 175 && !controls.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [narrowed], timeout: 8), .completed,
+                       "The actual split must be too narrow to show a control in its header")
+        XCTAssertTrue(heading.firstMatch.exists, "Resizing the split must not replace the page")
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        app.typeKey("l", modifierFlags: .command)
+        XCTAssertTrue(address.waitForExistence(timeout: 8), "Command-L must remain reachable without a visible anchor")
+        app.typeText("narrow split marker")
+        XCTAssertEqual(address.value as? String, "narrow split marker")
     }
 
     func testNativeQuitRestoresBothBrowserPagesAndRetainsTheirLiveForm() throws {
@@ -1179,12 +1258,20 @@ final class WorkspaceRetentionUITests: XCTestCase {
             address.typeText(url)
             address.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
             XCTAssertTrue(window.webViews.firstMatch.staticTexts[title + " document"].waitForExistence(timeout: 20))
+            XCTAssertTrue(window.buttons[title].waitForExistence(timeout: 8))
+        }
+        func clickBrowser(_ tab: XCUIElement, in window: XCUIElement) throws {
+            let strip = window.scrollViews.containing(.button, identifier: "bailey.tab.browser").firstMatch
+            XCTAssertTrue(strip.exists)
+            XCTAssertEqual(tab.frame.intersection(strip.frame).width, tab.frame.width, accuracy: 1,
+                           "Both short browser tabs must fit before the controls: tab \(tab.frame), strip \(strip.frame)")
+            try WorkspaceUITestSupport.visibleDockTabPoint(tab, id: "bailey.tab.browser", in: window).click()
         }
         addPage("Alpha Restore")
         addPage("Beta Restore")
         let first = window.buttons["Alpha Restore"]
         XCTAssertTrue(first.waitForExistence(timeout: 12))
-        first.click()
+        try clickBrowser(first, in: window)
         XCTAssertTrue(window.webViews.firstMatch.staticTexts["Alpha Restore document"].waitForExistence(timeout: 12))
 
         app.typeKey("q", modifierFlags: .command)
@@ -1199,7 +1286,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
                       "The saved foreground page must really render after reopening")
         let beta = restored.buttons["Beta Restore"]
         XCTAssertTrue(beta.waitForExistence(timeout: 20), "The background page must load without a first click")
-        beta.click()
+        try clickBrowser(beta, in: restored)
         let draft = restored.webViews.firstMatch.textFields["Restored live draft"]
         XCTAssertTrue(draft.waitForExistence(timeout: 15))
         XCTAssertEqual(draft.value as? String, "original")
@@ -1207,9 +1294,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         draft.typeKey("a", modifierFlags: .command)
         draft.typeText("retained state after restoration")
         XCTAssertEqual(draft.value as? String, "retained state after restoration")
-        restored.buttons["Alpha Restore"].click()
+        try clickBrowser(restored.buttons["Alpha Restore"], in: restored)
         XCTAssertTrue(restored.webViews.firstMatch.staticTexts["Alpha Restore document"].waitForExistence(timeout: 10))
-        beta.click()
+        try clickBrowser(beta, in: restored)
         XCTAssertTrue(draft.waitForExistence(timeout: 10))
         XCTAssertEqual(draft.value as? String, "retained state after restoration",
                        "A page that already started must keep its actual WebKit view and form")
@@ -1646,7 +1733,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let first = try fixture.file("first.html", text: """
             <title>History origin</title><h1>First page</h1><a href="second.html">Open second page</a>
             """)
-        _ = try fixture.file("second.html", text: """
+        let second = try fixture.file("second.html", text: """
             <title>History destination</title><h1>Second page</h1><input aria-label="Second page input">
             """)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
@@ -1663,6 +1750,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let webView = window.webViews.firstMatch
         let link = webView.links["Open second page"]
         XCTAssertTrue(link.waitForExistence(timeout: 10))
+        let browserTab = window.buttons["bailey.tab.browser"]
+        let reload = window.buttons["bailey.browser.reloadOrStop"]
+        XCTAssertTrue(reload.exists)
+        XCTAssertEqual(reload.frame.midY, browserTab.frame.midY, accuracy: 2)
+        XCTAssertGreaterThan(reload.frame.midX, address.frame.midX)
+        XCTAssertLessThan(webView.frame.minY - browserTab.frame.maxY, 16, "There is no browser-only row above the page.")
         let back = window.buttons["bailey.dock.history.back"]
         let forward = window.buttons["bailey.dock.history.forward"]
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.dock.history.back").count, 1)
@@ -1692,6 +1785,10 @@ final class WorkspaceRetentionUITests: XCTestCase {
         app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(input.waitForExistence(timeout: 8), "An inactive browser's history must not change.")
         XCTAssertTrue(back.isEnabled)
+        try Data("<h1>Reloaded from disk</h1>".utf8).write(to: second, options: .atomic)
+        reload.click()
+        XCTAssertTrue(webView.staticTexts["Reloaded from disk"].waitForExistence(timeout: 10))
+        XCTAssertTrue(back.isEnabled, "Reloading from the right side must retain the shared navigation history")
     }
 
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
@@ -2035,7 +2132,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("let terminalUntouched = true\n".utf8))
     }
 
-    func testFinderNativeDropIntoWebKitUploadDoesNotOpenFileTab() throws {
+    func testFinderNativeDropDistinguishesWebKitUploadFromDockHeader() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("upload/with space.txt", text: "native WebKit upload bytes\n")
         let initialBytes = try Data(contentsOf: file)
@@ -2084,6 +2182,15 @@ final class WorkspaceRetentionUITests: XCTestCase {
                       "The native HTML input must receive the actual Finder file URL")
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 0,
                        "WebKit must own file upload without Bailey creating a new editor")
+        XCTAssertEqual(try Data(contentsOf: file), initialBytes)
+
+        let browserTab = window.buttons["bailey.tab.browser"]
+        let header = try WorkspaceUITestSupport.visibleDockTabPoint(browserTab, id: "bailey.tab.browser", in: window)
+        guard WorkspaceUITestSupport.positionFinderDragWindow(finder.window, awayFrom: header) else { return }
+        finder.source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.4, thenDragTo: header)
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 12))
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, String(decoding: initialBytes, as: UTF8.self))
         XCTAssertEqual(try Data(contentsOf: file), initialBytes)
     }
 
