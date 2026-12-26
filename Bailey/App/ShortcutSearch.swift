@@ -39,30 +39,106 @@ enum ShortcutCommandSearch {
     }
 }
 
-struct ShortcutKeySearchButton: View {
-    @Binding var query: ShortcutBinding?
-    @Binding var preview: [String]?
+struct SettingsShortcutFilters: View {
+    @Environment(\.dockMetrics) private var metrics
+    @Binding var search: ShortcutSettingsSearch
+    let isActive: Bool
+    let isCompact: Bool
+    let activate: () -> Bool
+    @State private var preview: [String]?
+    @State private var showsSearch = false
+    @FocusState private var searchFocused: Bool
 
-    private var previewText: String? {
+    private var keyText: String? {
         preview.map { $0.isEmpty ? String(localized: "Press Shortcut", table: "Settings") : $0.joined() }
+            ?? search.keyQuery?.displayText
     }
 
     var body: some View {
-        Button {
-            if query != nil { query = nil }
-            else { preview = [] }
-        } label: {
-            if let query {
-                Text(verbatim: query.displayText)
-            } else if let preview = previewText {
-                Text(verbatim: preview)
+        HStack(spacing: metrics.itemSpacing) {
+            if isCompact {
+                ChromeIconButton(systemImage: search.query.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill",
+                                 tooltip: String(localized: "Search Shortcuts", table: "Settings")) {
+                    if activate() { showsSearch.toggle() }
+                }
+                .accessibilityLabel(Text("Search Shortcuts", tableName: "Settings"))
+                .accessibilityIdentifier("bailey.settings.shortcuts.openSearch")
+                .popover(isPresented: $showsSearch, arrowEdge: .bottom) {
+                    searchField
+                        .frame(width: 200)
+                        .padding(8)
+                        .systemPresentationTypography()
+                        .onAppear { searchFocused = true }
+                }
             } else {
-                Image(systemName: "keyboard")
+                searchField
+                    .font(.system(size: 12 * metrics.scale))
+                    .onChange(of: searchFocused) { _, focused in
+                        if focused { _ = activate() }
+                    }
+            }
+            keySearchButton
+        }
+        .controlSize(.small)
+        .background {
+            if isActive && preview != nil { ShortcutKeyboardCapture(onInput: receive) }
+        }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                preview = nil
+                showsSearch = false
             }
         }
-        .accessibilityLabel(query == nil ? Text("Search by Shortcut", tableName: "Settings")
-                                         : Text("Clear Shortcut Search", tableName: "Settings"))
-        .accessibilityValue(previewText ?? query?.displayText ?? "")
+        .onChange(of: isCompact) { _, compact in
+            if !compact { showsSearch = false }
+        }
+    }
+
+    private var searchField: some View {
+        TextField(text: $search.query) {
+            Text("Search Shortcuts", tableName: "Settings")
+        }
+        .textFieldStyle(.roundedBorder)
+        .focused($searchFocused)
+        .accessibilityIdentifier("bailey.settings.shortcuts.search")
+    }
+
+    private var keySearchButton: some View {
+        Button {
+            guard activate() else { return }
+            if search.keyQuery != nil { search.keyQuery = nil }
+            else { preview = [] }
+        } label: {
+            if !isCompact, let keyText {
+                Text(verbatim: keyText)
+                    .font(.system(size: 11 * metrics.scale))
+                    .lineLimit(1)
+                    .frame(maxWidth: 106 * metrics.scale)
+            } else {
+                Image(systemName: keyText == nil ? "keyboard" : "keyboard.fill")
+                    .frame(width: isCompact ? 12 * metrics.scale : nil)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(search.keyQuery == nil ? Text("Search by Shortcut", tableName: "Settings")
+                                                   : Text("Clear Shortcut Search", tableName: "Settings"))
+        .accessibilityValue(keyText ?? "")
         .accessibilityIdentifier("bailey.settings.shortcuts.keySearch")
+    }
+
+    private func receive(_ input: ShortcutCaptureInput) -> Bool {
+        switch input {
+        case .preview(let keys):
+            preview = keys
+            return false
+        case .unsupported:
+            return false
+        case .binding(let binding):
+            search.keyQuery = binding
+        case .cancel, .captureUnavailable:
+            break
+        }
+        preview = nil
+        return true
     }
 }

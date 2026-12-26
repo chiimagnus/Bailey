@@ -596,7 +596,8 @@ private struct DockTreeView: View {
                         git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
                         isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
                         compositionLayout: compositions[pane.id]?.layout,
-                        showsWorkBody: visible && frame.width > 0 && frame.height > metrics.headerHeight
+                        showsWorkBody: visible && frame.width > 0 && frame.height > metrics.headerHeight,
+                        showsSettingsControls: tools.contains { $0.id == .settings && $0.groupID == pane.id && $0.isVisible }
                     )
                     .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
@@ -960,6 +961,7 @@ struct DockTabGroupView: View {
     var isToolBodyHovered = false
     var compositionLayout: DockCompositionLayout?
     var showsWorkBody = true
+    var showsSettingsControls = false
     @State private var showsNewTabPicker = false
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -1053,12 +1055,21 @@ struct DockTabGroupView: View {
             let available = max(0, geometry.size.width - leadingInset - trailingInset)
             let minimumTabWidth = TabItemChrome.minimumWidth(for: metrics)
             let comparison = displayedComparison
-            let capacity = max(0, Int((available - minimumTabWidth) / buttonSlot))
+            let settingsControls = SettingsDockControls(
+                presentation: manager.settingsPresentation, metrics: metrics,
+                handlesKeys: manager.isSettingsActive,
+                availableWidth: max(0, available - minimumTabWidth - spacing)
+            ) {
+                guard let window = manager.attachedWindow else { return false }
+                return manager.activateDockBody(.settings, in: group.id, project: project, window: window)
+            }
+            let settingsWidth = showsSettingsControls && settingsControls.width > 0 ? settingsControls.width + spacing : 0
+            let capacity = max(0, Int((available - minimumTabWidth - settingsWidth) / buttonSlot))
             // A narrow pane gives the scrollable tab first claim on the available width.
             let fitsAdd = capacity >= 1
             let fitsDiff = comparison != nil && capacity >= 2
             let actionsWidth = CGFloat((fitsAdd ? 1 : 0) + (fitsDiff ? 1 : 0)) * buttonSlot
-            let maxTabWidth = available - actionsWidth
+            let maxTabWidth = available - actionsWidth - settingsWidth
             let tabWidth = tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
             HStack(spacing: 0) {
                 tabStrip(maxWidth: tabWidth)
@@ -1071,6 +1082,10 @@ struct DockTabGroupView: View {
                 }
                 if fitsAdd {
                     headerAction(.newTab) { headerNewTabButton }
+                        .padding(.leading, spacing)
+                }
+                if settingsWidth > 0 {
+                    settingsControls
                         .padding(.leading, spacing)
                 }
             }

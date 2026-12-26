@@ -29,10 +29,6 @@ enum WorkspaceUITestSupport {
         app.windows.firstMatch.descendants(matching: .any)["bailey.settings.content"].firstMatch
     }
 
-    static func settingsPageTitle(in settings: XCUIElement) -> XCUIElement {
-        settings.staticTexts["bailey.settings.pageTitle"]
-    }
-
     static func spacePicker(in container: XCUIElement) -> XCUIElement {
         container.descendants(matching: .any).matching(identifier: "bailey.projects.spacePicker").firstMatch
     }
