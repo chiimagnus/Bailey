@@ -3,7 +3,6 @@ import Combine
 import ImageIO
 import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 import WebKit
 
 private enum BrowserContextMenuSupport {
@@ -310,7 +309,7 @@ final class BrowserWebView: WKWebView {
 /// preserves page state, history, forms, and scroll position.
 @MainActor
 @Observable
-final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
+final class BrowserTab: NSObject, Identifiable, DockHistoryNavigating, WKNavigationDelegate, WKUIDelegate {
     enum InitialFocus {
         case addressBar
         case webContent
@@ -330,9 +329,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     private(set) var estimatedProgress = 0.0
     private(set) var errorMessage: String?
     private(set) var favicon: NSImage?
-    /// Incremented by the app-level Focus Address Bar command. A sequence is
-    /// used instead of a Bool so repeated ⌘L presses are never coalesced.
-    private(set) var focusAddressRequest: UInt = 0
+    private(set) var focusAddressRequest: UUID?
 
     @ObservationIgnored private(set) var preparedWebView: BrowserWebView?
     @ObservationIgnored private var restoredAddress: String?
@@ -495,7 +492,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     func requestAddressFocus() {
-        focusAddressRequest &+= 1
+        guard !isRetired else { return }
+        focusAddressRequest = UUID()
+    }
+
+    func completeAddressFocus(_ request: UUID) {
+        if focusAddressRequest == request { focusAddressRequest = nil }
     }
 
     func navigate(to address: String) {
@@ -528,6 +530,18 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     func goForward() {
         guard webView.canGoForward else { return }
         webView.goForward()
+    }
+
+    func historyEntries(_ direction: DockHistoryDirection) -> [DockHistoryEntry] {
+        guard let webView = preparedWebView else { return [] }
+        let history = webView.backForwardList
+        let items: [WKBackForwardListItem] = direction == .back ? history.backList.reversed() : history.forwardList
+        return items.map { item in
+            let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return DockHistoryEntry(title: title.isEmpty ? item.url.absoluteString : title) { [weak webView] in
+                webView?.go(to: item)
+            }
+        }
     }
 
     func reloadOrStop() {
@@ -1022,8 +1036,6 @@ struct BrowserFaviconView: View {
     }
 }
 
-/// Browser content and native navigation chrome. The toolbar stays in SwiftUI
-/// so it follows Bailey's appearance while the page remains a real WKWebView.
 struct BrowserView: View {
     let browser: BrowserTab
     let isFocused: Bool
@@ -1032,213 +1044,72 @@ struct BrowserView: View {
     let onNewBrowserTab: (String?) -> Void
     var isDisplayed: () -> Bool = { true }
     var tabShortcut: (NSEvent) -> ShortcutBinding? = { _ in nil }
-    var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
 
     private let themeChanges = Theme.changes
-    @State private var address = ""
-    @State private var addressFocused = false
-    @State private var addressFocusRequest: UInt = 0
     @State private var webContentFocusRequest: UInt = 0
 
     var body: some View {
         if !browser.isRetired { liveContent }
     }
 
-    @ViewBuilder private var liveContent: some View {
+    private var liveContent: some View {
         let _ = themeChanges.revision
-        VStack(spacing: 0) {
-            toolbar
-            ZStack {
-                BrowserPageSurface(
-                    webView: browser.webView,
-                    isRetired: { browser.isRetired },
-                    onFocused: onFocused,
-                    onNewBrowserTab: onNewBrowserTab,
-                    focusRequest: webContentFocusRequest,
-                    canFocus: canFocus,
-                    isDisplayed: isDisplayed,
-                    tabShortcut: tabShortcut
-                )
-                .linkHoverStatus()
+        return ZStack {
+            BrowserPageSurface(
+                webView: browser.webView,
+                isRetired: { browser.isRetired },
+                onFocused: onFocused,
+                onNewBrowserTab: onNewBrowserTab,
+                focusRequest: webContentFocusRequest,
+                canFocus: canFocus,
+                isDisplayed: isDisplayed,
+                tabShortcut: tabShortcut
+            )
+            .linkHoverStatus()
 
-                if browser.isBlank {
-                    Color(nsColor: Theme.background)
-                        .overlay {
-                            Image(systemName: "globe")
-                                .font(.system(size: 34, weight: .ultraLight))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .allowsHitTesting(false)
-                }
+            if browser.isBlank {
+                Color(nsColor: Theme.background)
+                    .overlay {
+                        Image(systemName: "globe")
+                            .font(.system(size: 34, weight: .ultraLight))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .allowsHitTesting(false)
+            }
 
-                if let errorMessage = browser.errorMessage {
-                    errorState(errorMessage)
-                }
-            }
-            .overlay(alignment: .top) {
-                progress
-            }
-            .overlay(alignment: .bottom) {
-                if isFocused, let shortcut = browser.webView.tabShortcutFeedback.notice {
-                    Text("Page handled the shortcut. Press \(shortcut.displayText) again to switch tabs.", tableName: "Browser")
-                        .panelFont(size: 12)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .workspaceFloatingSurface()
-                        .padding(12)
-                        .allowsHitTesting(false)
-                        .accessibilityIdentifier("bailey.browser.tabShortcutNotice")
-                }
+            if let errorMessage = browser.errorMessage {
+                errorState(errorMessage)
             }
         }
-        .onAppear {
-            address = browser.urlString
+        .overlay(alignment: .top) {
+            progress
+        }
+        .overlay(alignment: .bottom) {
+            if isFocused, let shortcut = browser.webView.tabShortcutFeedback.notice {
+                Text("Page handled the shortcut. Press \(shortcut.displayText) again to switch tabs.", tableName: "Browser")
+                    .panelFont(size: 12)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .workspaceFloatingSurface()
+                    .padding(12)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("bailey.browser.tabShortcutNotice")
+            }
         }
         .task(id: browser.id) {
             // Docking can transiently mount this view while the layout settles.
             // SwiftUI cancels this task if that mount is discarded, preserving
             // the one-shot request for the stable browser view.
             try? await Task.sleep(nanoseconds: 50_000_000)
-            guard !Task.isCancelled else { return }
-            guard isFocused, canFocus() else { return }
-            let initialFocus = browser.consumeInitialFocus()
-            applyFocus(initialFocus ?? currentFocusStrategy)
+            guard !Task.isCancelled, isFocused, canFocus() else { return }
+            applyFocus(browser.consumeInitialFocus() ?? currentFocusStrategy)
         }
         .onChange(of: isFocused) { _, focused in
-            guard focused else { browser.webView.tabShortcutFeedback.clear(); return }
-            applyFocus(currentFocusStrategy)
-        }
-        .onChange(of: browser.urlString) { _, value in
-            if !addressFocused {
-                address = value
+            if focused {
+                applyFocus(currentFocusStrategy)
+            } else {
+                browser.preparedWebView?.tabShortcutFeedback.clear()
             }
-        }
-        .onChange(of: browser.focusAddressRequest) {
-            focusAddressField()
-        }
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 2) {
-                toolbarButton(
-                    "chevron.left",
-                    help: String(localized: "Back", table: "Browser"),
-                    disabled: !browser.canGoBack,
-                    action: browser.goBack
-                )
-                toolbarButton(
-                    "chevron.right",
-                    help: String(localized: "Forward", table: "Browser"),
-                    disabled: !browser.canGoForward,
-                    action: browser.goForward
-                )
-                toolbarButton(
-                    browser.isLoading ? "xmark" : "arrow.clockwise",
-                    help: browser.isLoading
-                        ? String(localized: "Stop", table: "Browser")
-                        : String(localized: "Reload Page", table: "Interface"),
-                    shortcut: AppSettings.shared.shortcutBinding(for: browser.isLoading ? .stopLoading : .reloadPage),
-                    disabled: browser.isBlank && !browser.isLoading,
-                    action: browser.reloadOrStop
-                )
-            }
-            .frame(width: 94, alignment: .leading)
-
-            Spacer(minLength: 0)
-            addressField
-                .frame(maxWidth: 720)
-            Spacer(minLength: 0)
-
-            HStack(spacing: 2) {
-                if let url = browser.shareURL {
-                    ShareLink(item: url) {
-                        toolbarIcon("square.and.arrow.up", opticalYOffset: -1)
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .simultaneousGesture(TapGesture().onEnded(onFocused))
-                    .tooltip(String(localized: "Share", table: "Browser"))
-                    .accessibilityLabel(String(localized: "Share", table: "Browser"))
-                } else {
-                    toolbarIcon("square.and.arrow.up", opticalYOffset: -1)
-                        .foregroundStyle(.quaternary)
-                        .accessibilityHidden(true)
-                }
-
-                toolbarButton(
-                    "arrow.up.right.square",
-                    help: String(localized: "Open in Default Browser", table: "Browser"),
-                    shortcut: AppSettings.shared.shortcutBinding(for: .openInDefaultBrowser),
-                    disabled: browser.shareURL == nil,
-                    action: browser.openInDefaultBrowser
-                )
-            }
-            .frame(width: 94, alignment: .trailing)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 42)
-        .background(Color(nsColor: Theme.background))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(nsColor: Theme.divider))
-                .frame(height: 1)
-        }
-        .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
-    }
-
-    private var addressField: some View {
-        HStack(spacing: 7) {
-            Image(systemName: addressIcon)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 12)
-                .accessibilityHidden(true)
-
-            BrowserAddressField(
-                text: $address,
-                focusRequest: addressFocusRequest,
-                onFocus: {
-                    addressFocused = true
-                    onFocused()
-                },
-                onBlur: {
-                    addressFocused = false
-                },
-                onSubmit: {
-                    browser.navigate(to: address)
-                },
-                onCancel: {
-                    address = browser.urlString
-                },
-                canFocus: canFocus
-            )
-            .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(addressFocused ? 0.09 : 0.065))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    addressFocused
-                        ? Color(nsColor: Theme.accent).opacity(0.65)
-                        : Color.primary.opacity(0.08),
-                    lineWidth: addressFocused ? 1.5 : 1
-                )
-        )
-    }
-
-    private var addressIcon: String {
-        if browser.isBlank { return "magnifyingglass" }
-        guard let url = browser.preparedWebView?.url else { return "magnifyingglass" }
-        switch url.scheme?.lowercased() {
-        case "https": return "lock.fill"
-        case "http": return "globe"
-        default: return "doc"
         }
     }
 
@@ -1257,37 +1128,6 @@ struct BrowserView: View {
             .transition(.opacity)
             .allowsHitTesting(false)
         }
-    }
-
-    private func toolbarButton(
-        _ systemImage: String,
-        help: String,
-        shortcut: ShortcutBinding? = nil,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            onFocused()
-            action()
-        } label: {
-            toolbarIcon(systemImage)
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .pointerStyle(disabled ? .default : .link)
-        .tooltip(help, edge: .below, shortcut: disabled ? nil : shortcut)
-        .accessibilityLabel(help)
-    }
-
-    private func toolbarIcon(
-        _ systemImage: String,
-        opticalYOffset: CGFloat = 0
-    ) -> some View {
-        Image(systemName: systemImage)
-            .font(.system(size: 12, weight: .medium))
-            .offset(y: opticalYOffset)
-            .frame(width: 28, height: 28)
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private func errorState(_ message: String) -> some View {
@@ -1311,22 +1151,196 @@ struct BrowserView: View {
         .background(Color(nsColor: Theme.background))
     }
 
-    private func focusAddressField() {
-        addressFocusRequest &+= 1
-    }
-
     private var currentFocusStrategy: BrowserTab.InitialFocus {
         browser.isBlank ? .addressBar : .webContent
     }
 
     private func applyFocus(_ strategy: BrowserTab.InitialFocus) {
         switch strategy {
-        case .addressBar:
-            focusAddressField()
-        case .webContent:
-            webContentFocusRequest &+= 1
-        case .none:
-            break
+        case .addressBar: browser.requestAddressFocus()
+        case .webContent: webContentFocusRequest &+= 1
+        case .none: break
+        }
+    }
+}
+
+struct BrowserDockControls: View {
+    let browser: BrowserTab
+    let metrics: DockMetrics
+    let availableWidth: CGFloat
+    let isActive: Bool
+    let canFocus: () -> Bool
+    let activate: () -> Bool
+
+    @State private var address = ""
+    @State private var addressFocused = false
+    @State private var showsControls = false
+
+    private var isCompact: Bool {
+        availableWidth < 125 * metrics.scale + 3 * (metrics.itemHeight + metrics.itemSpacing)
+    }
+    var width: CGFloat {
+        if !isCompact { return min(330 * metrics.scale, availableWidth) }
+        return availableWidth >= metrics.itemHeight ? metrics.itemHeight : 0
+    }
+
+    var body: some View {
+        Group {
+            if isCompact {
+                Group {
+                    if width > 0 {
+                        let title = String(localized: "Browser Controls", table: "Browser")
+                        ChromeIconButton(systemImage: "globe", tooltip: title,
+                                         shortcut: AppSettings.shared.shortcutBinding(for: .focusAddressBar)) {
+                            if activate() {
+                                showsControls = true
+                                browser.requestAddressFocus()
+                            }
+                        }
+                        .accessibilityLabel(title)
+                        .accessibilityIdentifier("bailey.browser.openControls")
+                    } else {
+                        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .frame(width: max(1, width), height: metrics.itemHeight)
+                .popover(isPresented: $showsControls, arrowEdge: .bottom) {
+                    controls(metrics: .standard)
+                        .frame(width: 310)
+                        .padding(8)
+                        .environment(\.dockMetrics, .standard)
+                        .systemPresentationTypography()
+                }
+            } else {
+                controls(metrics: metrics)
+            }
+        }
+        .frame(width: width)
+        .onAppear { address = browser.urlString }
+        .onChange(of: browser.urlString) { _, value in
+            if !addressFocused { address = value }
+        }
+        .onChange(of: browser.focusAddressRequest, initial: true) { _, request in
+            if request != nil, isCompact, isActive { showsControls = true }
+        }
+        .onChange(of: isActive) { _, active in
+            if !active { showsControls = false }
+        }
+        .onChange(of: isCompact) { _, compact in
+            showsControls = compact && isActive && browser.focusAddressRequest != nil
+        }
+    }
+
+    private func controls(metrics: DockMetrics) -> some View {
+        HStack(spacing: metrics.itemSpacing) {
+            addressField(metrics: metrics)
+            toolbarButton(
+                browser.isLoading ? "xmark" : "arrow.clockwise",
+                title: browser.isLoading
+                    ? String(localized: "Stop", table: "Browser")
+                    : String(localized: "Reload Page", table: "Interface"),
+                command: browser.isLoading ? .stopLoading : .reloadPage,
+                identifier: "bailey.browser.reloadOrStop",
+                enabled: !browser.isBlank || browser.isLoading,
+                action: browser.reloadOrStop
+            )
+            if let url = browser.shareURL {
+                ShareLink(item: url) { shareIcon(metrics: metrics) }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+                    .simultaneousGesture(TapGesture().onEnded { _ = activate() })
+                    .tooltip(String(localized: "Share", table: "Browser"))
+                    .accessibilityLabel(Text("Share", tableName: "Browser"))
+                    .accessibilityIdentifier("bailey.browser.share")
+            } else {
+                shareIcon(metrics: metrics).foregroundStyle(.quaternary).accessibilityHidden(true)
+            }
+            toolbarButton(
+                "arrow.up.right.square",
+                title: String(localized: "Open in Default Browser", table: "Browser"),
+                command: .openInDefaultBrowser,
+                identifier: "bailey.browser.openExternally",
+                enabled: browser.shareURL != nil,
+                action: browser.openInDefaultBrowser
+            )
+        }
+    }
+
+    private func shareIcon(metrics: DockMetrics) -> some View {
+        Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 12 * metrics.scale, weight: .medium))
+            .offset(y: -metrics.scale)
+            .frame(width: metrics.itemHeight, height: metrics.itemHeight)
+            .contentShape(Rectangle())
+    }
+
+    private func toolbarButton(
+        _ symbol: String,
+        title: String,
+        command: ShortcutCommand,
+        identifier: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        ChromeIconButton(systemImage: symbol, tooltip: title,
+                         shortcut: AppSettings.shared.shortcutBinding(for: command)) {
+            if activate() { action() }
+        }
+        .disabled(!enabled)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func addressField(metrics: DockMetrics) -> some View {
+        HStack(spacing: 6 * metrics.scale) {
+            Image(systemName: addressIcon)
+                .font(.system(size: 10 * metrics.scale, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            BrowserAddressField(
+                text: $address,
+                focusRequest: browser.focusAddressRequest,
+                fontSize: 12.5 * metrics.scale,
+                onFocus: {
+                    addressFocused = true
+                    _ = activate()
+                },
+                onBlur: { addressFocused = false },
+                onSubmit: {
+                    guard activate() else { return }
+                    browser.navigate(to: address)
+                    showsControls = false
+                },
+                onCancel: {
+                    address = browser.urlString
+                    showsControls = false
+                },
+                onFocusCompleted: browser.completeAddressFocus,
+                canFocus: canFocus
+            )
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 7 * metrics.scale)
+        .frame(height: metrics.itemHeight)
+        .background {
+            RoundedRectangle(cornerRadius: 6 * metrics.scale)
+                .fill(Color.primary.opacity(addressFocused ? 0.09 : 0.065))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 6 * metrics.scale)
+                .strokeBorder(addressFocused ? Color(nsColor: Theme.accent).opacity(0.65) : Color.primary.opacity(0.08))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var addressIcon: String {
+        if browser.isBlank { return "magnifyingglass" }
+        guard let url = browser.preparedWebView?.url else { return "magnifyingglass" }
+        switch url.scheme?.lowercased() {
+        case "https": return "lock.fill"
+        case "http": return "globe"
+        default: return "doc"
         }
     }
 }
@@ -1369,21 +1383,23 @@ private final class BrowserAddressTextField: NSTextField {
 
 private struct BrowserAddressField: NSViewRepresentable {
     @Binding var text: String
-    let focusRequest: UInt
+    let focusRequest: UUID?
+    let fontSize: CGFloat
     let onFocus: () -> Void
     let onBlur: () -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    let onFocusCompleted: (UUID) -> Void
     var canFocus: () -> Bool = { true }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             text: $text,
-            focusRequest: focusRequest,
             onFocus: onFocus,
             onBlur: onBlur,
             onSubmit: onSubmit,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onFocusCompleted: onFocusCompleted
         )
     }
 
@@ -1393,12 +1409,13 @@ private struct BrowserAddressField: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 12.5)
+        field.font = .systemFont(ofSize: fontSize)
         field.textColor = .labelColor
         field.placeholderString = String(localized: "Search or enter website name", table: "Browser")
         field.lineBreakMode = .byTruncatingMiddle
         field.usesSingleLineMode = true
         field.setAccessibilityLabel(String(localized: "Search or enter website name", table: "Browser"))
+        field.setAccessibilityIdentifier("bailey.browser.address")
         field.onFocusReady = { [weak coordinator = context.coordinator, weak field] in
             guard let field else { return }
             coordinator?.attach(field)
@@ -1409,6 +1426,7 @@ private struct BrowserAddressField: NSViewRepresentable {
     func updateNSView(_ field: BrowserAddressTextField, context: Context) {
         context.coordinator.update(from: self)
         context.coordinator.canFocus = canFocus
+        if field.font?.pointSize != fontSize { field.font = .systemFont(ofSize: fontSize) }
         if field.stringValue != text {
             field.stringValue = text
             field.currentEditor()?.string = text
@@ -1427,31 +1445,29 @@ private struct BrowserAddressField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var canFocus: () -> Bool = { true }
         var text: Binding<String>
-        private var handledFocusRequest: UInt?
-        private var pendingFocusRequest: UInt?
+        private var pendingFocusRequest: UUID?
         private weak var attachedField: BrowserAddressTextField?
         private weak var attachedWindow: NSWindow?
         private var onFocus: () -> Void
         private var onBlur: () -> Void
         private var onSubmit: () -> Void
         private var onCancel: () -> Void
+        private var onFocusCompleted: (UUID) -> Void
 
         init(
             text: Binding<String>,
-            focusRequest: UInt,
             onFocus: @escaping () -> Void,
             onBlur: @escaping () -> Void,
             onSubmit: @escaping () -> Void,
-            onCancel: @escaping () -> Void
+            onCancel: @escaping () -> Void,
+            onFocusCompleted: @escaping (UUID) -> Void
         ) {
             self.text = text
-            // onAppear may issue the initial request before SwiftUI creates
-            // this coordinator. A nonzero value is pending in that case.
-            handledFocusRequest = focusRequest == 0 ? 0 : nil
             self.onFocus = onFocus
             self.onBlur = onBlur
             self.onSubmit = onSubmit
             self.onCancel = onCancel
+            self.onFocusCompleted = onFocusCompleted
         }
 
         func update(from field: BrowserAddressField) {
@@ -1460,6 +1476,7 @@ private struct BrowserAddressField: NSViewRepresentable {
             onBlur = field.onBlur
             onSubmit = field.onSubmit
             onCancel = field.onCancel
+            onFocusCompleted = field.onFocusCompleted
         }
 
         func attach(_ field: BrowserAddressTextField) {
@@ -1481,8 +1498,8 @@ private struct BrowserAddressField: NSViewRepresentable {
             scheduleFocusAttempt()
         }
 
-        func requestFocus(_ request: UInt) {
-            pendingFocusRequest = request == handledFocusRequest ? nil : request
+        func requestFocus(_ request: UUID?) {
+            pendingFocusRequest = request
             scheduleFocusAttempt()
         }
 
@@ -1501,8 +1518,8 @@ private struct BrowserAddressField: NSViewRepresentable {
                   let window = field.window, window === attachedWindow,
                   canFocus(),
                   field.focusAndSelectAll() else { return }
-            handledFocusRequest = request
             pendingFocusRequest = nil
+            onFocusCompleted(request)
         }
 
         func detach() {

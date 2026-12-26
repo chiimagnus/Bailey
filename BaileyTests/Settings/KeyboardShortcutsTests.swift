@@ -851,6 +851,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.settings, ",", .command), (.saveFile, "s", .command),
             (.pluginCenter, "x", [.shift, .command]),
             (.find, "f", .command), (.commandPalette, "p", .command),
+            (.navigateBack, "[", .command), (.navigateForward, "]", .command),
             (.restoreClosedItem, "t", [.shift, .command]),
             (.addProjects, "a", [.shift, .command]),
             (.nextProject, "]", [.option, .command]), (.previousProject, "[", [.option, .command]),

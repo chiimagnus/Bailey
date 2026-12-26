@@ -68,8 +68,7 @@ struct PanelContentView: View {
                     onFocused: onFocused,
                     onNewBrowserTab: onNewBrowserTab,
                     isDisplayed: isDisplayed,
-                    tabShortcut: tabShortcut,
-                    onExternalFilesDropped: onExternalFilesDropped
+                    tabShortcut: tabShortcut
                 )
             case .diff(let diff):
                 DiffViewerView(diff: diff, isSelected: true, isFocused: isFocused,

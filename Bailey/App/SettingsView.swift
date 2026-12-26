@@ -58,20 +58,30 @@ enum SettingsPage: Hashable, Identifiable {
 }
 
 @Observable
-final class SettingsPresentation {
-    private var visits: [SettingsPage] = [.general]
+final class SettingsPresentation: DockHistoryNavigating {
+    private struct Visit {
+        let id = UUID()
+        let page: SettingsPage
+    }
+
+    private var visits = [Visit(page: .general)]
     private var visitIndex = 0
+    private let spaceName: (WorkspaceApplication.SpaceSettingsTarget) -> String?
     var excludedFilesDraft = SettingsRuleDraft()
     var gitHostingDraft = SettingsRuleDraft()
     var shortcutSearch = ShortcutSettingsSearch()
 
-    var selectedPage: SettingsPage { visits[visitIndex] }
+    init(spaceName: @escaping (WorkspaceApplication.SpaceSettingsTarget) -> String?) {
+        self.spaceName = spaceName
+    }
+
+    var selectedPage: SettingsPage { visits[visitIndex].page }
     var canGoBack: Bool { visitIndex > 0 }
     var canGoForward: Bool { visitIndex < visits.count - 1 }
 
     func navigate(to page: SettingsPage) {
         guard page != selectedPage else { return }
-        visits.replaceSubrange((visitIndex + 1)..., with: [page])
+        visits.replaceSubrange((visitIndex + 1)..., with: [Visit(page: page)])
         visitIndex += 1
     }
 
@@ -83,13 +93,28 @@ final class SettingsPresentation {
     func goBack() { if canGoBack { visitIndex -= 1 } }
     func goForward() { if canGoForward { visitIndex += 1 } }
 
+    func historyEntries(_ direction: DockHistoryDirection) -> [DockHistoryEntry] {
+        switch direction {
+        case .back: visits[..<visitIndex].reversed().map(historyEntry)
+        case .forward: visits[(visitIndex + 1)...].map(historyEntry)
+        }
+    }
+
+    private func historyEntry(_ visit: Visit) -> DockHistoryEntry {
+        let title = visit.page.spaceTarget.flatMap(spaceName) ?? visit.page.title
+        return DockHistoryEntry(title: title) { [weak self] in
+            guard let self, let index = visits.firstIndex(where: { $0.id == visit.id }) else { return }
+            visitIndex = index
+        }
+    }
+
     func forgetSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        let history = visits.prefix(visitIndex).filter { $0.spaceTarget != target }
+        let history = visits.prefix(visitIndex).filter { $0.page.spaceTarget != target }
         if selectedPage.spaceTarget == target {
-            visits = history.last == .spaces ? history : history + [.spaces]
+            visits = history.last?.page == .spaces ? history : history + [Visit(page: .spaces)]
             visitIndex = visits.count - 1
         } else {
-            visits.removeAll { $0.spaceTarget == target }
+            visits.removeAll { $0.page.spaceTarget == target }
             visitIndex = history.count
         }
     }
@@ -102,29 +127,21 @@ struct SettingsDockControls: View {
     let availableWidth: CGFloat
     let activate: () -> Bool
 
-    private var inlineSearchWidth: CGFloat { 266 * metrics.scale }
+    private var inlineSearchWidth: CGFloat { 210 * metrics.scale }
     private var compactSearch: Bool { availableWidth < inlineSearchWidth }
 
     var width: CGFloat {
-        let navigation = 2 * metrics.itemHeight + metrics.itemSpacing
         let desired: CGFloat
         switch presentation.selectedPage.category {
-        case .spaces: desired = navigation + metrics.itemSpacing + 44 * metrics.scale
-        case .shortcuts: desired = compactSearch ? 4 * metrics.itemHeight + 3 * metrics.itemSpacing : inlineSearchWidth
-        default: desired = navigation
+        case .spaces: desired = 44 * metrics.scale
+        case .shortcuts: desired = compactSearch ? 2 * metrics.itemHeight + metrics.itemSpacing : inlineSearchWidth
+        default: desired = 0
         }
-        return min(availableWidth, desired)
+        return availableWidth >= desired ? desired : 0
     }
 
     var body: some View {
         HStack(spacing: metrics.itemSpacing) {
-            navigationButton(String(localized: "Back", table: "Settings"), icon: "chevron.left",
-                             identifier: "bailey.settings.back", action: presentation.goBack)
-                .disabled(!presentation.canGoBack)
-            navigationButton(String(localized: "Forward", table: "Settings"), icon: "chevron.right",
-                             identifier: "bailey.settings.forward", action: presentation.goForward)
-                .disabled(!presentation.canGoForward)
-
             switch presentation.selectedPage.category {
             case .spaces:
                 let settings = AppSettings.shared
@@ -149,14 +166,6 @@ struct SettingsDockControls: View {
         .contentShape(Rectangle())
     }
 
-    private func navigationButton(_ title: String, icon: String,
-                                  identifier: String, action: @escaping () -> Void) -> some View {
-        ChromeIconButton(systemImage: icon, tooltip: title, fontSize: 10, fontWeight: .semibold) {
-            if activate() { action() }
-        }
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(identifier)
-    }
 }
 
 struct SettingsView: View {
@@ -371,8 +380,22 @@ struct SettingsView: View {
     }
 
     private func sidebarRow(_ page: SettingsPage) -> some View {
-        DockSidebarRow(title: page.title, icon: page.icon)
-            .tag(page)
+        let row = DockSidebarRow(title: page.title, icon: page.icon)
+        return Group {
+            if page == .spaces, selectedPage.spaceTarget != nil {
+                Button {
+                    presentation.navigate(to: .spaces)
+                } label: {
+                    row.frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("bailey.settings.spacesOverview")
+            } else {
+                row
+            }
+        }
+        .tag(page)
     }
 
     private var portForwardingSettings: some View {

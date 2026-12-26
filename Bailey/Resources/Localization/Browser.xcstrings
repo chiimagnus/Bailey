@@ -11,12 +11,12 @@
         }
       }
     },
-    "Back" : {
+    "Browser Controls" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "返回"
+            "value" : "浏览器控件"
           }
         }
       }
@@ -37,16 +37,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消"
-          }
-        }
-      }
-    },
-    "Forward" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "前进"
           }
         }
       }

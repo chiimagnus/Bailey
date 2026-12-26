@@ -577,7 +577,9 @@ private struct DockTreeView: View {
             let spacing = metrics.itemSpacing
             let buttonSlot = metrics.itemHeight + spacing
             let nativeReserve = manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve
+            let showsContentNavigation = AppSettings.shared.showContentNavigation
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
+                + (showsContentNavigation ? 2 * buttonSlot : 0)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
             let compositions = compositionPlacements(in: visiblePanes, dock: project.dock)
             let tools = toolPlacements(in: layout, dock: project.dock, compositions: compositions)
@@ -677,11 +679,18 @@ private struct DockTreeView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if !leftGroups.isEmpty {
-                    sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
-                        .padding(.leading, nativeReserve + spacing)
-                        .padding(.top, spacing)
+                HStack(spacing: spacing) {
+                    if !leftGroups.isEmpty {
+                        sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
+                    }
+                    if showsContentNavigation {
+                        ForEach(DockHistoryDirection.allCases, id: \.self) { direction in
+                            historyButton(direction)
+                        }
+                    }
                 }
+                .padding(.leading, nativeReserve + spacing)
+                .padding(.top, spacing)
             }
             .overlay(alignment: .topTrailing) {
                 if !rightGroups.isEmpty {
@@ -829,6 +838,33 @@ private struct DockTreeView: View {
         }
         .accessibilityLabel(title)
         .accessibilityIdentifier("bailey.dock.sidebar.\(side.rawValue)")
+        .onHover { manager.attachedWindow?.isMovable = !$0 }
+        .onDisappear { manager.attachedWindow?.isMovable = true }
+    }
+
+    private func historyButton(_ direction: DockHistoryDirection) -> some View {
+        let command = direction.command
+        let title = String(localized: command.title)
+        let enabled = manager.canNavigateContent(direction)
+        return ChromeIconButton(systemImage: direction == .back ? "chevron.left" : "chevron.right",
+                                tooltip: title, fontSize: 10, fontWeight: .semibold,
+                                shortcut: AppSettings.shared.shortcutBinding(for: command)) {
+            guard manager.attachedWindow?.isKeyWindow == true else { return }
+            manager.navigateContent(direction)
+        }
+        .disabled(!enabled)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("bailey.dock.history.\(direction.rawValue)")
+        .overlay {
+            if enabled {
+                ContextMenuClickTarget(onContextClick: {}, onMenuClosed: {}) {
+                    let entries = manager.contentHistoryEntries(direction)
+                    ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                        Button(action: entry.navigate) { Text(verbatim: entry.title) }
+                    }
+                }
+            }
+        }
         .onHover { manager.attachedWindow?.isMovable = !$0 }
         .onDisappear { manager.attachedWindow?.isMovable = true }
     }
@@ -1075,7 +1111,19 @@ struct DockTabGroupView: View {
                     activateTool(.plugins)
                 }
             }
-            let toolWidth = showsSettingsControls ? settingsControls.width : (pluginControls?.width ?? 0)
+            let browserControls = displayedBrowser.map { tabID, browser in
+                let item = DockItem.tab(tabID)
+                let scope = inputScope
+                let widthAfterTabs = available - tabStripContentWidth - buttonSlot - spacing
+                return BrowserDockControls(
+                    browser: browser, metrics: metrics,
+                    availableWidth: min(toolBudget, available * 0.6, max(metrics.itemHeight, widthAfterTabs)),
+                    isActive: project.dock.isMemberActive(item, in: group.id) && !manager.workspaceInputCovered,
+                    canFocus: { scope.allowsKeyboard(for: item) },
+                    activate: { activateTool(item) }
+                )
+            }
+            let toolWidth = browserControls?.width ?? (showsSettingsControls ? settingsControls.width : (pluginControls?.width ?? 0))
             let toolSlot = toolWidth > 0 ? toolWidth + spacing : 0
             let capacity = max(0, Int((available - minimumTabWidth - toolSlot) / buttonSlot))
             // A narrow pane gives the scrollable tab first claim on the available width.
@@ -1097,12 +1145,17 @@ struct DockTabGroupView: View {
                     headerAction(.newTab) { headerNewTabButton }
                         .padding(.leading, spacing)
                 }
-                if toolWidth > 0 {
+                if browserControls != nil || toolWidth > 0 {
                     Group {
-                        if let pluginControls { pluginControls }
+                        if let browserControls {
+                            browserControls
+                                .id(browserControls.browser.id)
+                                .onHover { manager.attachedWindow?.isMovable = !$0 }
+                                .onDisappear { manager.attachedWindow?.isMovable = true }
+                        } else if let pluginControls { pluginControls }
                         else { settingsControls }
                     }
-                    .padding(.leading, spacing)
+                    .padding(.leading, toolWidth > 0 ? spacing : 0)
                 }
             }
             .padding(.leading, leadingInset)
@@ -1141,6 +1194,12 @@ struct DockTabGroupView: View {
     private var displayedComparison: (UUID, DiffTab)? {
         guard let tab = displayedHeaderTab, case .diff(let diff) = tab.content, diff.canChangeLayout else { return nil }
         return (tab.id, diff)
+    }
+
+    private var displayedBrowser: (UUID, BrowserTab)? {
+        guard let tab = displayedHeaderTab, case .browser(let browser) = tab.content,
+              showsWorkBody, showsContent(.tab(tab.id)), !browser.isRetired else { return nil }
+        return (tab.id, browser)
     }
 
     private func diffLayoutButton(_ diff: DiffTab, tabID: UUID) -> some View {

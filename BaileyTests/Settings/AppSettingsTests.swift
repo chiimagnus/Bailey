@@ -27,6 +27,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# theme = \"system\""))
         XCTAssertTrue(source.contains("# app-icon = \"default\""))
         XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
+        XCTAssertTrue(source.contains("# workspace.show-content-navigation = true"))
         XCTAssertTrue(source.contains("# git.smart-scroll = true"))
         XCTAssertFalse(source.contains("files.auto-collapse-previous-project"))
         XCTAssertTrue(source.contains("# files.project-collapse-scope = \"previous\""))
@@ -526,6 +527,63 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(saved.contains("toolbar.visibility"))
         XCTAssertEqual(AppSettings(configURL: configURL).gitViewMode, .list)
         XCTAssertEqual(AppSettings(configURL: configURL).panelFontSize, 15)
+    }
+
+    func testContentNavigationVisibilityPreservesCustomShortcutsAcrossReload() throws {
+        let settings = AppSettings(configURL: configURL)
+        let binding = try XCTUnwrap(ShortcutBinding(configValue: "control+command+j"))
+        XCTAssertTrue(settings.showContentNavigation)
+        try settings.setShortcut(binding, for: .navigateBack)
+        settings.showContentNavigation = false
+        let hidden = AppSettings(configURL: configURL)
+        XCTAssertFalse(hidden.showContentNavigation)
+        XCTAssertEqual(hidden.shortcutBinding(for: .navigateBack), binding)
+        XCTAssertFalse(ShortcutSettingsEntry.entries(in: hidden).contains {
+            $0.command == .navigateBack || $0.command == .navigateForward
+        })
+        hidden.showContentNavigation = true
+        let restored = AppSettings(configURL: configURL)
+        XCTAssertTrue(restored.showContentNavigation)
+        XCTAssertEqual(ShortcutSettingsEntry.entries(in: restored).first { $0.command == .navigateBack }?.binding,
+                       binding)
+    }
+
+    func testSettingsHistoryMenusKeepRepeatedVisitsDistinctAndRejectPrunedVisits() throws {
+        let space = WorkspaceApplication.SpaceSettingsTarget(window: UUID(), space: UUID())
+        let presentation = SettingsPresentation { $0 == space ? "验证空间" : nil }
+        XCTAssertTrue(presentation.historyEntries(.back).isEmpty)
+        XCTAssertTrue(presentation.historyEntries(.forward).isEmpty)
+        presentation.navigate(to: .git)
+        presentation.navigate(to: .general)
+        presentation.openSpace(space)
+        presentation.navigate(to: .terminal)
+
+        let back = presentation.historyEntries(.back)
+        XCTAssertEqual(back.map(\.title),
+                       ["验证空间", SettingsPage.spaces.title, SettingsPage.general.title,
+                        SettingsPage.git.title, SettingsPage.general.title])
+        try XCTUnwrap(back.last).navigate()
+        XCTAssertEqual(presentation.selectedPage, .general)
+        XCTAssertFalse(presentation.canGoBack)
+        XCTAssertEqual(presentation.historyEntries(.forward).map(\.title),
+                       [SettingsPage.git.title, SettingsPage.general.title, SettingsPage.spaces.title,
+                        "验证空间", SettingsPage.terminal.title])
+
+        try XCTUnwrap(back.first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .space(space))
+        presentation.forgetSpace(space)
+        XCTAssertEqual(presentation.selectedPage, .spaces)
+        try XCTUnwrap(back.first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .spaces)
+        XCTAssertFalse(presentation.canGoForward)
+        try XCTUnwrap(presentation.historyEntries(.back).first).navigate()
+        XCTAssertEqual(presentation.selectedPage, .general)
+        XCTAssertTrue(presentation.canGoBack, "The second General visit is not the initial one.")
+        let spacesVisit = try XCTUnwrap(presentation.historyEntries(.forward).first)
+        presentation.navigate(to: .spaces)
+        presentation.navigate(to: .terminal)
+        spacesVisit.navigate()
+        XCTAssertEqual(presentation.selectedPage, .terminal, "A replaced visit cannot jump to its same-title replacement.")
     }
 
     func testIndependentFontSizesUseUnifiedDefaultAndRoundTrip() throws {

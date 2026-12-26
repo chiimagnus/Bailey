@@ -35,7 +35,9 @@ struct ShortcutSettingsEntry: Identifiable {
     }
 
     static func entries(in settings: AppSettings) -> [Self] {
-        ShortcutCommand.allCases.filter(\.isSettingsEntry).map { command in
+        ShortcutCommand.allCases.filter { command in
+            command.isSettingsEntry && (settings.showContentNavigation || (command != .navigateBack && command != .navigateForward))
+        }.map { command in
             Self(command: command, binding: settings.shortcutBinding(for: command),
                  hasOverride: settings.hasShortcutOverride(for: command),
                  issue: settings.shortcutIssue(for: command))

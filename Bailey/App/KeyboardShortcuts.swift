@@ -21,6 +21,8 @@ enum ShortcutCommand: String, CaseIterable {
     case settings = "settings"
     case pluginCenter = "plugin-center"
     case commandPalette = "command-palette"
+    case navigateBack = "navigate-back"
+    case navigateForward = "navigate-forward"
     case restoreClosedItem = "restore-closed-item"
     case nextSpace = "next-space"
     case previousSpace = "previous-space"
@@ -144,7 +146,7 @@ enum ShortcutCommand: String, CaseIterable {
 
     var category: Category {
         switch self {
-        case .settings, .pluginCenter, .commandPalette, .find: .workspace
+        case .settings, .pluginCenter, .commandPalette, .navigateBack, .navigateForward, .find: .workspace
         case .nextSpace, .previousSpace, .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9: .space
@@ -198,6 +200,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .settings: LocalizedStringResource("Settings…", table: "Interface")
         case .pluginCenter: LocalizedStringResource("Plugin Center", table: "Interface")
         case .commandPalette: LocalizedStringResource("Command Palette…", table: "Interface")
+        case .navigateBack: LocalizedStringResource("Go Back", table: "Interface")
+        case .navigateForward: LocalizedStringResource("Go Forward", table: "Interface")
         case .restoreClosedItem: LocalizedStringResource("Reopen Closed Item", table: "Interface")
         case .nextSpace: LocalizedStringResource("Next Space", table: "Interface")
         case .previousSpace: LocalizedStringResource("Previous Space", table: "Interface")
@@ -258,6 +262,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .settings: ShortcutBinding(key: ",", modifiers: .command)
         case .pluginCenter: ShortcutBinding(key: "x", modifiers: [.command, .shift])
         case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)
+        case .navigateBack: ShortcutBinding(key: "[", modifiers: .command)
+        case .navigateForward: ShortcutBinding(key: "]", modifiers: .command)
         case .restoreClosedItem: ShortcutBinding(key: "t", modifiers: [.command, .shift])
         case .addProjects: ShortcutBinding(key: "a", modifiers: [.command, .shift])
         case .nextProject: ShortcutBinding(key: "]", modifiers: [.command, .option])
@@ -284,7 +290,8 @@ enum ShortcutCommand: String, CaseIterable {
     // These operations need a focused document, terminal or web view, not a tree menu.
     var allowsNonCommandShortcut: Bool {
         switch self {
-        case .saveFile, .find, .clearTerminal, .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser: false
+        case .saveFile, .find, .navigateBack, .navigateForward, .clearTerminal,
+             .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser: false
         default: true
         }
     }
