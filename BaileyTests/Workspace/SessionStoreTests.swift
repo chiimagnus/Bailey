@@ -581,6 +581,10 @@ final class SessionStoreTests: XCTestCase {
     }
 
     func testClosingLastProjectAndRemovingEmptySpaceDoNotCloseOtherProjects() async throws {
+        let settings = AppSettings.shared
+        let spacesWereEnabled = settings.spacesEnabled
+        settings.spacesEnabled = true
+        defer { settings.spacesEnabled = spacesWereEnabled }
         let window = workspaceApplication.makeWindow()
         let first = Project(customDirectory: "/fixture/first", layout: window.dockLayout)
         let second = Project(customDirectory: "/fixture/second", layout: window.dockLayout)
@@ -781,13 +785,13 @@ final class SessionStoreTests: XCTestCase {
             var writtenBytes = 0
             var layoutChanges = 0
             var prior = try historyDiskEntry()
-            var priorLayout = defaults.data(forKey: "workspaceSnapshot")
+            var priorLayout = defaults.data(forKey: SessionStore.snapshotKey)
             for sample in 0..<32 {
                 let begin = ProcessInfo.processInfo.systemUptime
                 await application.flushSessionSnapshot()
                 let elapsed = (ProcessInfo.processInfo.systemUptime - begin) * 1_000
                 let current = try historyDiskEntry()
-                let currentLayout = defaults.data(forKey: "workspaceSnapshot")
+                let currentLayout = defaults.data(forKey: SessionStore.snapshotKey)
                 if sample >= 2 {
                     timings.append(elapsed)
                     if currentLayout != priorLayout { layoutChanges += 1 }
@@ -810,7 +814,7 @@ final class SessionStoreTests: XCTestCase {
             XCTAssertEqual(writtenBytes, 0)
             XCTAssertEqual(layoutChanges, 0, "No semantic change must preserve the exact layout bytes")
             XCTAssertEqual(Set(loaded.values), Set(histories.values))
-            let layoutBytes = try XCTUnwrap(defaults.data(forKey: "workspaceSnapshot")).count
+            let layoutBytes = try XCTUnwrap(defaults.data(forKey: SessionStore.snapshotKey)).count
             let quitStart = ProcessInfo.processInfo.systemUptime
             let quitPrepared = await application.saveBeforeTermination()
             XCTAssertTrue(quitPrepared)
@@ -822,21 +826,6 @@ final class SessionStoreTests: XCTestCase {
                 + " restore_models_ms=\((attached - decoded) * 1_000) quit_flush_ms=\(quitMilliseconds)")
             for manager in managers { manager.windowClosed() }
         }
-    }
-
-    func testRetiredProjectPanelSnapshotIsNotRestored() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: BaileyInstanceMode.snapshotSuiteName))
-        let key = "workspaceSnapshot"
-        let previous = defaults.object(forKey: key)
-        defer { defaults.set(previous, forKey: key) }
-        let snapshot = SessionSnapshot(projects: [], selectedProjectIndex: nil,
-                                       layout: .group(DockGroup(items: [.files])))
-        let data = try JSONEncoder().encode(AppSnapshot(windows: [snapshot]))
-        defaults.set(data, forKey: key)
-        XCTAssertEqual(SessionStore.load(), [snapshot])
-        let old = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"files\"", with: "\"projects\"")
-        defaults.set(Data(old.utf8), forKey: key)
-        XCTAssertTrue(SessionStore.load().isEmpty)
     }
 
     func testSpaceSnapshotRequiresItsDefaultIdentity() throws {
@@ -858,7 +847,7 @@ final class SessionStoreTests: XCTestCase {
         defer { original.windowClosed(); restored.windowClosed() }
         let blank = try XCTUnwrap(original.dockLayout.root.groups.first { $0.isVacant }?.selected)
         original.closePanel(blank, in: original.windowTabs)
-        original.showPanel(.plugins)
+        let pluginTab = try XCTUnwrap(original.openPluginCenter())
         let folders: GitStatusModel.WorktreeFolderSnapshot = [
             "local": ["/fixture/repository": ["Sources": .init(visible: [.unstaged], folded: [.unstaged])]]
         ]
@@ -867,13 +856,26 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(saved.projects.isEmpty)
         XCTAssertNil(saved.spaces)
         XCTAssertFalse(saved.layout.groups.contains(where: \.isVacant))
-        XCTAssertNotNil(saved.layout.group(containing: .plugins))
+        XCTAssertTrue(saved.hasUniqueBuiltinTabs)
+        XCTAssertEqual(saved.windowTabs.tabs.compactMap { tab -> BuiltinTabKind? in
+            if case .builtin(let kind) = tab.content { kind } else { nil }
+        }, [.plugins])
+        XCTAssertNil(saved.layout.groups.first { $0.items.contains(.tab(pluginTab.id)) })
         let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(saved))
+        var duplicateBuiltin = decoded
+        let pluginSnapshot = try XCTUnwrap(duplicateBuiltin.windowTabs.tabs.first)
+        duplicateBuiltin.windowTabs.tabs.append(pluginSnapshot)
+        let rejected = workspaceApplication.makeWindow()
+        defer { rejected.windowClosed() }
+        XCTAssertFalse(duplicateBuiltin.hasUniqueBuiltinTabs)
+        XCTAssertFalse(rejected.restore(from: duplicateBuiltin, histories: [:]))
 
         XCTAssertTrue(restored.restore(from: decoded, histories: [:]))
         XCTAssertEqual(restored.dockLayout.root, saved.layout)
         XCTAssertEqual(restored.git.worktreeFolderSnapshot, folders)
         XCTAssertNil(restored.selectedProject)
+        let restoredPlugin = try XCTUnwrap(restored.windowTabs.builtinTab(.plugins))
+        XCTAssertEqual(restored.windowTabs.selectedTab?.id, restoredPlugin.id)
     }
 
     func testWindowTabsRoundTripSeparatelyFromTheSelectedProject() throws {
@@ -894,11 +896,17 @@ final class SessionStoreTests: XCTestCase {
         ).first)
         original.windowTabs.selectTab(terminal.id)
         original.newBrowserTab(inGroup: group.id)
-        original.showPanel(.settings)
         let browser = try XCTUnwrap(original.windowTabs.selectedTab)
+        let presentation = try XCTUnwrap(original.openSettings())
+        let settingsTab = try XCTUnwrap(original.windowTabs.builtinTab(.settings))
+        guard case .settings(let storedPresentation) = settingsTab.content else {
+            return XCTFail("The Settings tab must own its presentation.")
+        }
+        XCTAssertTrue(presentation === storedPresentation)
         let dock = original.windowTabs.dock
-        XCTAssertTrue(dock.compose(.settings, with: .tab(browser.id)))
-        let stack = try XCTUnwrap(dock.composition(containing: .settings))
+        let settingsItem = DockItem.tab(settingsTab.id)
+        XCTAssertTrue(dock.compose(settingsItem, with: .tab(browser.id)))
+        let stack = try XCTUnwrap(dock.composition(containing: settingsItem))
         XCTAssertTrue(dock.setCompositionFraction(0.6, for: stack.id))
 
         let project = Project(customDirectory: "/fixture/restored-window-tabs", layout: original.dockLayout)
@@ -909,7 +917,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(snapshot.projects[0].tabs.isEmpty)
         XCTAssertEqual(histories[historyKey], transcript)
         let pruned = SessionStore.State(windows: [snapshot], histories: [:]).withAvailableHistories()
-        XCTAssertNil(pruned.windows[0].windowTabs?.tabs.first?.historyKey)
+        XCTAssertNil(pruned.windows[0].windowTabs.tabs.first?.historyKey)
 
         let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(snapshot))
         XCTAssertTrue(restored.restore(from: decoded, histories: histories))
@@ -918,8 +926,9 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertNil(restored.selectedProject)
         XCTAssertEqual(restored.windowTabs.sessions.first?.historyPersistenceKey, historyKey)
         XCTAssertEqual(restored.windowTabs.sessions.first?.persistedHistory, transcript)
-        XCTAssertEqual(restored.windowTabs.tabs.count, 2)
-        XCTAssertEqual(restored.windowTabs.dock.composition(containing: .settings)?.fraction, 0.6)
+        XCTAssertEqual(restored.windowTabs.tabs.count, 3)
+        let restoredSettings = try XCTUnwrap(restored.windowTabs.builtinTab(.settings))
+        XCTAssertEqual(restored.windowTabs.dock.composition(containing: .tab(restoredSettings.id))?.fraction, 0.6)
         XCTAssertEqual(restored.windowTabs.dock.activeGroupID, group.id)
         let active = restored.makeWindowSnapshot()
         XCTAssertTrue(restoredWindowTabs.restore(from: active.snapshot, histories: active.histories))
@@ -1056,7 +1065,7 @@ final class SessionStoreTests: XCTestCase {
     func testIsolatedSnapshotsDoNotReadOrOverwritePreviousTestRuns() {
         XCTAssertTrue(BaileyInstanceMode.isIsolated)
         let oldSuite = UserDefaults(suiteName: AppIdentity.bundleIdentifier + ".isolated-ui-test")
-        let oldBytes = oldSuite?.data(forKey: "workspaceSnapshot")
+        let oldBytes = oldSuite?.data(forKey: SessionStore.snapshotKey)
         let activeSuite = BaileyInstanceMode.snapshotSuiteName
         XCTAssertNotEqual(activeSuite, AppIdentity.bundleIdentifier + ".isolated-ui-test")
         XCTAssertTrue(activeSuite.hasPrefix(AppIdentity.bundleIdentifier + ".isolated-ui-test."))
@@ -1065,8 +1074,56 @@ final class SessionStoreTests: XCTestCase {
         defer { SessionStore.save(saved) }
         SessionStore.save([SessionSnapshot(projects: [], selectedProjectIndex: nil, layout: .group(DockGroup(items: [.files])))])
         XCTAssertEqual(SessionStore.load().count, 1)
-        XCTAssertEqual(oldSuite?.data(forKey: "workspaceSnapshot"), oldBytes,
+        XCTAssertEqual(oldSuite?.data(forKey: SessionStore.snapshotKey), oldBytes,
                        "An isolated XCTest instance must never change previous test fixtures")
+    }
+
+    func testWorkspaceStorageDoesNotReadOrWriteThePreviousNamespace() async throws {
+        XCTAssertTrue(BaileyInstanceMode.isIsolated)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: BaileyInstanceMode.snapshotSuiteName))
+        let oldKey = "workspaceSnapshot"
+        let oldSnapshot = defaults.data(forKey: oldKey)
+        let currentSnapshot = defaults.data(forKey: SessionStore.snapshotKey)
+        let historyDirectory = isolatedHistoryFile.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
+        let oldHistoryURL = historyDirectory.appendingPathComponent(
+            "bailey-terminal-history-test-\(BaileyInstanceMode.testRunID).json"
+        )
+        let priorOldHistory = try? Data(contentsOf: oldHistoryURL)
+        let priorCurrentHistory = TerminalHistoryStore.load()
+        defer {
+            defaults.set(oldSnapshot, forKey: oldKey)
+            defaults.set(currentSnapshot, forKey: SessionStore.snapshotKey)
+            defaults.synchronize()
+            if let priorOldHistory { try? priorOldHistory.write(to: oldHistoryURL, options: .atomic) }
+            else { try? FileManager.default.removeItem(at: oldHistoryURL) }
+            TerminalHistoryStore.save(priorCurrentHistory)
+        }
+
+        var window = SessionSnapshot(
+            projects: [], selectedProjectIndex: nil, layout: .group(DockGroup(items: [.files]))
+        )
+        window.windowTabs.tabs = [.init(content: .session(workingDirectory: "/fixture"), historyKey: "shell")]
+        let oldBytes = try JSONEncoder().encode(AppSnapshot(windows: [window]))
+        let oldHistoryBytes = try JSONEncoder().encode(["shell": "from another namespace"])
+        defaults.removeObject(forKey: SessionStore.snapshotKey)
+        defaults.set(oldBytes, forKey: oldKey)
+        XCTAssertTrue(TerminalHistoryStore.save([:]))
+        try oldHistoryBytes.write(to: oldHistoryURL)
+
+        let store = SessionStore()
+        let empty = await store.loadWorkspace()
+        XCTAssertTrue(empty.windows.isEmpty)
+        XCTAssertTrue(empty.histories.isEmpty)
+        XCTAssertTrue(TerminalHistoryStore.load().isEmpty)
+
+        let wrote = await store.write(.init(windows: [window], histories: ["shell": "current"]), sequence: 1)
+        XCTAssertTrue(wrote)
+        let restored = await SessionStore().loadWorkspace()
+        XCTAssertEqual(restored.windows, [window])
+        XCTAssertEqual(restored.histories, ["shell": "current"])
+        XCTAssertEqual(defaults.data(forKey: oldKey), oldBytes)
+        XCTAssertEqual(try Data(contentsOf: oldHistoryURL), oldHistoryBytes)
     }
 
     func testWindowCloseReleasesTabsOfRetainedProjectsAfterSavingSnapshot() async throws {
@@ -1660,11 +1717,11 @@ final class SessionStoreTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(
             suiteName: BaileyInstanceMode.snapshotSuiteName
         ))
-        let originalData = try XCTUnwrap(defaults.data(forKey: "workspaceSnapshot"))
+        let originalData = try XCTUnwrap(defaults.data(forKey: SessionStore.snapshotKey))
         first.toggleCommandPalette()
         first.dismissCommandPalette()
         try await Task.sleep(for: .milliseconds(650))
-        XCTAssertEqual(defaults.data(forKey: "workspaceSnapshot"), originalData)
+        XCTAssertEqual(defaults.data(forKey: SessionStore.snapshotKey), originalData)
 
         let tabAdded = expectation(description: "Nested project tab change is observed without manager relays")
         withObservationTracking({ _ = first.selectedProject?.tabs.map(\.id) }) { tabAdded.fulfill() }
@@ -1685,7 +1742,7 @@ final class SessionStoreTests: XCTestCase {
 
         // Editing bytes and the dirty indicator are not persisted. Only the
         // existing file path and editor location belong to the snapshot.
-        let savedFileSnapshot = try XCTUnwrap(defaults.data(forKey: "workspaceSnapshot"))
+        let savedFileSnapshot = try XCTUnwrap(defaults.data(forKey: SessionStore.snapshotKey))
         guard case .file(let file) = fileTab.content else {
             return XCTFail("Expected a file tab")
         }
@@ -1694,7 +1751,7 @@ final class SessionStoreTests: XCTestCase {
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         try await Task.sleep(for: .milliseconds(650))
-        XCTAssertEqual(defaults.data(forKey: "workspaceSnapshot"), savedFileSnapshot)
+        XCTAssertEqual(defaults.data(forKey: SessionStore.snapshotKey), savedFileSnapshot)
         file.replaceFixtureText("fixture\n")
         file.refreshDirtyState()
 
@@ -1808,6 +1865,18 @@ final class SessionStoreTests: XCTestCase {
             XCTAssertEqual(window.dockLayout.root, before)
             XCTAssertTrue(window.projects.isEmpty)
         }
+
+        let duplicateSettingsTabs = SessionSnapshot.ProjectSnapshot(
+            customDirectory: "/fixture/duplicate-settings",
+            tabs: [.init(content: .builtin(.settings)), .init(content: .builtin(.settings))],
+            selectedTabIndex: 0, groups: []
+        )
+        let duplicateBuiltinSnapshot = SessionSnapshot(
+            projects: [duplicateSettingsTabs], selectedProjectIndex: 0, layout: before
+        )
+        XCTAssertFalse(window.restore(from: duplicateBuiltinSnapshot, histories: [:]))
+        XCTAssertEqual(window.dockLayout.root, before)
+        XCTAssertTrue(window.projects.isEmpty)
     }
 
     func testOnlyCurrentWindowSnapshotSchemaIsAccepted() throws {
@@ -1829,6 +1898,11 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertThrowsError(try decoder.decode(SessionSnapshot.self,
             from: JSONSerialization.data(withJSONObject: missingLayout)))
 
+        var missingWindowTabs = current
+        missingWindowTabs.removeValue(forKey: "windowTabs")
+        XCTAssertThrowsError(try decoder.decode(SessionSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: missingWindowTabs)))
+
         let projects = try XCTUnwrap(current["projects"] as? [[String: Any]])
         var missingGroups = projects
         missingGroups[0].removeValue(forKey: "groups")
@@ -1845,11 +1919,11 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertThrowsError(try decoder.decode(SessionSnapshot.self,
             from: JSONSerialization.data(withJSONObject: invalid)))
 
-        var retiredInfo = projects
         var groups = try XCTUnwrap(projects[0]["groups"] as? [[String: Any]])
-        groups[0]["items"] = [["info": [:] as [String: Any]]]
-        retiredInfo[0]["groups"] = groups
-        invalid["projects"] = retiredInfo
+        groups[0]["items"] = [["unknown": [:] as [String: Any]]]
+        var unknownKind = projects
+        unknownKind[0]["groups"] = groups
+        invalid["projects"] = unknownKind
         XCTAssertThrowsError(try decoder.decode(SessionSnapshot.self,
             from: JSONSerialization.data(withJSONObject: invalid)))
     }

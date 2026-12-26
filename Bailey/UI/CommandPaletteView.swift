@@ -390,7 +390,7 @@ struct CommandPaletteView: View {
 
         items.append(
             PaletteCommand(id: "settings", title: LocalizedStringResource("Settings…", table: "Interface"), systemImage: "gearshape", shortcut: settings.shortcutBinding(for: .settings)?.displayText) {
-                manager.showPanel(.settings)
+                manager.openSettings()
             }
         )
         return items

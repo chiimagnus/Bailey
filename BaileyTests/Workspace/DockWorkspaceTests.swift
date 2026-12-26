@@ -9,7 +9,7 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
-    func testOrdinaryBrowserDiffAndPairedPreviewCanShareAStackWithWindowTools() async throws {
+    func testBuiltInPluginTabCanShareAProjectStackWithBrowserDiffAndPreview() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -37,8 +37,8 @@ final class DockWorkspaceTests: XCTestCase {
         let diffTab = PaneTab(content: .diff(diff))
         project.append(browserTab)
         project.append(diffTab)
-        manager.showPanel(.plugins)
-        let toolHome = try XCTUnwrap(manager.dockLayout.root.group(containing: .plugins)?.id)
+        let pluginTab = try XCTUnwrap(manager.openPluginCenter())
+        let pluginItem = DockItem.tab(pluginTab.id)
 
         let dock = project.dock
         let browserItem = DockItem.tab(browserTab.id)
@@ -46,19 +46,18 @@ final class DockWorkspaceTests: XCTestCase {
         guard dock.compose(diffItem, with: browserItem) else { return XCTFail("Two ordinary tab owners can stack") }
         let stack = try XCTUnwrap(dock.composition(containing: browserItem))
         XCTAssertTrue(dock.compose(companion, with: stack.item))
-        XCTAssertTrue(dock.compose(.plugins, with: stack.item))
+        XCTAssertTrue(dock.compose(pluginItem, with: stack.item))
         XCTAssertEqual(dock.composition(containing: browserItem)?.members,
-                       [browserItem, diffItem, companion, .plugins])
+                       [browserItem, diffItem, companion, pluginItem])
         XCTAssertEqual(dock.workEntries.first(where: { $0.id == stack.item })?.tabIDs,
-                       [browserTab.id, diffTab.id], "A paired preview does not own a second document")
+                       [browserTab.id, diffTab.id, pluginTab.id], "The built-in panel is an ordinary tab owner")
         XCTAssertFalse(dock.canCompose(.tab(UUID()), with: stack.item))
         XCTAssertFalse(dock.canCompose(stack.item, with: .tab(fileTab.id)), "Compositions remain flat")
         XCTAssertNil(browser.preparedWebView, "The move alone does not start WebKit")
         XCTAssertNil(diff.nativeSurface, "The move alone does not create a native Diff")
 
         manager.selectProject(id: other.id)
-        XCTAssertNil(other.dock.composition(containing: .plugins))
-        XCTAssertEqual(other.dock.group(containing: .plugins)?.id, toolHome)
+        XCTAssertNil(other.builtinTab(.plugins), "A project's built-in tab is not borrowed from another project")
         XCTAssertNil(other.dock.group(containing: browserItem))
 
         manager.selectProject(id: project.id)
@@ -69,9 +68,9 @@ final class DockWorkspaceTests: XCTestCase {
         let saved = dock.snapshot(tabIDs: project.tabs.map(\.id))
         project.restoreDock(saved)
         XCTAssertNil(dock.group(containing: companion), "Preview companions remain session-only")
-        XCTAssertEqual(dock.composition(containing: browserItem)?.members, [browserItem, diffItem, .plugins])
-        XCTAssertTrue(dock.detach(.plugins, from: stack.id))
-        XCTAssertEqual(dock.group(containing: .plugins)?.id, toolHome)
+        XCTAssertEqual(dock.composition(containing: browserItem)?.members, [browserItem, diffItem, pluginItem])
+        XCTAssertTrue(dock.detach(pluginItem, from: stack.id))
+        XCTAssertEqual(dock.group(containing: pluginItem)?.selected, pluginItem)
     }
 
     func testMixedCompositionHasOneWorkStopAndNeverLeaksMembersToAnotherProject() async throws {
@@ -249,7 +248,6 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertFalse(window.dockLayout.availableTools.contains(.files))
         XCTAssertFalse(window.dockLayout.availableTools.contains(.git))
         XCTAssertFalse(dock.canCompose(.git, with: .files))
-        XCTAssertFalse(dock.canCompose(.git, with: .plugins))
 
         XCTAssertTrue(dock.detach(.git, from: composition.id))
         XCTAssertNil(dock.composition(containing: .files))
@@ -338,17 +336,19 @@ final class DockWorkspaceTests: XCTestCase {
         let outer = DockItem.composition(composition.id)
         let origin = try XCTUnwrap(dock.group(containing: outer))
         let destination = try XCTUnwrap(dock.root.groups.first { $0.isVacant })
-        XCTAssertTrue(dock.place(.plugins, in: origin.id))
+        let siblingTab = DockItem.tab(UUID())
+        XCTAssertTrue(dock.place(siblingTab, in: origin.id))
+        XCTAssertTrue(dock.root.group(id: destination.id)?.isVacant == true)
         dock.select(outer, extending: .toggle)
-        XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
+        XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, siblingTab])
         dock.select(.git)
         XCTAssertEqual(dock.activeMember, .git)
-        XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, .plugins])
+        XCTAssertEqual(Set(dock.selection(in: origin.id)), [outer, siblingTab])
 
         XCTAssertTrue(dock.move(outer, into: destination.id, items: [outer]))
         XCTAssertEqual(dock.group(containing: .files)?.id, destination.id)
         XCTAssertEqual(dock.group(containing: .git)?.id, destination.id)
-        XCTAssertEqual(dock.group(containing: .plugins)?.id, origin.id)
+        XCTAssertEqual(dock.group(containing: siblingTab)?.id, origin.id)
         XCTAssertEqual(dock.composition(containing: .git), composition)
         XCTAssertEqual(dock.activeMember, .git)
     }
@@ -470,29 +470,19 @@ final class DockWorkspaceTests: XCTestCase {
         }
     }
 
-    func testPartiallyBorrowedToolStackEditsTitlesAtTheWindowOwner() throws {
+    func testProjectCompositionTitleEditsDoNotLeakIntoWindowOwnedTools() throws {
         let layout = DockWindowLayout()
         let editing = DockWorkspaceModel(layout: layout)
         let sibling = DockWorkspaceModel(layout: layout)
-        let group = try XCTUnwrap(editing.group(containing: .git))
-        XCTAssertTrue(editing.place(.plugins, in: group.id))
         XCTAssertTrue(editing.compose(.files, with: .git))
         let shared = try XCTUnwrap(editing.composition(containing: .git))
-        XCTAssertTrue(editing.compose(.plugins, with: shared.item))
-        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .plugins, in: shared.id))
         let editor = DockItem.tab(UUID())
         editing.syncTabs([try XCTUnwrap(editor.tabID)], near: nil)
         XCTAssertTrue(editing.compose(editor, with: shared.item))
         let local = try XCTUnwrap(editing.composition(containing: editor))
-        XCTAssertTrue(editing.detach(.files, from: local.id))
-        XCTAssertTrue(editing.detach(.git, from: local.id))
-        XCTAssertEqual(editing.composition(containing: .git)?.members, [.git, .files])
-        XCTAssertFalse(editing.setMemberTitleHidden(false, for: .plugins, in: shared.id))
-
-        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .git, in: shared.id))
-        XCTAssertEqual(editing.composition(containing: .git)?.hiddenTitles, [.git])
-        XCTAssertEqual(sibling.composition(containing: .git)?.hiddenTitles, [.git, .plugins])
-        XCTAssertEqual(editing.composition(containing: editor)?.hiddenTitles, [.plugins])
+        XCTAssertTrue(editing.setMemberTitleHidden(true, for: .git, in: local.id))
+        XCTAssertEqual(editing.composition(containing: editor)?.hiddenTitles, [.git])
+        XCTAssertNil(sibling.composition(containing: .git)?.hiddenTitles)
         XCTAssertTrue(layout.root.hasValidWindowGroups)
     }
 
@@ -527,8 +517,12 @@ final class DockWorkspaceTests: XCTestCase {
             let p = project()
             let dock = p.dock
             let destination = try target(dock, tool: .git)
+            var otherTab: DockItem?
             if invalidation >= 4 {
-                XCTAssertTrue(dock.place(.plugins, in: destination.id))
+                let insertedTab = DockItem.tab(UUID())
+                otherTab = insertedTab
+                dock.syncTabs([try XCTUnwrap(insertedTab.tabID)], near: nil)
+                XCTAssertTrue(dock.place(insertedTab, in: destination.id))
                 dock.select(.git)
             }
             let body = destination.frame.divided(atDistance: DockMetrics.standard.headerHeight, from: .minYEdge).remainder
@@ -545,7 +539,7 @@ final class DockWorkspaceTests: XCTestCase {
             case 1: drag.setRootFrame(frame.offsetBy(dx: 1, dy: 0))
             case 2: dock.toggleSide(.right)
             case 3: XCTAssertFalse(drag.finish(project: project()))
-            default: dock.select(.plugins)
+            default: dock.select(try XCTUnwrap(otherTab))
             }
             let unchanged = dock.root
             XCTAssertFalse(drag.finish(project: p, at: point))
@@ -593,17 +587,19 @@ final class DockWorkspaceTests: XCTestCase {
 
         let multiple = project()
         let left = try target(multiple.dock, tool: .files)
+        let extraTab = DockItem.tab(UUID())
+        XCTAssertTrue(multiple.dock.place(extraTab, in: left.id))
         let rightOfMultiple = try target(multiple.dock, tool: .git)
-        XCTAssertTrue(multiple.dock.place(.plugins, in: left.id))
         multiple.dock.select(.files)
-        multiple.dock.select(.plugins, extending: .toggle)
-        XCTAssertEqual(Set(multiple.dock.commandTargets(for: .files)), [.files, .plugins])
+        multiple.dock.select(extraTab, extending: .toggle)
+        XCTAssertEqual(Set(multiple.dock.commandTargets(for: .files)), [.files, extraTab])
         drag.begin(.files, dock: multiple.dock)
         let middle = CGPoint(x: rightOfMultiple.frame.midX, y: rightOfMultiple.frame.midY)
         drag.update(.files, at: middle, dock: multiple.dock)
         XCTAssertNil(try XCTUnwrap(drag.position).embeddingTarget)
+        XCTAssertNil(try XCTUnwrap(drag.position).edge)
         XCTAssertFalse(drag.finish(project: multiple, at: middle))
-        XCTAssertEqual(Set(try XCTUnwrap(multiple.dock.group(containing: .git)).items), [.files, .git, .plugins])
+        XCTAssertEqual(Set(try XCTUnwrap(multiple.dock.group(containing: .git)).items), [.files, .git, extraTab])
     }
 
     func testPluginCenterFiltersTheCatalogAndKeepsDetailsOnAMatchingEntry() throws {
@@ -633,7 +629,7 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(center.selectedEntry(in: center.matches)?.page, .preview(.markdown))
     }
 
-    func testPluginCenterReusesMovedDockTabAndRestoresWithoutLeakingAcrossWindows() throws {
+    func testPluginCenterKeepsOneIndependentTabPerProjectAndRestoresItsPlacement() throws {
         let manager = workspaceApplication.makeWindow()
         let otherWindow = workspaceApplication.makeWindow()
         defer { manager.windowClosed(); otherWindow.windowClosed() }
@@ -641,37 +637,49 @@ final class DockWorkspaceTests: XCTestCase {
         let second = Project(customDirectory: "/fixture/second", layout: manager.dockLayout)
         manager.projects = [first, second]
         manager.selectProject(id: first.id)
-        let workGroup = try XCTUnwrap(first.dock.root.groups.first { $0.isVacant })
         let gitGroup = try XCTUnwrap(first.dock.group(containing: .git))
-        XCTAssertNil(first.dock.group(containing: .plugins))
-        XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
-
-        manager.showPanel(.plugins)
-        XCTAssertEqual(first.dock.activeGroup?.id, workGroup.id)
-        XCTAssertTrue(first.dock.move(.plugins, into: gitGroup.id))
+        let pluginTab = try XCTUnwrap(manager.openPluginCenter())
+        let plugin = try XCTUnwrap(first.builtinTab(.plugins))
+        XCTAssertTrue(pluginTab === plugin)
+        guard case .plugins(let firstPresentation) = plugin.content else {
+            return XCTFail("The project owns the plugin presentation")
+        }
+        firstPresentation.search = "PDF"
+        XCTAssertTrue(first.movePanels(.tab(plugin.id), into: gitGroup.id))
         first.selectPanel(.git)
-        manager.showPanel(.plugins)
-        XCTAssertEqual(first.dock.activeGroup?.selected, .plugins)
-        XCTAssertEqual(first.dock.group(containing: .plugins)?.id, gitGroup.id)
-        XCTAssertEqual(first.dock.root.groups.flatMap(\.items).filter { $0 == .plugins }.count, 1)
-        XCTAssertNil(otherWindow.dockLayout.root.group(containing: .plugins))
+        XCTAssertTrue(manager.openPluginCenter() === plugin)
+        XCTAssertEqual(first.dock.activeGroup?.selected, .tab(plugin.id))
+        XCTAssertEqual(first.dock.group(containing: .tab(plugin.id))?.id, gitGroup.id)
+        XCTAssertNil(second.builtinTab(.plugins))
+
+        manager.selectProject(id: second.id)
+        let secondPlugin = try XCTUnwrap(manager.openPluginCenter())
+        XCTAssertTrue(secondPlugin !== plugin)
+        XCTAssertTrue(second.builtinTab(.plugins) === secondPlugin)
+        guard case .plugins(let secondPresentation) = secondPlugin.content else {
+            return XCTFail("Each project owns an independent plugin presentation")
+        }
+        XCTAssertTrue(secondPresentation.search.isEmpty)
+        manager.selectProject(id: first.id)
+        XCTAssertTrue(manager.openPluginCenter() === plugin)
 
         let data = try JSONEncoder().encode(manager.makeWindowSnapshot().snapshot)
         let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: data)
         XCTAssertTrue(otherWindow.restore(from: snapshot, histories: [:]))
-        XCTAssertEqual(otherWindow.selectedProject?.dock.group(containing: .plugins)?.selected, .plugins)
+        let restoredFirst = try XCTUnwrap(otherWindow.selectedProject)
+        let restoredPlugin = try XCTUnwrap(restoredFirst.builtinTab(.plugins))
+        XCTAssertEqual(restoredFirst.dock.group(containing: .tab(restoredPlugin.id))?.selected, .tab(restoredPlugin.id))
+        XCTAssertEqual(restoredFirst.dock.group(containing: .tab(restoredPlugin.id))?.id,
+                       restoredFirst.dock.group(containing: .git)?.id)
 
         manager.selectProject(id: second.id)
-        XCTAssertEqual(second.dock.group(containing: .plugins)?.id, gitGroup.id)
-        manager.showPanel(.plugins)
-        manager.closeActivePanelOrWindow()
-        XCTAssertNil(manager.dockLayout.root.group(containing: .plugins))
-        XCTAssertEqual(second.dock.group(containing: .git)?.id, gitGroup.id)
+        XCTAssertTrue(second.builtinTab(.plugins) === secondPlugin)
+        manager.closePanel(.tab(secondPlugin.id), in: second)
+        XCTAssertNil(second.builtinTab(.plugins))
         XCTAssertEqual(manager.projects.count, 2)
-        XCTAssertFalse(manager.dockLayout.availableTools.contains(.plugins))
     }
 
-    func testSettingsUsesOneMovableToolPerWindowAndRestoresItsStack() throws {
+    func testSettingsKeepsOneTabPerProjectAndRestoresAsOrdinaryWork() throws {
         let manager = workspaceApplication.makeWindow()
         let otherWindow = workspaceApplication.makeWindow()
         defer { manager.windowClosed(); otherWindow.windowClosed() }
@@ -679,42 +687,49 @@ final class DockWorkspaceTests: XCTestCase {
         let otherProject = Project(customDirectory: "/fixture/second", layout: manager.dockLayout)
         manager.projects = [project, otherProject]
         manager.selectProject(id: project.id)
-        workspaceApplication.showSettings(in: manager)
-        manager.settingsPresentation.navigate(to: .git)
+        let settings = try XCTUnwrap(manager.openSettings())
+        settings.navigate(to: .git)
+        let settingsTab = try XCTUnwrap(project.builtinTab(.settings))
         let gitGroup = try XCTUnwrap(project.dock.group(containing: .git))
-        XCTAssertTrue(project.dock.move(.settings, into: gitGroup.id, edge: .bottom))
-        let home = try XCTUnwrap(project.dock.group(containing: .settings)?.id)
-        XCTAssertNotEqual(home, gitGroup.id)
-        XCTAssertTrue(project.dock.compose(.settings, with: .git))
-        let stack = try XCTUnwrap(project.dock.composition(containing: .settings))
-        XCTAssertTrue(project.dock.setMemberCollapsed(.settings, in: stack.id, collapsed: true))
+        let settingsItem = DockItem.tab(settingsTab.id)
+        XCTAssertTrue(project.movePanels(settingsItem, into: gitGroup.id, edge: .bottom))
+        XCTAssertTrue(project.dock.compose(settingsItem, with: .git))
+        let stack = try XCTUnwrap(project.dock.composition(containing: settingsItem))
+        XCTAssertTrue(project.dock.setMemberCollapsed(settingsItem, in: stack.id, collapsed: true))
         XCTAssertFalse(manager.isSettingsActive)
-        workspaceApplication.showSettings(in: manager)
-        workspaceApplication.showSettings(in: manager)
+        XCTAssertTrue(manager.openSettings() === settings)
+        XCTAssertTrue(manager.openSettings() === settings)
         XCTAssertTrue(manager.isSettingsActive)
-        XCTAssertFalse(project.dock.isMemberCollapsed(.settings, in: stack.id))
-        XCTAssertEqual(project.dock.composition(containing: .settings)?.members, [.git, .settings])
-        XCTAssertEqual(project.dock.root.groups.filter { $0.contains(.settings) }.map(\.id), [gitGroup.id])
-        XCTAssertNil(otherWindow.dockLayout.root.group(containing: .settings))
-        XCTAssertEqual(otherWindow.settingsPresentation.selectedPage, .general)
+        XCTAssertFalse(project.dock.isMemberCollapsed(settingsItem, in: stack.id))
+        XCTAssertEqual(project.dock.composition(containing: settingsItem)?.members, [.git, settingsItem])
+        XCTAssertTrue(project.dock.workEntries.contains { $0.id == stack.item })
+        XCTAssertNil(otherProject.builtinTab(.settings))
 
-        manager.selectProject(id: otherProject.id)
-        XCTAssertEqual(otherProject.dock.composition(containing: .settings)?.id, stack.id)
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .git)
         let snapshot = try JSONDecoder().decode(SessionSnapshot.self,
             from: JSONEncoder().encode(manager.makeWindowSnapshot().snapshot))
         XCTAssertTrue(otherWindow.restore(from: snapshot, histories: [:]))
-        XCTAssertEqual(otherWindow.selectedProject?.dock.composition(containing: .settings)?.members, [.git, .settings])
-        XCTAssertTrue(manager.dockLayout.root.hasValidWindowGroups)
-        XCTAssertTrue(otherProject.dock.detach(.settings, from: stack.id))
-        workspaceApplication.showSettings(in: manager)
-        manager.closeActivePanelOrWindow()
-        XCTAssertNil(manager.dockLayout.root.group(containing: .settings))
-        XCTAssertNotNil(manager.dockLayout.root.group(containing: .git))
-        XCTAssertFalse(manager.isClosed)
-        workspaceApplication.showSettings(in: manager)
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .git)
-        XCTAssertTrue(manager.settingsPresentation.canGoBack)
+        let restoredProject = try XCTUnwrap(otherWindow.selectedProject)
+        let restoredSettingsTab = try XCTUnwrap(restoredProject.builtinTab(.settings))
+        XCTAssertNotEqual(restoredSettingsTab.id, settingsTab.id)
+        XCTAssertEqual(restoredProject.dock.composition(containing: .tab(restoredSettingsTab.id))?.members,
+                       [.git, .tab(restoredSettingsTab.id)])
+        guard case .settings(let restoredSettings) = restoredSettingsTab.content else {
+            return XCTFail("Restoration must retain the built-in tab kind")
+        }
+        XCTAssertEqual(restoredSettings.selectedPage, .general, "Settings page history is not session-snapshot state")
+
+        manager.selectProject(id: otherProject.id)
+        let secondSettings = try XCTUnwrap(manager.openSettings())
+        XCTAssertTrue(secondSettings !== settings)
+        let secondSettingsTab = try XCTUnwrap(otherProject.builtinTab(.settings))
+        XCTAssertTrue(manager.openSettings() === secondSettings)
+        manager.closePanel(.tab(secondSettingsTab.id), in: otherProject)
+        XCTAssertNil(otherProject.builtinTab(.settings))
+        let reopenedSettings = try XCTUnwrap(manager.openSettings())
+        XCTAssertTrue(reopenedSettings !== secondSettings)
+        XCTAssertEqual(reopenedSettings.selectedPage, .general)
+        manager.selectProject(id: project.id)
+        XCTAssertTrue(manager.openSettings() === settings)
     }
 
     func testWindowCommandsCreateAndCloseWorkTabsWithoutAProject() throws {
@@ -733,94 +748,190 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(manager.projects.isEmpty)
     }
 
+    func testNewTerminalUsesTheActiveBuiltInTabGroup() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let settings = try XCTUnwrap(manager.openSettings())
+        let settingsTab = try XCTUnwrap(manager.windowTabs.builtinTab(.settings))
+        let settingsGroup = try XCTUnwrap(manager.windowTabs.dock.group(containing: .tab(settingsTab.id)))
+        XCTAssertEqual(manager.windowTabs.selectedTabID, settingsTab.id)
+        XCTAssertTrue(manager.isSettingsActive)
+
+        manager.newSession()
+        let settingsTerminal = try XCTUnwrap(manager.windowTabs.selectedTab)
+        XCTAssertEqual(manager.windowTabs.dock.group(containing: .tab(settingsTerminal.id))?.id, settingsGroup.id)
+        XCTAssertEqual(manager.windowTabs.dock.activeGroup?.selected, .tab(settingsTerminal.id))
+        XCTAssertFalse(manager.isSettingsActive)
+        guard case .settings = settingsTab.content else { return XCTFail("Settings must remain an ordinary tab") }
+        XCTAssertEqual(settings.selectedPage, .general)
+
+        let plugin = try XCTUnwrap(manager.openPluginCenter())
+        let pluginGroup = try XCTUnwrap(manager.windowTabs.dock.group(containing: .tab(plugin.id)))
+        XCTAssertEqual(manager.windowTabs.selectedTabID, plugin.id)
+        guard case .plugins(let presentation) = plugin.content else {
+            return XCTFail("The plugin center must remain an ordinary tab")
+        }
+        presentation.search = "PDF"
+        manager.newSession()
+        let pluginTerminal = try XCTUnwrap(manager.windowTabs.selectedTab)
+        XCTAssertEqual(manager.windowTabs.dock.group(containing: .tab(pluginTerminal.id))?.id, pluginGroup.id)
+        XCTAssertEqual(manager.windowTabs.dock.activeGroup?.selected, .tab(pluginTerminal.id))
+        XCTAssertTrue(manager.windowTabs.builtinTab(.settings) === settingsTab)
+        XCTAssertTrue(manager.windowTabs.builtinTab(.plugins) === plugin)
+        guard case .plugins(let retainedPresentation) = try XCTUnwrap(manager.windowTabs.builtinTab(.plugins)).content
+        else { return XCTFail("Creating a terminal must not replace plugin state") }
+        XCTAssertEqual(retainedPresentation.search, "PDF")
+    }
+
     func testSettingsOnAnEmptyWorkspaceDoesNotOpenAProjectOrCloseTheWindow() throws {
         let manager = workspaceApplication.makeWindow()
         let otherWindow = workspaceApplication.makeWindow()
         defer { manager.windowClosed(); otherWindow.windowClosed() }
-        workspaceApplication.showSettings(in: manager)
-        workspaceApplication.showSettings(in: manager)
+        let settings = try XCTUnwrap(manager.openSettings())
+        let settingsTab = try XCTUnwrap(manager.windowTabs.builtinTab(.settings))
+        XCTAssertTrue(manager.openSettings() === settings)
+        XCTAssertTrue(manager.windowTabs.builtinTab(.settings) === settingsTab)
         XCTAssertTrue(manager.projects.isEmpty)
         XCTAssertTrue(manager.isSettingsActive)
-        XCTAssertEqual(manager.dockLayout.root.groups.flatMap(\.items).filter { $0 == .settings }.count, 1)
-        manager.showPanel(.plugins)
+        let pluginTab = try XCTUnwrap(manager.openPluginCenter())
+        XCTAssertTrue(manager.openPluginCenter() === pluginTab)
+        XCTAssertNotEqual(pluginTab.id, settingsTab.id)
+        XCTAssertEqual(manager.windowTabs.tabs.filter { $0.content.builtinKind != nil }.count, 2)
         XCTAssertFalse(manager.isSettingsActive)
-        workspaceApplication.showSettings(in: manager)
-        manager.closeActivePanelOrWindow()
-        XCTAssertNil(manager.dockLayout.root.group(containing: .settings))
-        XCTAssertNotNil(manager.dockLayout.root.group(containing: .plugins))
-        XCTAssertFalse(manager.isClosed)
 
         let foreignSpace = try XCTUnwrap(otherWindow.selectedSpace)
         manager.showSpaceSettings(.init(window: otherWindow.settingsIdentity, space: foreignSpace.id))
-        XCTAssertNil(manager.dockLayout.root.group(containing: .settings))
+        XCTAssertEqual(settings.selectedPage, .general)
         let ownSpace = try XCTUnwrap(manager.selectedSpace)
         let target = WorkspaceApplication.SpaceSettingsTarget(window: manager.settingsIdentity, space: ownSpace.id)
         manager.showSpaceSettings(target)
         XCTAssertTrue(manager.isSettingsActive)
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .space(target))
-        manager.settingsPresentation.goBack()
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .spaces)
-        manager.settingsPresentation.goForward()
-        XCTAssertEqual(manager.settingsPresentation.selectedPage, .space(target))
+        XCTAssertEqual(settings.selectedPage, .space(target))
+        settings.goBack()
+        XCTAssertEqual(settings.selectedPage, .spaces)
+        settings.goForward()
+        XCTAssertEqual(settings.selectedPage, .space(target))
     }
 
-    func testThreeWindowToolsPersistAndThePluginCanBeDetachedAndClosedWithoutAProject() throws {
+    func testRemovingSpaceInvalidatesEveryProjectSettingsHistoryAndDraftWaitsForLastVisibleView() async throws {
+        let manager = workspaceApplication.makeWindow()
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        defer { window.close() }
+
+        let firstProject = Project(customDirectory: "/fixture/settings-space-first", layout: manager.dockLayout)
+        let secondProject = Project(customDirectory: "/fixture/settings-space-second", layout: manager.dockLayout)
+        manager.projects = [firstProject, secondProject]
+        manager.selectProject(id: firstProject.id)
+        let committedTarget = try XCTUnwrap(manager.addSpaceForSettings())
+        manager.updateSpace(committedTarget.space, name: "Shared Space")
+        let firstSettings = try XCTUnwrap(manager.openSettings())
+        firstSettings.openSpace(committedTarget)
+        manager.selectProject(id: secondProject.id)
+        let secondSettings = try XCTUnwrap(manager.openSettings())
+        secondSettings.openSpace(committedTarget)
+        XCTAssertFalse(firstSettings === secondSettings)
+        XCTAssertEqual(firstSettings.selectedPage, .space(committedTarget))
+        XCTAssertEqual(secondSettings.selectedPage, .space(committedTarget))
+
+        let removed = await manager.removeSpace(committedTarget.space)
+        XCTAssertTrue(removed)
+        XCTAssertNil(manager.space(withID: committedTarget.space))
+        XCTAssertEqual(firstSettings.selectedPage, .spaces)
+        XCTAssertEqual(secondSettings.selectedPage, .spaces)
+        XCTAssertFalse(firstSettings.historyEntries(.back).contains { $0.title == "Shared Space" })
+        XCTAssertFalse(firstSettings.historyEntries(.forward).contains { $0.title == "Shared Space" })
+        XCTAssertFalse(secondSettings.historyEntries(.back).contains { $0.title == "Shared Space" })
+        XCTAssertFalse(secondSettings.historyEntries(.forward).contains { $0.title == "Shared Space" })
+
+        let draftTarget = try XCTUnwrap(manager.addSpaceForSettings())
+        let draftName = try XCTUnwrap(manager.space(withID: draftTarget.space)?.displayName)
+        firstSettings.openSpace(draftTarget)
+        manager.selectProject(id: secondProject.id)
+        let activeSecondSettings = try XCTUnwrap(manager.openSettings())
+        XCTAssertTrue(activeSecondSettings === secondSettings)
+        secondSettings.openSpace(draftTarget)
+        workspaceApplication.discardUneditedSpaceDraft(draftTarget)
+        XCTAssertNotNil(manager.space(withID: draftTarget.space),
+                         "Another visible project Settings tab still presents the shared provisional Space")
+
+        _ = try XCTUnwrap(manager.openPluginCenter())
+        workspaceApplication.discardUneditedSpaceDraft(draftTarget)
+        XCTAssertNil(manager.space(withID: draftTarget.space), "Hiding the final Settings presentation discards the draft")
+        XCTAssertEqual(firstSettings.selectedPage, .spaces)
+        XCTAssertEqual(secondSettings.selectedPage, .spaces)
+        XCTAssertFalse(firstSettings.historyEntries(.back).contains { $0.title == draftName })
+        XCTAssertFalse(secondSettings.historyEntries(.back).contains { $0.title == draftName })
+    }
+
+    func testBuiltInTabsStackWithWindowToolsAndRestoreAsOrdinaryTabs() throws {
         let manager = workspaceApplication.makeWindow()
         let restored = workspaceApplication.makeWindow()
         defer { manager.windowClosed(); restored.windowClosed() }
-        let project = Project(customDirectory: "/fixture/tools", layout: manager.dockLayout)
-        manager.projects = [project]
-        manager.selectProject(id: project.id)
-        manager.showPanel(.plugins)
-        XCTAssertTrue(project.dock.compose(.git, with: .plugins))
-        let stack = try XCTUnwrap(project.dock.composition(containing: .plugins))
-        XCTAssertTrue(project.dock.compose(.files, with: stack.item))
+        _ = try XCTUnwrap(manager.openSettings())
+        let settingsTab = try XCTUnwrap(manager.windowTabs.builtinTab(.settings))
+        let pluginTab = try XCTUnwrap(manager.openPluginCenter())
+        let settingsItem = DockItem.tab(settingsTab.id)
+        let pluginItem = DockItem.tab(pluginTab.id)
+        XCTAssertTrue(manager.windowTabs.dock.compose(settingsItem, with: .git))
+        let stack = try XCTUnwrap(manager.windowTabs.dock.composition(containing: settingsItem))
+        XCTAssertTrue(manager.windowTabs.dock.compose(pluginItem, with: stack.item))
+        XCTAssertEqual(manager.windowTabs.dock.workEntries.first(where: { $0.id == stack.item })?.tabIDs,
+                       [settingsTab.id, pluginTab.id])
         XCTAssertTrue(manager.dockLayout.root.hasValidWindowGroups)
         let data = try JSONEncoder().encode(manager.makeWindowSnapshot().snapshot)
         let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: data)
         XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
-        let saved = try XCTUnwrap(restored.selectedProject?.dock.composition(containing: .plugins))
+        let restoredSettings = try XCTUnwrap(restored.windowTabs.builtinTab(.settings))
+        let restoredPlugin = try XCTUnwrap(restored.windowTabs.builtinTab(.plugins))
+        let saved = try XCTUnwrap(restored.windowTabs.dock.composition(containing: .tab(restoredPlugin.id)))
         XCTAssertEqual(saved.id, stack.id)
-        XCTAssertEqual(saved.members, [.plugins, .git, .files])
-
-        restored.projects = []
-        restored.selectedProjectID = nil
-        restored.showPanel(.plugins)
-        XCTAssertEqual(restored.dockLayout.root.group(containing: .plugins)?.selected, saved.item)
-        XCTAssertTrue(restored.windowTabs.dock.detach(.plugins, from: saved.id))
-        restored.closePanel(.plugins, in: restored.windowTabs)
-        XCTAssertNil(restored.dockLayout.root.group(containing: .plugins))
-        XCTAssertEqual(restored.dockLayout.root.group(containing: .git)?.composition(id: saved.id)?.members,
-                       [.git, .files])
+        XCTAssertEqual(saved.members, [.git, .tab(restoredSettings.id), .tab(restoredPlugin.id)])
+        XCTAssertNotEqual(restoredSettings.id, settingsTab.id)
+        XCTAssertNotEqual(restoredPlugin.id, pluginTab.id)
+        XCTAssertTrue(restored.windowTabs.dock.detach(.tab(restoredPlugin.id), from: saved.id))
+        restored.closePanel(.tab(restoredPlugin.id), in: restored.windowTabs)
+        XCTAssertNil(restored.windowTabs.builtinTab(.plugins))
+        XCTAssertNotNil(restored.windowTabs.builtinTab(.settings))
+        XCTAssertEqual(restored.windowTabs.dock.composition(containing: .tab(restoredSettings.id))?.members,
+                       [.git, .tab(restoredSettings.id)])
         XCTAssertTrue(restored.dockLayout.root.hasValidWindowGroups)
     }
 
-    func testEmptyWorkspaceCanOpenAndClosePluginCenterWithoutLosingItsWorkGroup() throws {
+    func testClosingAndReopeningProjectlessPluginUsesTheOrdinaryTabPath() throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
-        let originalLayout = manager.dockLayout.root
-        let workGroup = try XCTUnwrap(originalLayout.groups.first { $0.isVacant })
-        manager.showPanel(.plugins)
-        manager.showPanel(.plugins)
-        XCTAssertEqual(manager.dockLayout.root.group(containing: .plugins)?.id, workGroup.id)
-        XCTAssertEqual(manager.dockLayout.root.group(id: workGroup.id)?.items, [.plugins])
+        let plugin = try XCTUnwrap(manager.openPluginCenter())
+        let pluginID = plugin.id
+        XCTAssertTrue(manager.windowTabs.selectedTab === plugin)
+        XCTAssertTrue(manager.windowTabs.dock.workEntries.contains { $0.id == .tab(pluginID) })
         XCTAssertTrue(manager.projects.isEmpty)
+        let originalGroup = try XCTUnwrap(manager.windowTabs.dock.group(containing: .tab(pluginID)))
 
-        manager.closeActivePanelOrWindow()
-        XCTAssertNil(manager.dockLayout.root.group(containing: .plugins))
-        let blank = try XCTUnwrap(manager.dockLayout.root.group(id: workGroup.id)?.selected)
-        XCTAssertTrue(blank.isWorkspaceBlank)
+        manager.closePanel(.tab(pluginID), in: manager.windowTabs)
+        XCTAssertNil(manager.windowTabs.builtinTab(.plugins))
+        XCTAssertTrue(manager.projects.isEmpty)
+        XCTAssertTrue(manager.reopenLastClosed())
+        let reopened = try XCTUnwrap(manager.windowTabs.builtinTab(.plugins))
+        XCTAssertNotEqual(reopened.id, pluginID)
+        XCTAssertTrue(manager.windowTabs.selectedTab === reopened)
+        XCTAssertEqual(manager.windowTabs.dock.group(containing: .tab(reopened.id))?.id, originalGroup.id)
+        manager.closePanel(.tab(reopened.id), in: manager.windowTabs)
+        let existing = try XCTUnwrap(manager.openPluginCenter())
+        XCTAssertTrue(manager.reopenLastClosed())
+        XCTAssertEqual(manager.windowTabs.tabs.map(\.id), [existing.id])
         let restored = workspaceApplication.makeWindow()
         defer { restored.windowClosed() }
         let snapshot = try JSONDecoder().decode(SessionSnapshot.self,
             from: JSONEncoder().encode(manager.makeWindowSnapshot().snapshot))
         XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
-        XCTAssertEqual(restored.dockLayout.root.group(id: workGroup.id)?.items, [blank])
-        restored.closeActivePanelOrWindow()
-        XCTAssertNil(restored.dockLayout.root.group(id: workGroup.id))
-        XCTAssertNotNil(restored.dockLayout.root.group(containing: .files))
-        manager.showPanel(.plugins)
-        XCTAssertEqual(manager.dockLayout.root.group(id: workGroup.id)?.items, [.plugins])
+        let restoredPlugin = try XCTUnwrap(restored.windowTabs.builtinTab(.plugins))
+        XCTAssertNotEqual(restoredPlugin.id, existing.id)
+        XCTAssertEqual(restored.windowTabs.dock.workEntries.map(\.id), [.tab(restoredPlugin.id)])
+        XCTAssertEqual(restored.windowTabs.dock.group(containing: .tab(restoredPlugin.id))?.id,
+                       manager.windowTabs.dock.group(containing: .tab(existing.id))?.id)
     }
 
     func testWindowTabsKeepTheirInstancesAndDockPlacementWhileProjectsChange() throws {
@@ -2032,23 +2143,26 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.dock.activeGroup?.selected, .tab(order[0]))
     }
 
-    func testPanelNavigationIncludesAuxiliaryTabsWithoutAddingNumberedWorkStops() throws {
+    func testSettingsAndPluginParticipateInOrdinaryTabNavigationAndStacks() throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
-        manager.showPanel(.settings)
-        manager.showPanel(.plugins)
+        let settings = try XCTUnwrap(manager.openSettings())
+        let settingsTab = try XCTUnwrap(manager.windowTabs.builtinTab(.settings))
+        let pluginTab = try XCTUnwrap(manager.openPluginCenter())
         let dock = manager.activeTabWorkspace.dock
-        XCTAssertEqual(dock.activeMember, .plugins)
-        XCTAssertTrue(dock.workEntries.isEmpty)
-        manager.selectNextPanel()
-        XCTAssertEqual(dock.activeMember, .settings)
         manager.selectPreviousPanel()
-        XCTAssertEqual(dock.activeMember, .plugins)
+        XCTAssertEqual(dock.activeMember, .tab(settingsTab.id))
+        manager.selectNextPanel()
+        XCTAssertEqual(dock.activeMember, .tab(pluginTab.id))
+        XCTAssertEqual(Set(dock.workEntries.flatMap(\.tabIDs)), [settingsTab.id, pluginTab.id])
+        XCTAssertFalse(manager.isSettingsActive)
 
         let workspace = manager.activeTabWorkspace
         workspace.newBrowserTab(initialFocus: .none)
         let browser = DockItem.tab(try XCTUnwrap(workspace.selectedTabID))
-        let items: Set<DockItem> = [.settings, .plugins, browser]
+        let settingsItem = DockItem.tab(settingsTab.id)
+        let pluginItem = DockItem.tab(pluginTab.id)
+        let items: Set<DockItem> = [settingsItem, pluginItem, browser]
         let order = dock.root.groups.flatMap(\.items).filter(items.contains)
         XCTAssertEqual(Set(order), items)
         for (index, item) in order.enumerated() {
@@ -2058,17 +2172,18 @@ final class DockWorkspaceTests: XCTestCase {
             manager.selectPreviousPanel()
             XCTAssertEqual(dock.activeGroup?.selected, item)
         }
-        XCTAssertEqual(dock.workEntries.map(\.id), [browser])
+        XCTAssertEqual(Set(dock.workEntries.flatMap(\.tabIDs)), Set([settingsTab.id, pluginTab.id, try XCTUnwrap(browser.tabID)]))
 
-        XCTAssertTrue(dock.compose(.settings, with: .plugins))
-        let stack = try XCTUnwrap(dock.composition(containing: .plugins)).item
-        manager.selectPanel(.settings)
+        XCTAssertTrue(dock.compose(settingsItem, with: pluginItem))
+        let stack = try XCTUnwrap(dock.composition(containing: pluginItem)).item
+        manager.selectPanel(settingsItem)
         manager.selectNextPanel()
         XCTAssertEqual(dock.activeGroup?.selected, browser)
         manager.selectPreviousPanel()
         XCTAssertEqual(dock.activeGroup?.selected, stack)
-        XCTAssertEqual(dock.activeMember, .settings)
-        XCTAssertEqual(dock.workEntries.map(\.id), [browser])
+        XCTAssertEqual(dock.activeMember, settingsItem)
+        XCTAssertEqual(Set(dock.workEntries.map(\.id)), Set([stack, browser]))
+        XCTAssertFalse(settings.canGoBack)
     }
 
     func testPanelAndProjectSelectionBeyondNineItems() throws {
@@ -2140,11 +2255,11 @@ final class DockWorkspaceTests: XCTestCase {
             manager.projects = [project]
             manager.selectedProjectID = project.id
             XCTAssertEqual(project.dock.root.groups.count, count)
-            for tool in [DockItem.files, .git] {
+            for tool in [ToolPanel.files, .git] {
                 manager.showPanel(tool)
                 XCTAssertNil(project.focusedContent)
                 manager.closeActivePanelOrWindow()
-                XCTAssertNil(project.dock.group(containing: tool))
+                XCTAssertNil(project.dock.group(containing: tool.dockItem))
                 XCTAssertTrue(manager.selectedProject === project)
                 XCTAssertNotNil(project.dock.activeGroup)
             }
@@ -2757,7 +2872,7 @@ final class DockWorkspaceTests: XCTestCase {
         manager.selectedProjectID = project.id
         let browser = project.newBrowserTab(initialFocus: .none)
         let workID = try XCTUnwrap(project.selectedTabID)
-        for tool in [DockItem.files, .git] {
+        for tool in [ToolPanel.files, .git] {
             project.selectTab(workID)
             manager.showPanel(tool)
             XCTAssertNil(project.focusedContent)
@@ -2767,7 +2882,7 @@ final class DockWorkspaceTests: XCTestCase {
             XCTAssertFalse(manager.canClearActiveTerminal)
             XCTAssertFalse(manager.canSaveSelectedFile)
             manager.closeActivePanelOrWindow()
-            XCTAssertNil(project.dock.group(containing: tool))
+            XCTAssertNil(project.dock.group(containing: tool.dockItem))
             XCTAssertTrue(project.tabs.contains { $0.content.id == browser.id })
             XCTAssertTrue(project.dock.activeMember?.isWorkspaceBlank == true)
             manager.closeActivePanelOrWindow()

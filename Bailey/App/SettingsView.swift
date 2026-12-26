@@ -59,6 +59,8 @@ enum SettingsPage: Hashable, Identifiable {
 
 @Observable
 final class SettingsPresentation: DockHistoryNavigating {
+    nonisolated let id = UUID()
+
     private struct Visit {
         let id = UUID()
         let page: SettingsPage
@@ -109,6 +111,7 @@ final class SettingsPresentation: DockHistoryNavigating {
     }
 
     func forgetSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        guard visits.contains(where: { $0.page.spaceTarget == target }) else { return }
         let history = visits.prefix(visitIndex).filter { $0.page.spaceTarget != target }
         if selectedPage.spaceTarget == target {
             visits = history.last?.page == .spaces ? history : history + [Visit(page: .spaces)]
@@ -176,7 +179,7 @@ struct SettingsView: View {
 
     private var application: WorkspaceApplication { manager.application }
     private var selectedPage: SettingsPage { presentation.selectedPage }
-    private var handlesKeys: Bool { isVisible && manager.isSettingsActive }
+    private var handlesKeys: Bool { isVisible && manager.activeSettingsPresentation === presentation }
 
     private var sidebarSelection: Binding<SettingsPage?> {
         Binding(get: { selectedPage.category }, set: { page in
@@ -198,11 +201,12 @@ struct SettingsView: View {
     @State private var monospaceFontFamilies: [String]?
     @State private var barkSettings = BarkSettingsState()
 
-    init(manager: WorkspaceWindowModel, isVisible: Bool, settings: AppSettings = .shared) {
+    init(manager: WorkspaceWindowModel, presentation: SettingsPresentation,
+         isVisible: Bool, settings: AppSettings = .shared) {
         self.manager = manager
+        self.presentation = presentation
         self.isVisible = isVisible
         self.settings = settings
-        presentation = manager.settingsPresentation
     }
 
     var body: some View {
@@ -218,7 +222,7 @@ struct SettingsView: View {
         .onChange(of: isVisible) { _, visible in
             if !visible { discardUneditedDraft(selectedPage.spaceTarget) }
         }
-        .onChange(of: settings.spacesEnabled) { _, enabled in
+        .onChange(of: settings.spacesEnabled, initial: true) { _, enabled in
             if !enabled {
                 spaceToDelete = nil
                 if selectedPage.spaceTarget != nil { presentation.navigate(to: .spaces) }
@@ -233,7 +237,6 @@ struct SettingsView: View {
             if previous != current { discardUneditedDraft(previous) }
         }
         .onDisappear {
-            presentation.shortcutSearch = ShortcutSettingsSearch()
             discardUneditedDraft(selectedPage.spaceTarget)
         }
         .sheet(isPresented: Binding(
@@ -355,7 +358,6 @@ struct SettingsView: View {
                 spaceDeletionFailed = application.spaceOwner(for: target) != nil
                 return
             }
-            presentation.forgetSpace(target)
         }
     }
 
@@ -363,8 +365,7 @@ struct SettingsView: View {
         guard let target else { return }
         // Give the name editor's focus-loss / onDisappear commit the current turn first.
         DispatchQueue.main.async {
-            guard let owner = application.spaceOwner(for: target), owner.discardSpaceDraft(target.space) else { return }
-            presentation.forgetSpace(target)
+            application.discardUneditedSpaceDraft(target)
         }
     }
 

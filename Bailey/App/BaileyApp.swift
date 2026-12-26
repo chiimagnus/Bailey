@@ -437,7 +437,7 @@ private struct BaileyCommands: Commands {
             .keyboardShortcut(menuShortcut(.settings))
 
             Button(String(localized: ShortcutCommand.pluginCenter.title)) {
-                manager?.showPanel(.plugins)
+                manager?.openPluginCenter()
             }
             .keyboardShortcut(menuShortcut(.pluginCenter))
             .disabled(manager == nil || manager?.attachedWindow?.attachedSheet != nil)

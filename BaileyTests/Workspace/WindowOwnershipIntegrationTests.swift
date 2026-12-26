@@ -52,9 +52,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         defer { owner.close(); sheet.close() }
         manager.attach(to: owner)
         owner.orderBack(nil)
-        manager.showPanel(.settings)
+        let presentation = try XCTUnwrap(manager.openSettings())
         XCTAssertTrue(manager.isSettingsActive)
-        let presentation = manager.settingsPresentation
         presentation.navigate(to: .git)
         let general = try XCTUnwrap(manager.contentHistoryEntries(.back).first)
 
@@ -79,7 +78,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         XCTAssertTrue(manager.contentHistoryEntries(.back).isEmpty)
         general.navigate()
         XCTAssertEqual(presentation.selectedPage, .git)
-        manager.showPanel(.settings)
+        XCTAssertTrue(manager.openSettings() === presentation)
         XCTAssertTrue(manager.isSettingsActive)
         try XCTUnwrap(manager.contentHistoryEntries(.back).first).navigate()
         XCTAssertEqual(presentation.selectedPage, .general)

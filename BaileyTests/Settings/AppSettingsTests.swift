@@ -1206,10 +1206,10 @@ final class AppSettingsTests: XCTestCase {
             Theme.reloadSelection(light: "Rose Pine Dawn", dark: "Catppuccin Macchiato")
             let beforeAccent = Theme.terminal(dark: dark).accentNSColor
             let settings = AppSettings(configURL: configURL)
+            let manager = WorkspaceWindowModel(application: WorkspaceApplication())
             settings.panelFontSize = 17
             let host = NSHostingView(rootView: SettingsView(
-                manager: WorkspaceWindowModel(application: WorkspaceApplication()), isVisible: true,
-                settings: settings
+                manager: manager, presentation: SettingsPresentation { _ in nil }, isVisible: true, settings: settings
             ))
             let window = NSWindow(
                 contentRect: NSRect(x: -950, y: -950, width: 840, height: 560),
@@ -1249,8 +1249,9 @@ final class AppSettingsTests: XCTestCase {
         Theme.reloadSelection(light: "Rose Pine Dawn", dark: "Catppuccin Macchiato")
 
         for dark in [false, true] {
+            let manager = WorkspaceWindowModel(application: WorkspaceApplication())
             let host = NSHostingView(rootView: SettingsView(
-                manager: WorkspaceWindowModel(application: WorkspaceApplication()), isVisible: true,
+                manager: manager, presentation: SettingsPresentation { _ in nil }, isVisible: true,
                 settings: AppSettings(configURL: configURL)
             )
             .background(Color(nsColor: Theme.terminal(dark: dark).backgroundNSColor))

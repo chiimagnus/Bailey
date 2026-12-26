@@ -2,11 +2,39 @@ import Foundation
 
 nonisolated enum DocumentOpenIntent: Equatable { case browse, keep }
 
+nonisolated enum BuiltinTabKind: String, Codable, Sendable {
+    case settings, plugins
+
+    @MainActor var title: String {
+        switch self {
+        case .settings: String(localized: "Settings", table: "Settings")
+        case .plugins: String(localized: "Plugin Center", table: "Interface")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .settings: "gearshape"
+        case .plugins: "puzzlepiece.extension"
+        }
+    }
+}
+
 enum PaneContent: nonisolated Identifiable {
     case session(TerminalSession)
     case file(FileTab)
     case browser(BrowserTab)
     case diff(DiffTab)
+    case settings(SettingsPresentation)
+    case plugins(PluginCenterPresentation)
+
+    var builtinKind: BuiltinTabKind? {
+        switch self {
+        case .settings: .settings
+        case .plugins: .plugins
+        default: nil
+        }
+    }
 
     nonisolated var id: UUID {
         switch self {
@@ -14,6 +42,8 @@ enum PaneContent: nonisolated Identifiable {
         case .file(let file): file.id
         case .browser(let browser): browser.id
         case .diff(let diff): diff.id
+        case .settings(let settings): settings.id
+        case .plugins(let plugins): plugins.id
         }
     }
 
@@ -23,6 +53,8 @@ enum PaneContent: nonisolated Identifiable {
         case .file(let file): file.tabTitle
         case .browser(let browser): browser.title
         case .diff(let diff): diff.tabTitle
+        case .settings: BuiltinTabKind.settings.title
+        case .plugins: BuiltinTabKind.plugins.title
         }
     }
 
@@ -32,6 +64,8 @@ enum PaneContent: nonisolated Identifiable {
         case .file: "doc.text"
         case .browser: "globe"
         case .diff: "plus.forwardslash.minus"
+        case .settings: BuiltinTabKind.settings.symbol
+        case .plugins: BuiltinTabKind.plugins.symbol
         }
     }
 
@@ -39,7 +73,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.path
         case .diff(let diff): diff.path
-        case .session, .browser: nil
+        case .session, .browser, .settings, .plugins: nil
         }
     }
 
@@ -47,7 +81,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.canReplaceBrowsingTab
         case .diff(let diff): diff.canReplaceBrowsingTab
-        case .session, .browser: false
+        case .session, .browser, .settings, .plugins: false
         }
     }
 
@@ -56,7 +90,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.onBrowsingDocumentEdit = handler
         case .diff(let diff): diff.onBrowsingDocumentEdit = handler
-        case .session, .browser: return false
+        case .session, .browser, .settings, .plugins: return false
         }
         return true
     }
@@ -65,7 +99,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.isDirty || file.hasPendingDelimitedEdit
         case .diff(let diff): diff.isDirty || diff.hasQueuedNativeEdit
-        case .session, .browser: false
+        case .session, .browser, .settings, .plugins: false
         }
     }
 
@@ -78,7 +112,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): .file(file.draftRevision)
         case .diff(let diff): .diff(diff.draftRevision)
-        case .session, .browser: nil
+        case .session, .browser, .settings, .plugins: nil
         }
     }
 
@@ -86,7 +120,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.hasMarkedSourceText || file.imageAnnotations?.textEdit != nil
         case .diff(let diff): diff.nativeSurface?.hasMarkedText == true
-        case .session, .browser: false
+        case .session, .browser, .settings, .plugins: false
         }
     }
 
@@ -95,7 +129,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): return file.hasQueuedDelimitedInput
         case .diff(let diff): return diff.hasQueuedNativeEdit
-        case .session, .browser: return false
+        case .session, .browser, .settings, .plugins: return false
         }
     }
 
@@ -107,7 +141,7 @@ enum PaneContent: nonisolated Identifiable {
         case .diff(let diff):
             if diff.hasQueuedNativeEdit, await diff.nativeSurface?.awaitAcceptedEdits() != true { return false }
             return !hasUncommittedInput
-        case .session, .browser: return true
+        case .session, .browser, .settings, .plugins: return true
         }
     }
 
@@ -115,7 +149,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.isSaving
         case .diff(let diff): diff.isSaving
-        case .session, .browser: false
+        case .session, .browser, .settings, .plugins: false
         }
     }
 
@@ -125,7 +159,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.saveError != nil
         case .diff(let diff): diff.saveError != nil
-        case .session, .browser: false
+        case .session, .browser, .settings, .plugins: false
         }
     }
 
@@ -133,7 +167,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): await file.save()
         case .diff(let diff): await diff.save()
-        case .session, .browser: break
+        case .session, .browser, .settings, .plugins: break
         }
     }
 
@@ -141,7 +175,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.deactivate()
         case .diff(let diff): diff.autoSaveOnFocusLoss()
-        case .session, .browser: break
+        case .session, .browser, .settings, .plugins: break
         }
     }
 
@@ -149,7 +183,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.autoSaveOnFocusLoss()
         case .diff(let diff): diff.autoSaveOnFocusLoss()
-        case .session, .browser: break
+        case .session, .browser, .settings, .plugins: break
         }
     }
 
@@ -157,7 +191,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.autoSaveSuspendedForClose
         case .diff(let diff): diff.autoSaveSuspendedForClose
-        case .session, .browser: false
+        case .session, .browser, .settings, .plugins: false
         }
     }
 
@@ -165,7 +199,7 @@ enum PaneContent: nonisolated Identifiable {
         switch self {
         case .file(let file): file.autoSaveSuspendedForClose = suspended
         case .diff(let diff): diff.autoSaveSuspendedForClose = suspended
-        case .session, .browser: break
+        case .session, .browser, .settings, .plugins: break
         }
     }
 }

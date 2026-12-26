@@ -566,7 +566,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(defaultSpace.waitForExistence(timeout: 5), "The category can return to the list with history hidden.")
     }
 
-    func testSettingsTabTracksWindowLocalHistoryWithoutResizingTheWorkspace() throws {
+    func testSettingsTabKeepsItsOwnHistoryUntilClosedWithoutResizingTheWorkspace() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
         let main = app.windows["main-AppWindow-1"]
@@ -636,22 +636,16 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         XCTAssertTrue(main.exists)
-        try WorkspaceUITestSupport.selectASCIIInputSource()
-        XCTAssertEqual(app.state, .runningForeground)
-        app.typeKey(",", modifierFlags: .command)
-        XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.label, "Git", "Closing and reopening must preserve selection")
-        app.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         app.typeKey("[", modifierFlags: .control)
+        XCTAssertFalse(window.exists, "Switching tabs must not reopen a closed Settings tab")
 
         // The same native Settings command can be invoked by its key equivalent
         // without relying on XCTest's AppKit menu-bar hit testing.
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.label, "Git", "The workspace shortcut does not navigate hidden Settings")
-        XCTAssertTrue(back.isEnabled, "Reopening the settings tab preserves its history")
-        choose("General")
+        XCTAssertEqual(window.label, "General", "Opening Settings after closing creates a fresh tab")
+        XCTAssertFalse(back.isEnabled, "A fresh tab must not inherit the closed tab's history")
+        XCTAssertFalse(forward.isEnabled)
         let dark = if #available(macOS 27.0, *) {
             window.descendants(matching: .tab)["Dark"].firstMatch
         } else {

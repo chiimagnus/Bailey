@@ -2191,7 +2191,7 @@ struct GitPanel: View {
             guard let match = changes.file(path: path, sections: [.unstaged, .merge, .staged]),
                   let entry = match.entry, model.absolutePath(for: entry) == file.path else { return }
             change = match
-        case .session, .browser, .none:
+        case .session, .browser, .settings, .plugins, .none:
             return
         }
         guard let change, let entry = change.entry, model.canBrowse(entry) else { return }

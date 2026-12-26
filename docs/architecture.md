@@ -84,8 +84,9 @@ Bailey 复用 SwiftUI Observation、AppKit、现有 Dock/Tab 与后端，不机�
 **现状：** `WorkspaceApplication` 由 delegate 持有，负责窗口登记、Finder 队列、恢复认领、
 合并快照保存、通知与 SSH 会话定位及应用退出。
 `WorkspaceWindowModel` 保留单窗布局、项目、选择、焦点与原生宿主。
-`DockWindowLayout` 持有该窗口唯一的分屏树；窗口和项目的 `TabWorkspace` 只保留各自组内内容，
-`PaneTab` 持有长期原生内容。
+`DockWindowLayout` 持有该窗口唯一的分屏树和 Files／Git 工具位置。
+窗口和项目的 `TabWorkspace` 各自拥有普通标签和组内排列，包括各自的设置和插件中心。
+`PaneTab` 持有内容及其展示状态，不复制应用偏好。
 创建 SwiftUI View 的中间对象不会登记或提前认领窗口。
 窗口附着、首窗请求和外部队列的执行边界见[窗口入口](features/windows.md)；
 恢复快照由[会话恢复](features/session-restore.md)维护。
@@ -121,11 +122,11 @@ Files／Git 不再持有完整窗口模型，也不复制项目选择。
 | 每组正在展示的外层标签 | `DockGroup.selected` | 活动组或输入目标 |
 | 多选与范围锚点 | `DockWorkspaceModel` 按组维护；单项由展示项派生 | 最近工作标签或恢复布局 |
 | 当前活动组与成员 | `DockWorkspaceModel.activeGroupID`／`activeMember` | 组内所有可见内容、当前第一响应者 |
-| 最近工作标签 | `Project.selectedTabID` | 当前命令目标 |
+| 最近工作标签 | `TabWorkspace.selectedTabID` | 当前命令目标 |
 | 浏览／打开／激活意图 | 用户动作及显式调用参数 | 仅凭选中或展示变化自动推导出的行为 |
-| 当前接收键盘 | 前台 key window 的 `firstResponder` 与原生控件实际输入反馈 | 后台窗口残留的 responder、`Project.focusedContent` 或视觉描边 |
+| 当前接收键盘 | 前台 key window 的 `firstResponder` 与原生控件实际输入反馈 | 后台窗口残留的 responder、`TabWorkspace.focusedContent` 或视觉描边 |
 
-`Project.focusedContent` 从活动成员解析命令目标。标签栏和工作标签命令共用 `DockWorkspaceModel.select`，
+`TabWorkspace.focusedContent` 从活动成员解析命令目标。标签栏和工作标签命令共用 `DockWorkspaceModel.select`，
 但保留动作意图：普通点击已活动的组合与数字键直达工作成员不是同一个动作。
 Files 跟随活动文件更新游标与选区时，核对项目和机器，不交接原生输入。
 
@@ -141,7 +142,7 @@ Files／Git 的原生树挂载后向窗口登记弱引用，不能遍历整窗�
 不把整窗宿主或已停车的终端当成正文。
 
 **临时输入。** 查找、行内编辑、浏览器地址栏与网页、Git Changes／Graph 的局部焦点仍由各组件处理。
-设置标签与其他 Dock 工具共用展示和正文命中；Sheet 和 Popover 沿用系统生命周期。
+设置和插件中心走普通标签的展示和正文命中；Sheet 和 Popover 沿用系统生命周期。
 命令面板声明接管后，底层即使在搜索框就绪前也不能抢回。
 只恢复仍有效的目标；关闭、隐藏、停车、切项目或更新的交接使旧请求失效。
 已发出请求不等于已取得焦点，不用轮询取代挂载和归属检查，也不删除必要的 AppKit 生命周期检查。

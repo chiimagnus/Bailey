@@ -175,6 +175,16 @@ struct PaneTabItem: View {
                 close: close, closeTitle: closeTitle, accessibilityID: "bailey.tab.diff", select: select
             )
             .tooltip(.path(diff.path), edge: .below, showsHover: mountsTooltip)
+        case .settings, .plugins:
+            if let kind = content.builtinKind {
+                TabItemChrome(
+                    systemImage: kind.symbol, title: kind.title,
+                    isDisplayed: isDisplayed, isSelected: isSelected,
+                    isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
+                    isContextTarget: isContextTarget, close: close, closeTitle: closeTitle,
+                    accessibilityID: "bailey.dock.\(kind.rawValue)", select: select
+                )
+            }
         }
     }
 }

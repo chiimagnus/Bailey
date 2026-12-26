@@ -161,7 +161,7 @@ final class WorkspaceApplication {
         guard !isQuitting else { return }
         if let manager {
             guard containsWindow(manager), manager.attachedWindow?.attachedSheet == nil else { return }
-            manager.showPanel(.settings)
+            manager.openSettings()
         } else if windows.isEmpty, NSApp.keyWindow == nil {
             pendingSettings = true
             requestWindowForPendingItems()
@@ -182,6 +182,24 @@ final class WorkspaceApplication {
         }
     }
 
+    func discardUneditedSpaceDraft(_ target: SpaceSettingsTarget) {
+        guard let owner = spaceOwner(for: target) else { return }
+        let stillDisplayed = windows.contains { window in
+            let workspace = window.activeTabWorkspace
+            guard let tab = workspace.builtinTab(.settings), case .settings(let settings) = tab.content else { return false }
+            return settings.selectedPage.spaceTarget == target && workspace.dock.isMemberVisible(.tab(tab.id))
+        }
+        if !stillDisplayed { owner.discardSpaceDraft(target.space) }
+    }
+
+    func forgetSpaceSettings(_ target: SpaceSettingsTarget) {
+        for workspace in windows.flatMap(\.tabWorkspaces) {
+            if case .settings(let settings)? = workspace.builtinTab(.settings)?.content {
+                settings.forgetSpace(target)
+            }
+        }
+    }
+
     func containsWindow(_ window: WorkspaceWindowModel) -> Bool {
         windows.contains { $0 === window }
     }
@@ -196,7 +214,7 @@ final class WorkspaceApplication {
         isOpeningWindow = false
         if pendingSettings {
             pendingSettings = false
-            manager.showPanel(.settings)
+            manager.openSettings()
         }
         let directories = takePendingDirectories()
         manager.addLocalFolders(directories.map { URL(fileURLWithPath: $0, isDirectory: true) })
@@ -297,7 +315,7 @@ final class WorkspaceApplication {
         case .file(let file): return (file.path, file.workspaceIdentity)
         case .diff(let diff) where diff.source == .worktree:
             return ((diff.repoRoot as NSString).appendingPathComponent(diff.path), diff.workspaceIdentity)
-        case .session, .browser, .diff: return nil
+        case .session, .browser, .diff, .settings, .plugins: return nil
         }
     }
 
@@ -326,7 +344,7 @@ final class WorkspaceApplication {
                 guard diff.workspaceIdentity == workspace,
                       diff.repoRoot == repository,
                       diff.source == .worktree || diff.source == .staged else { return nil }
-            case .session, .browser:
+            case .session, .browser, .settings, .plugins:
                 return nil
             }
             if let affectedPaths {
@@ -461,7 +479,7 @@ final class WorkspaceApplication {
             switch content {
             case .file(let file): ready = await file.beginFileMutation()
             case .diff(let diff): ready = await diff.beginFileMutation()
-            case .session, .browser: continue
+            case .session, .browser, .settings, .plugins: continue
             }
             guard ready else {
                 held.forEach { releaseFileMutation($0) }
@@ -482,7 +500,7 @@ final class WorkspaceApplication {
         switch content {
         case .file(let file): file.endFileMutation()
         case .diff(let diff): diff.endFileMutation()
-        case .session, .browser: break
+        case .session, .browser, .settings, .plugins: break
         }
     }
 
@@ -534,7 +552,7 @@ final class WorkspaceApplication {
                     switch tab.content {
                     case .file(let file): file.invalidateDeletedFile()
                     case .diff(let diff): diff.invalidateMovedFile()
-                    case .session, .browser: continue
+                    case .session, .browser, .settings, .plugins: continue
                     }
                     if !tab.content.isDirty { project.close(tab) }
                 }
@@ -565,7 +583,7 @@ final class WorkspaceApplication {
                         return (file.workspaceIdentity ?? "local") == scope && contains(file.path)
                     case .diff(let diff):
                         return (diff.workspaceIdentity ?? "local") == scope && contains(diff.repoRoot)
-                    case .session, .browser: return false
+                    case .session, .browser, .settings, .plugins: return false
                     }
                 }
             }

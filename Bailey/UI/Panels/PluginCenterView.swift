@@ -3,6 +3,8 @@ import SwiftUI
 
 @Observable
 final class PluginCenterPresentation {
+    nonisolated let id = UUID()
+
     enum Category: String, CaseIterable {
         case all, previews, utilities
 
