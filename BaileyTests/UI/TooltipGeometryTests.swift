@@ -229,8 +229,7 @@ final class TooltipGeometryTests: XCTestCase {
         let previous = settings.panelFontSize
         defer { settings.panelFontSize = previous }
         let shortcut = ShortcutBinding(key: Character(UnicodeScalar(NSF1FunctionKey + 19)!),
-            modifiers: [.control, .option, .shift, .command],
-            left: [.control, .shift], right: [.option, .command])
+            modifiers: [.control, .option, .shift, .command])
         let message = "中文目录/日本語/👩🏽‍💻/العربية/VeryLongFileName.swift"
         func attribute(_ node: NSObject, _ name: String) -> Any? {
             guard node.responds(to: NSSelectorFromString(name)) else { return nil }

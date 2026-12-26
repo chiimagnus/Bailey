@@ -1346,18 +1346,18 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(window.buttons["bailey.blankTab.addProject"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
         XCTAssertEqual(window.staticTexts["bailey.blankTab.title"].label, "Start New Work")
-        XCTAssertEqual(window.staticTexts["bailey.blankTab.context"].value as? String, "⌃⌘2")
+        XCTAssertEqual(window.staticTexts["bailey.blankTab.context"].value as? String, "⌃⇧2")
         let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
-        app.typeKey("1", modifierFlags: .control)
+        app.typeKey("1", modifierFlags: [.control, .shift])
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
         XCTAssertFalse(window.buttons["bailey.blankTab.addProject"].exists)
 
-        app.typeKey("2", modifierFlags: .control)
+        app.typeKey("2", modifierFlags: [.control, .shift])
         XCTAssertTrue(project("alpha").waitForNonExistence(timeout: 5))
         app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [.command, .option])
         XCTAssertFalse(project("alpha").exists, "The former adjacent-space key no longer switches spaces")
-        app.typeKey("1", modifierFlags: .control)
+        app.typeKey("1", modifierFlags: [.control, .shift])
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5))
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Alpha remains open\n")
     }
@@ -1573,6 +1573,71 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertFalse(project("alpha").exists)
         initial.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
+    }
+
+    func testBrowserOffersSecondPressOnlyAfterPageConsumesTabShortcut() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("t", modifierFlags: .command)
+        let terminal = window.buttons["bailey.tab.terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        app.menuItems["New Browser Tab"].click()
+        let address = window.textFields.firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        let page = try fixture.file("shortcut.html", text: """
+            <title>Shortcut fixture</title>
+            <input aria-label="Page input">
+            <button id="consume">Consume next shortcut</button>
+            <p id="count">Captured 0</p>
+            <script>
+              let enabled = false, count = 0;
+              document.getElementById("consume").onclick = () => { enabled = true; };
+              window.addEventListener("keydown", event => {
+                if (enabled && event.ctrlKey && event.code === "BracketLeft") {
+                  event.preventDefault();
+                  document.getElementById("count").textContent = "Captured " + ++count;
+                }
+              });
+            </script>
+            """)
+        address.click()
+        address.typeText(page.absoluteString)
+        address.typeKey(.return, modifierFlags: [])
+        let webView = window.webViews.firstMatch
+        let input = webView.textFields["Page input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 12))
+        let notice = window.staticTexts["bailey.browser.tabShortcutNotice"]
+        let browserTab = window.buttons["Shortcut fixture"]
+        func assertTerminalSelected() {
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in terminal.isSelected }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed)
+            XCTAssertFalse(notice.exists)
+        }
+        input.click()
+        app.typeKey("]", modifierFlags: .control)
+        assertTerminalSelected()
+
+        app.typeKey("2", modifierFlags: .control)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        webView.buttons["Consume next shortcut"].click()
+        input.click()
+        app.typeKey("[", modifierFlags: .control)
+        XCTAssertTrue(webView.staticTexts["Captured 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(browserTab.isSelected)
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        let message = notice.value as? String ?? notice.label
+        XCTAssertTrue(message.contains("⌃["), message)
+        app.typeKey("[", modifierFlags: .control)
+        assertTerminalSelected()
+
+        app.typeKey("2", modifierFlags: .control)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertTrue(webView.staticTexts["Captured 1"].exists)
+        input.click()
+        app.typeKey("1", modifierFlags: .control)
+        assertTerminalSelected()
     }
 
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {

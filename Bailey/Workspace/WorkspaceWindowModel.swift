@@ -45,6 +45,11 @@ struct DockInputScope {
         keyboardWorkspace?.dock.isMemberActive(item, in: groupID) == true
     }
 
+    func tabShortcut(for event: NSEvent, from item: DockItem) -> ShortcutBinding? {
+        guard allowsKeyboard(for: item), let manager else { return nil }
+        return manager.tabShortcut(for: event)
+    }
+
     func shows(_ item: DockItem) -> Bool {
         workspace?.dock.isMemberVisible(item, in: groupID) == true
     }
@@ -1549,6 +1554,26 @@ final class WorkspaceWindowModel {
             guard let self, let workspace else { return false }
             return !self.isClosed && self.activeTabWorkspace === workspace
         }
+    }
+
+    var canSelectAdjacentPanel: Bool { activeTabWorkspace.dock.adjacentTab(backward: false) != nil }
+
+    func tabShortcut(for event: NSEvent, settings: AppSettings = .shared) -> ShortcutBinding? {
+        guard let stroke = ShortcutBinding.keyDown(event) else { return nil }
+        let dock = activeTabWorkspace.dock
+        for command in [ShortcutCommand.previousTab, .nextTab] {
+            if let shortcut = settings.shortcutBinding(for: command), !command.usesScopedShortcut(shortcut),
+               shortcut.matches(stroke), dock.adjacentTab(backward: command == .previousTab) != nil {
+                return shortcut
+            }
+        }
+        for (index, entry) in dock.workEntries.prefix(9).enumerated() where entry.id != dock.activeWorkItem {
+            guard let command = ShortcutCommand.PositionFamily.tab.command(at: index),
+                  let shortcut = settings.shortcutBinding(for: command), !command.usesScopedShortcut(shortcut),
+                  shortcut.matches(stroke) else { continue }
+            return shortcut
+        }
+        return nil
     }
 
     func selectNextPanel() {

@@ -7,6 +7,7 @@ struct PanelContentView: View {
     var isFocused: Bool
     var canFocus: () -> Bool = { true }
     var isDisplayed: () -> Bool = { true }
+    var tabShortcut: (NSEvent) -> ShortcutBinding? = { _ in nil }
     var onFocused: () -> Void
     var onNewBrowserTab: (String?) -> Void
     var onNewFileTab: (String) -> Void
@@ -67,6 +68,7 @@ struct PanelContentView: View {
                     onFocused: onFocused,
                     onNewBrowserTab: onNewBrowserTab,
                     isDisplayed: isDisplayed,
+                    tabShortcut: tabShortcut,
                     onExternalFilesDropped: onExternalFilesDropped
                 )
             case .diff(let diff):

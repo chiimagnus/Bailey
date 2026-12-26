@@ -1064,7 +1064,7 @@ struct DockTabGroupView: View {
             let comparison = displayedComparison
             let settingsControls = SettingsDockControls(
                 presentation: manager.settingsPresentation, metrics: metrics,
-                handlesKeys: showsSettingsControls && manager.isSettingsActive,
+                isActive: showsSettingsControls && manager.isSettingsActive,
                 availableWidth: toolBudget
             ) {
                 activateTool(.settings)
@@ -1912,6 +1912,7 @@ struct DockTabGroupView: View {
                         isFocused: isFocused && project.dock.isMemberActive(origin),
                         canFocus: canFocus,
                         isDisplayed: { scope.shows(origin) },
+                        tabShortcut: { scope.tabShortcut(for: $0, from: origin) },
                         onFocused: { scope.reportFocus(of: origin) },
                         onNewBrowserTab: {
                             guard manager.activeTabWorkspace === project, showsContent(origin) else { return }

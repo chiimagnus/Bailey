@@ -1284,6 +1284,28 @@ final class DockWorkspaceModel {
         syncTabs(tabIDs, near: nil)
     }
 
+    func adjacentTab(backward: Bool) -> DockItem? {
+        let node = root
+        let hidden = hiddenGroupIDs(in: node)
+        let tabs = node.groups.filter { !hidden.contains($0.id) }.flatMap { group in
+            group.items.filter { item in
+                group.isWorkItem(item) || item.isAuxiliaryTool
+                    || item.compositionID.flatMap(group.composition(id:))?.members.contains(where: \.isAuxiliaryTool) == true
+            }
+        }
+        guard !tabs.isEmpty else { return nil }
+        let group = activeGroupID(in: node).flatMap(node.group(id:))
+        var index = group?.selected.flatMap { tabs.firstIndex(of: $0) }
+        if index == nil, case .filePreview(let id)? = member(in: group) {
+            let source = DockItem.tab(id)
+            index = node.group(containing: source)?.outerItem(containing: source).flatMap { tabs.firstIndex(of: $0) }
+        }
+        guard let index else { return backward ? tabs.last : tabs.first }
+        guard tabs.count > 1 else { return nil }
+        let offset = backward ? -1 : 1
+        return tabs[(index + offset + tabs.count) % tabs.count]
+    }
+
     var workEntries: [DockWorkEntry] {
         root.groups.flatMap { group in
             group.items.compactMap { item in

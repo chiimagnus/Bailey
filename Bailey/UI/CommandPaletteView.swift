@@ -358,6 +358,7 @@ struct CommandPaletteView: View {
         ]
 
         if !manager.canSaveSelectedFile { items.removeAll { $0.id == "save-file" } }
+        if !manager.canSelectAdjacentPanel { items.removeAll { $0.id == "next-panel" || $0.id == "prev-panel" } }
 
         if let project = manager.selectedProject {
             items.append(

@@ -2707,7 +2707,7 @@ final class GitChangesUITests: XCTestCase {
             // Return to the original comparison to exercise its other column.
             // After opening the second target, the previous tab is the first target.
             if identifier == "bailey.diff.baseline" {
-                app.typeKey("[", modifierFlags: .command)
+                app.typeKey("[", modifierFlags: .control)
                 XCTAssertTrue(editor.waitForExistence(timeout: 10))
             }
         }
@@ -2809,7 +2809,7 @@ final class GitChangesUITests: XCTestCase {
         destination.click()
         XCTAssertTrue(renderedText("INDEX_GUIDE_BODY").waitForExistence(timeout: 10), window.debugDescription)
         XCTAssertFalse(renderedText("WORKTREE_GUIDE_BODY").exists)
-        app.typeKey("[", modifierFlags: .command)
+        app.typeKey("[", modifierFlags: .control)
         XCTAssertTrue(indexed.waitForExistence(timeout: 10))
         indexed.click()
         let fileMenu = app.menuBars.menuBarItems["File"]

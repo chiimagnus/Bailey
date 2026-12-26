@@ -98,7 +98,7 @@ final class SettingsPresentation {
 struct SettingsDockControls: View {
     @Bindable var presentation: SettingsPresentation
     let metrics: DockMetrics
-    let handlesKeys: Bool
+    let isActive: Bool
     let availableWidth: CGFloat
     let activate: () -> Bool
 
@@ -119,10 +119,10 @@ struct SettingsDockControls: View {
     var body: some View {
         HStack(spacing: metrics.itemSpacing) {
             navigationButton(String(localized: "Back", table: "Settings"), icon: "chevron.left",
-                             key: "[", identifier: "bailey.settings.back", action: presentation.goBack)
+                             identifier: "bailey.settings.back", action: presentation.goBack)
                 .disabled(!presentation.canGoBack)
             navigationButton(String(localized: "Forward", table: "Settings"), icon: "chevron.right",
-                             key: "]", identifier: "bailey.settings.forward", action: presentation.goForward)
+                             identifier: "bailey.settings.forward", action: presentation.goForward)
                 .disabled(!presentation.canGoForward)
 
             switch presentation.selectedPage.category {
@@ -138,7 +138,7 @@ struct SettingsDockControls: View {
                 .frame(width: 44 * metrics.scale, alignment: .trailing)
                 .accessibilityIdentifier("bailey.settings.spacesEnabled")
             case .shortcuts:
-                SettingsShortcutFilters(search: $presentation.shortcutSearch, isActive: handlesKeys,
+                SettingsShortcutFilters(search: $presentation.shortcutSearch, isActive: isActive,
                                         isCompact: compactSearch, activate: activate)
             default:
                 EmptyView()
@@ -149,12 +149,11 @@ struct SettingsDockControls: View {
         .contentShape(Rectangle())
     }
 
-    private func navigationButton(_ title: String, icon: String, key: KeyEquivalent,
+    private func navigationButton(_ title: String, icon: String,
                                   identifier: String, action: @escaping () -> Void) -> some View {
         ChromeIconButton(systemImage: icon, tooltip: title, fontSize: 10, fontWeight: .semibold) {
             if activate() { action() }
         }
-        .keyboardShortcut(handlesKeys ? KeyboardShortcut(key) : nil)
         .accessibilityLabel(title)
         .accessibilityIdentifier(identifier)
     }

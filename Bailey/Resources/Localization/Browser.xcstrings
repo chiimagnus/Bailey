@@ -103,6 +103,16 @@
         }
       }
     },
+    "Page handled the shortcut. Press %@ again to switch tabs." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网页已处理此快捷键。再按一次 %@ 即可切换标签页。"
+          }
+        }
+      }
+    },
     "Stop" : {
       "localizations" : {
         "zh-Hans" : {

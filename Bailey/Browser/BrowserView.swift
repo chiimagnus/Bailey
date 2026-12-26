@@ -79,7 +79,39 @@ private final class BrowserLinkHoverBridge: NSObject, WKScriptMessageHandler {
 /// WKWebView subclass that reports page interaction back to the pane layout.
 /// WebKit's actual first responder is a private descendant view, so observing
 /// the outer SwiftUI host is not enough to keep pane focus in sync.
+@Observable
+final class BrowserTabShortcutFeedback {
+    private(set) var notice: ShortcutBinding?
+    private(set) var attempt: (shortcut: ShortcutBinding, timestamp: TimeInterval)?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+
+    func start(_ shortcut: ShortcutBinding, at timestamp: TimeInterval, isCurrent: @escaping () -> Bool) {
+        clear()
+        attempt = (shortcut, timestamp)
+        timer = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled else { return }
+            guard isCurrent() else { clear(); return }
+            notice = shortcut
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            clear()
+        }
+    }
+
+    func clear() {
+        timer?.cancel()
+        timer = nil
+        attempt = nil
+        notice = nil
+    }
+
+    deinit { timer?.cancel() }
+}
+
 final class BrowserWebView: WKWebView {
+    let tabShortcutFeedback = BrowserTabShortcutFeedback()
+    var tabShortcut: ((NSEvent) -> ShortcutBinding?)?
     var usesReadOnlyContextMenu = false
     var onFocused: (() -> Void)?
     var onNewBrowserTab: ((String?) -> Void)?
@@ -120,6 +152,44 @@ final class BrowserWebView: WKWebView {
     // The native page is not a text editor; webpage forms have their own responders.
     override var isEditable: Bool { false }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, let shortcut = tabShortcut?(event) else {
+            tabShortcutFeedback.clear()
+            return super.performKeyEquivalent(with: event)
+        }
+        if let attempt = tabShortcutFeedback.attempt, attempt.shortcut == shortcut {
+            if attempt.timestamp == event.timestamp {
+                tabShortcutFeedback.clear()
+                return false
+            }
+            if event.isARepeat { return true }
+            if tabShortcutFeedback.notice == shortcut {
+                tabShortcutFeedback.clear()
+                return false
+            }
+        }
+        if !event.isARepeat {
+            tabShortcutFeedback.start(shortcut, at: event.timestamp) { [weak self] in
+                guard let self, window?.firstResponder === self else { return false }
+                return tabShortcut?(event) == shortcut
+            }
+        }
+        let handled = super.performKeyEquivalent(with: event)
+        if !handled { tabShortcutFeedback.clear() }
+        return handled
+    }
+
+    override func keyDown(with event: NSEvent) {
+        tabShortcutFeedback.clear()
+        super.keyDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        tabShortcutFeedback.clear()
+        return true
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         onFocusReady?()
@@ -148,11 +218,13 @@ final class BrowserWebView: WKWebView {
         NSUserInterfaceItemIdentifier("bailey.browser.openLinkInNewTab")
 
     override func mouseDown(with event: NSEvent) {
+        tabShortcutFeedback.clear()
         onFocused?()
         super.mouseDown(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        tabShortcutFeedback.clear()
         contextMenuLink = nil
         onFocused?()
         super.rightMouseDown(with: event)
@@ -217,6 +289,8 @@ final class BrowserWebView: WKWebView {
     }
 
     func clearSurfaceCallbacks() {
+        tabShortcutFeedback.clear()
+        tabShortcut = nil
         linkHoverStatus?.clear(from: self)
         linkHoverStatus = nil
         focusOwner = nil
@@ -635,6 +709,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        (webView as? BrowserWebView)?.tabShortcutFeedback.clear()
         // A provisional URL may be published and then withdrawn on failure.
         // Only a committed document (including a redirect) replaces the saved address.
         guard restoredAddress != nil, let url = webView.url else { return }
@@ -956,6 +1031,7 @@ struct BrowserView: View {
     let onFocused: () -> Void
     let onNewBrowserTab: (String?) -> Void
     var isDisplayed: () -> Bool = { true }
+    var tabShortcut: (NSEvent) -> ShortcutBinding? = { _ in nil }
     var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
 
     private let themeChanges = Theme.changes
@@ -980,7 +1056,8 @@ struct BrowserView: View {
                     onNewBrowserTab: onNewBrowserTab,
                     focusRequest: webContentFocusRequest,
                     canFocus: canFocus,
-                    isDisplayed: isDisplayed
+                    isDisplayed: isDisplayed,
+                    tabShortcut: tabShortcut
                 )
                 .linkHoverStatus()
 
@@ -1001,6 +1078,18 @@ struct BrowserView: View {
             .overlay(alignment: .top) {
                 progress
             }
+            .overlay(alignment: .bottom) {
+                if isFocused, let shortcut = browser.webView.tabShortcutFeedback.notice {
+                    Text("Page handled the shortcut. Press \(shortcut.displayText) again to switch tabs.", tableName: "Browser")
+                        .panelFont(size: 12)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .workspaceFloatingSurface()
+                        .padding(12)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("bailey.browser.tabShortcutNotice")
+                }
+            }
         }
         .onAppear {
             address = browser.urlString
@@ -1016,7 +1105,7 @@ struct BrowserView: View {
             applyFocus(initialFocus ?? currentFocusStrategy)
         }
         .onChange(of: isFocused) { _, focused in
-            guard focused else { return }
+            guard focused else { browser.webView.tabShortcutFeedback.clear(); return }
             applyFocus(currentFocusStrategy)
         }
         .onChange(of: browser.urlString) { _, value in
@@ -1478,6 +1567,7 @@ struct BrowserPageSurface: NSViewRepresentable {
     var focusRequest: UInt = 0
     var canFocus: () -> Bool = { true }
     var isDisplayed: () -> Bool = { true }
+    var tabShortcut: ((NSEvent) -> ShortcutBinding?)? = nil
     var onDetach: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
@@ -1491,6 +1581,7 @@ struct BrowserPageSurface: NSViewRepresentable {
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
         webView.isDisplayed = isDisplayed
+        webView.tabShortcut = tabShortcut
         webView.focusOwner = coordinator
         webView.linkHoverStatus?.clear(from: webView)
         webView.linkHoverStatus = linkHoverStatus
@@ -1520,6 +1611,7 @@ struct BrowserPageSurface: NSViewRepresentable {
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
         webView.isDisplayed = isDisplayed
+        webView.tabShortcut = tabShortcut
         context.coordinator.attach(webView)
         context.coordinator.requestFocus(focusRequest)
     }

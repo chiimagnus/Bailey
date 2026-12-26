@@ -106,7 +106,7 @@ struct PanelSectionHeader: View {
         .contextMenu {
             ForEach(actions) { action in
                 Button(action.help, action: action.perform)
-                    .keyboardShortcut(action.shortcut?.nativeShortcut)
+                    .keyboardShortcut(action.shortcut?.keyboardShortcut)
                     .disabled(actionsDisabled)
             }
             if !actions.isEmpty, !menuActions.isEmpty { Divider() }
