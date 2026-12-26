@@ -1,6 +1,5 @@
 import AppKit
 import Carbon.HIToolbox
-import IOKit.hidsystem
 import SwiftUI
 
 /// A command's identity describes its effect, not the menu or focus which provides its target.
@@ -288,7 +287,7 @@ enum ShortcutCommand: String, CaseIterable {
     }
 
     func usesScopedShortcut(_ binding: ShortcutBinding) -> Bool {
-        !binding.modifiers.contains(.command) && !binding.hasSameChord(as: defaultBinding)
+        !binding.modifiers.contains(.command) && binding != defaultBinding
     }
 
     func hasUnsupportedModifiers(_ binding: ShortcutBinding) -> Bool {
@@ -298,7 +297,7 @@ enum ShortcutCommand: String, CaseIterable {
 
     func validate(_ binding: ShortcutBinding) throws {
         if hasUnsupportedModifiers(binding) { throw ShortcutBindingError.unsupportedModifiers }
-        if binding.hasSameChord(as: defaultBinding) { return }
+        if binding == defaultBinding { return }
         if binding.isReserved { throw ShortcutBindingError.reserved }
         guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
     }
@@ -345,7 +344,6 @@ struct ShortcutPreferences {
     let overrides: [String: TOML.Value]
     let bindings: [ShortcutCommand: ShortcutBinding]
     let issues: [String: ShortcutBindingError]
-    let sidedBindings: [ShortcutCommand: ShortcutBinding]
 
     init(overrides: [String: TOML.Value]) {
         let commands = ShortcutCommand.allCases.filter(\.isSettingsEntry)
@@ -413,7 +411,6 @@ struct ShortcutPreferences {
 
         bindings = effective
         issues = rejected
-        sidedBindings = effective.filter { $0.value.hasSideRestrictions }
     }
 
     func setting(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws -> Self {
@@ -459,23 +456,12 @@ struct ShortcutPreferences {
 struct ShortcutBinding: Equatable {
     let key: Character
     let modifiers: SwiftUI.EventModifiers
-    // Neither side specified means either side (including both pressed).
-    private let leftModifiers: SwiftUI.EventModifiers
-    private let rightModifiers: SwiftUI.EventModifiers
 
-    init(key: Character, modifiers: SwiftUI.EventModifiers,
-         left: SwiftUI.EventModifiers = [], right: SwiftUI.EventModifiers = []) {
+    init(key: Character, modifiers: SwiftUI.EventModifiers) {
         let normalized = String(key).precomposedStringWithCanonicalMapping
         let lowercase = normalized.lowercased().precomposedStringWithCanonicalMapping
         self.key = (lowercase.unicodeScalars.count == 1 ? lowercase : normalized).first ?? key
         self.modifiers = modifiers
-        leftModifiers = left.intersection(modifiers).subtracting(right)
-        rightModifiers = right.intersection(modifiers).subtracting(left)
-    }
-
-    init(key: Character, modifiers: SwiftUI.EventModifiers, eventFlags: NSEvent.ModifierFlags) {
-        let sides = Self.modifierSides(eventFlags, modifiers: modifiers)
-        self.init(key: key, modifiers: modifiers, left: sides.left, right: sides.right)
     }
 
     static func eventModifiers(_ flags: NSEvent.ModifierFlags) -> SwiftUI.EventModifiers {
@@ -484,38 +470,9 @@ struct ShortcutBinding: Equatable {
         }
     }
 
-    private static func modifierSides(_ flags: NSEvent.ModifierFlags, modifiers: SwiftUI.EventModifiers)
-        -> (left: SwiftUI.EventModifiers, right: SwiftUI.EventModifiers) {
-        var left: SwiftUI.EventModifiers = []
-        var right: SwiftUI.EventModifiers = []
-        for modifier in modifierNames where modifiers.contains(modifier.flag) {
-            let hasLeft = flags.rawValue & modifier.leftMask != 0
-            let hasRight = flags.rawValue & modifier.rightMask != 0
-            if hasLeft && !hasRight { left.insert(modifier.flag) }
-            if hasRight && !hasLeft { right.insert(modifier.flag) }
-        }
-        return (left, right)
-    }
-
-    static func modifierIdentityBits(for flags: NSEvent.ModifierFlags) -> UInt {
-        modifierNames.reduce(UInt(0)) { bits, modifier in
-            guard flags.contains(modifier.eventFlag) else { return bits }
-            return bits | (flags.rawValue & (modifier.eventFlag.rawValue | modifier.leftMask | modifier.rightMask))
-        }
-    }
-
-    static func modifierKeycaps(for flags: NSEvent.ModifierFlags) -> [String] {
-        let modifiers = eventModifiers(flags)
-        let sides = modifierSides(flags, modifiers: modifiers)
-        return modifierKeycaps(modifiers, left: sides.left, right: sides.right)
-    }
-
-    private static func modifierKeycaps(_ modifiers: SwiftUI.EventModifiers,
-                                       left: SwiftUI.EventModifiers, right: SwiftUI.EventModifiers) -> [String] {
+    static func modifierKeycaps(_ modifiers: SwiftUI.EventModifiers) -> [String] {
         modifierNames.compactMap { modifier in
-            guard modifiers.contains(modifier.flag) else { return nil }
-            let prefix = left.contains(modifier.flag) ? "L" : right.contains(modifier.flag) ? "R" : ""
-            return prefix + modifier.symbol
+            modifiers.contains(modifier.flag) ? modifier.symbol : nil
         }
     }
 
@@ -531,33 +488,12 @@ struct ShortcutBinding: Equatable {
             key = character
         }
         var modifiers: SwiftUI.EventModifiers = []
-        var left: SwiftUI.EventModifiers = []
-        var right: SwiftUI.EventModifiers = []
         for token in tokens {
             let name = token.lowercased()
-            if let modifier = Self.modifierNames.first(where: { $0.name == name }) {
-                guard !modifiers.contains(modifier.flag) else { return nil }
-                modifiers.insert(modifier.flag)
-            } else if let modifier = Self.modifierNames.first(where: { "left-" + $0.name == name }) {
-                guard !left.contains(modifier.flag),
-                      !modifiers.contains(modifier.flag) || right.contains(modifier.flag) else { return nil }
-                modifiers.insert(modifier.flag)
-                left.insert(modifier.flag)
-            } else if let modifier = Self.modifierNames.first(where: { "right-" + $0.name == name }) {
-                guard !right.contains(modifier.flag),
-                      !modifiers.contains(modifier.flag) || left.contains(modifier.flag) else { return nil }
-                modifiers.insert(modifier.flag)
-                right.insert(modifier.flag)
-            } else { return nil }
+            guard let modifier = Self.modifierNames.first(where: { $0.name == name }),
+                  modifiers.insert(modifier.flag).inserted else { return nil }
         }
-        self.init(key: key, modifiers: modifiers, left: left, right: right)
-    }
-
-    var hasSideRestrictions: Bool { !leftModifiers.isEmpty || !rightModifiers.isEmpty }
-
-    func hasSameChord(as other: Self?) -> Bool {
-        guard let other else { return false }
-        return key == other.key && modifiers == other.modifiers
+        self.init(key: key, modifiers: modifiers)
     }
 
     // Printable keypad operators can also be produced by Shift on a main-row key.
@@ -570,37 +506,25 @@ struct ShortcutBinding: Equatable {
         }
     }
 
-    /// An unspecified side overlaps either side, but opposing qualified sides do not overlap.
     func overlaps(_ other: Self) -> Bool {
-        guard leftModifiers.isDisjoint(with: other.rightModifiers),
-              rightModifiers.isDisjoint(with: other.leftModifiers) else { return false }
-        if hasSameChord(as: other) { return true }
+        if self == other { return true }
         guard let alias = shiftedOperator, let otherAlias = other.shiftedOperator else { return false }
         return alias.key == otherAlias.key && alias.modifiers == otherAlias.modifiers
     }
 
-    /// For a real stroke, absent device-specific bits must never invent a side.
-    func matches(_ stroke: Self, event: NSEvent? = nil) -> Bool {
-        guard leftModifiers.isSubset(of: stroke.leftModifiers),
-              rightModifiers.isSubset(of: stroke.rightModifiers) else { return false }
-        if hasSameChord(as: stroke) { return true }
-        guard key == "+" || key == "*", let alias = shiftedOperator,
-              stroke.key == alias.key, stroke.modifiers == alias.modifiers else { return false }
-        guard let event else { return true }
-        let flags: NSEvent.ModifierFlags = modifiers.contains(.command) ? [.command, .shift] : .shift
-        return event.characters(byApplyingModifiers: flags) == String(key)
+    func matches(_ stroke: Self) -> Bool {
+        if self == stroke { return true }
+        guard key == "+" || key == "*", let alias = shiftedOperator else { return false }
+        return stroke.key == alias.key && stroke.modifiers == alias.modifiers
     }
 
     func replacingKey(_ key: Character) -> Self {
-        Self(key: key, modifiers: modifiers, left: leftModifiers, right: rightModifiers)
+        Self(key: key, modifiers: modifiers)
     }
 
     var modifierConfigValue: String {
         Self.modifierNames.compactMap { modifier -> String? in
-            guard modifiers.contains(modifier.flag) else { return nil }
-            let prefix = leftModifiers.contains(modifier.flag) ? "left-"
-                : rightModifiers.contains(modifier.flag) ? "right-" : ""
-            return prefix + modifier.name
+            modifiers.contains(modifier.flag) ? modifier.name : nil
         }.joined(separator: "+")
     }
 
@@ -680,12 +604,10 @@ struct ShortcutBinding: Equatable {
         KeyboardShortcut(KeyEquivalent(key), modifiers: modifiers, localization: .custom)
     }
 
-    var nativeShortcut: KeyboardShortcut? { hasSideRestrictions ? nil : keyboardShortcut }
-
     var keycaps: [String] {
         let uppercase = String(key).uppercased()
         let keycap = Self.namedKeycap(for: key) ?? (uppercase.count == 1 ? uppercase : String(key))
-        return Self.modifierKeycaps(modifiers, left: leftModifiers, right: rightModifiers) + [keycap]
+        return Self.modifierKeycaps(modifiers) + [keycap]
     }
 
     var displayText: String { keycaps.joined() }
@@ -741,11 +663,11 @@ struct ShortcutBinding: Equatable {
     }
 
     private static let modifierNames: [(flag: SwiftUI.EventModifiers, name: String, eventFlag: NSEvent.ModifierFlags,
-                                        symbol: String, leftMask: UInt, rightMask: UInt)] = [
-        (.control, "control", .control, "⌃", UInt(NX_DEVICELCTLKEYMASK), UInt(NX_DEVICERCTLKEYMASK)),
-        (.option, "option", .option, "⌥", UInt(NX_DEVICELALTKEYMASK), UInt(NX_DEVICERALTKEYMASK)),
-        (.shift, "shift", .shift, "⇧", UInt(NX_DEVICELSHIFTKEYMASK), UInt(NX_DEVICERSHIFTKEYMASK)),
-        (.command, "command", .command, "⌘", UInt(NX_DEVICELCMDKEYMASK), UInt(NX_DEVICERCMDKEYMASK)),
+                                        symbol: String)] = [
+        (.control, "control", .control, "⌃"),
+        (.option, "option", .option, "⌥"),
+        (.shift, "shift", .shift, "⇧"),
+        (.command, "command", .command, "⌘"),
     ]
 }
 

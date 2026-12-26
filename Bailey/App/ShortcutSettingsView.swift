@@ -278,27 +278,24 @@ struct ShortcutCaptureStroke {
     let modifierOnly: Bool
     private var pressed: Set<UInt16> = []
     private var pending: ShortcutCaptureInput?
-    private var modifierBits: UInt = 0
+    private var heldModifiers: EventModifiers = []
     private(set) var previewKeycaps: [String] = []
 
     init(modifierOnly: Bool = false, heldFlags: NSEvent.ModifierFlags = []) {
         self.modifierOnly = modifierOnly
-        previewKeycaps = ShortcutBinding.modifierKeycaps(for: heldFlags)
-        if modifierOnly, !previewKeycaps.isEmpty {
-            modifierBits = ShortcutBinding.modifierIdentityBits(for: heldFlags)
-            pending = .binding(Self.modifierBinding(heldFlags))
+        heldModifiers = ShortcutBinding.eventModifiers(heldFlags)
+        previewKeycaps = ShortcutBinding.modifierKeycaps(heldModifiers)
+        if modifierOnly, !heldModifiers.isEmpty {
+            pending = .binding(ShortcutBinding(key: "1", modifiers: heldModifiers))
         }
     }
 
-    private static func modifierBinding(_ flags: NSEvent.ModifierFlags) -> ShortcutBinding {
-        ShortcutBinding(key: "1", modifiers: ShortcutBinding.eventModifiers(flags), eventFlags: flags)
-    }
-
     mutating func receive(_ event: NSEvent) -> ShortcutCaptureInput? {
-        if modifierOnly { return receiveModifiers(event) }
+        let modifiers = ShortcutBinding.eventModifiers(event.modifierFlags)
+        if modifierOnly { return receiveModifiers(event, modifiers: modifiers) }
         switch event.type {
         case .flagsChanged:
-            if pending == nil { previewKeycaps = ShortcutBinding.modifierKeycaps(for: event.modifierFlags) }
+            if pending == nil { previewKeycaps = ShortcutBinding.modifierKeycaps(modifiers) }
         case .keyDown:
             pressed.insert(event.keyCode)
             if !event.isARepeat {
@@ -306,14 +303,14 @@ struct ShortcutCaptureStroke {
                 if pending == nil || input == .cancel {
                     pending = input
                     if case .binding(let binding) = input { previewKeycaps = binding.keycaps }
-                    else { previewKeycaps = ShortcutBinding.modifierKeycaps(for: event.modifierFlags) }
+                    else { previewKeycaps = ShortcutBinding.modifierKeycaps(modifiers) }
                 }
             }
         case .keyUp:
             if pressed.remove(event.keyCode) != nil, pressed.isEmpty {
                 defer {
                     pending = nil
-                    previewKeycaps = ShortcutBinding.modifierKeycaps(for: event.modifierFlags)
+                    previewKeycaps = ShortcutBinding.modifierKeycaps(modifiers)
                 }
                 return pending
             }
@@ -324,14 +321,13 @@ struct ShortcutCaptureStroke {
 
     // A number family keeps the modifier chord regardless of any ordinary key
     // pressed with it. Wait for all keys to release before restoring menu dispatch.
-    private mutating func receiveModifiers(_ event: NSEvent) -> ShortcutCaptureInput? {
-        let bits = ShortcutBinding.modifierIdentityBits(for: event.modifierFlags)
-        defer { modifierBits = bits }
+    private mutating func receiveModifiers(_ event: NSEvent, modifiers: EventModifiers) -> ShortcutCaptureInput? {
+        defer { heldModifiers = modifiers }
         switch event.type {
         case .flagsChanged, .keyDown:
             if event.type == .keyDown {
                 pressed.insert(event.keyCode)
-                if !event.isARepeat, bits == 0 {
+                if !event.isARepeat, modifiers.isEmpty {
                     let input = Self.input(for: event)
                     if input == .cancel { pending = .cancel }
                     else if case .binding(let binding) = input, binding.clearsShortcutWhenRecording {
@@ -339,17 +335,16 @@ struct ShortcutCaptureStroke {
                     }
                 }
             }
-            if bits != 0, bits & ~modifierBits != 0 || pending == nil,
+            if !modifiers.isEmpty, !modifiers.subtracting(heldModifiers).isEmpty || pending == nil,
                pending != .cancel {
-                let binding = Self.modifierBinding(event.modifierFlags)
-                pending = .binding(binding)
-                previewKeycaps = Array(binding.keycaps.dropLast())
+                pending = .binding(ShortcutBinding(key: "1", modifiers: modifiers))
+                previewKeycaps = ShortcutBinding.modifierKeycaps(modifiers)
             }
         case .keyUp:
             guard pressed.remove(event.keyCode) != nil else { return nil }
         default: return nil
         }
-        guard bits == 0, pressed.isEmpty, event.type != .keyDown else { return nil }
+        guard modifiers.isEmpty, pressed.isEmpty, event.type != .keyDown else { return nil }
         defer {
             pending = nil
             previewKeycaps = []
@@ -368,12 +363,12 @@ struct ShortcutCaptureStroke {
         if let physical, ShortcutBinding.isNamedSpecialKey(physical) {
             let key = reported.flatMap { ShortcutBinding.isNamedSpecialKey($0) ? $0 : nil } ?? physical
             if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
-            return .binding(ShortcutBinding(key: key, modifiers: modifiers, eventFlags: event.modifierFlags))
+            return .binding(ShortcutBinding(key: key, modifiers: modifiers))
         }
 
         if let physical, reported == nil, characters.isEmpty,
            event.characters?.isEmpty != false, !event.modifierFlags.contains(.function) {
-            return .binding(ShortcutBinding(key: physical, modifiers: modifiers, eventFlags: event.modifierFlags))
+            return .binding(ShortcutBinding(key: physical, modifiers: modifiers))
         }
 
         guard let reported, let produced = event.characters, produced.count <= 1 else { return .unsupported }
@@ -403,7 +398,7 @@ struct ShortcutCaptureStroke {
             guard key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol
                     || key == KeyEquivalent.space.character else { return .unsupported }
         }
-        return .binding(ShortcutBinding(key: key, modifiers: modifiers, eventFlags: event.modifierFlags))
+        return .binding(ShortcutBinding(key: key, modifiers: modifiers))
     }
 }
 
@@ -424,9 +419,6 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
         var onInput: (ShortcutCaptureInput) -> Bool
         private static weak var activeCapture: CaptureView?
 
-        static func isCapturing(in window: NSWindow?) -> Bool {
-            activeCapture?.monitor != nil && activeCapture?.window === window
-        }
         private var monitor: Any?
         private var windowObserver: NSObjectProtocol?
         private var awaitingStart = false

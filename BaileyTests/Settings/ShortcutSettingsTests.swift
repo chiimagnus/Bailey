@@ -103,22 +103,22 @@ final class ShortcutSettingsTests: XCTestCase {
         let command = NSEvent.ModifierFlags.command.rawValue
         let option = NSEvent.ModifierFlags.option.rawValue
         XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
-        XCTAssertEqual(stroke.previewKeycaps, ["L⌘"])
+        XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
         XCTAssertNil(stroke.receive(try flags(command | 24, 54)))
         XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
         XCTAssertNil(stroke.receive(try flags(command | 16, 55)))
-        XCTAssertEqual(stroke.previewKeycaps, ["R⌘"])
+        XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
         XCTAssertNil(stroke.receive(try flags(command | option | 16 | 32, 58)))
-        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘"])
+        XCTAssertEqual(stroke.previewKeycaps, ["⌥", "⌘"])
         let chordFlags = NSEvent.ModifierFlags(rawValue: command | option | 16 | 32)
         XCTAssertNil(stroke.receive(try event(.keyDown, key: "b", code: 11, flags: chordFlags)))
-        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘", "B"])
+        XCTAssertEqual(stroke.previewKeycaps, ["⌥", "⌘", "B"])
         XCTAssertNil(stroke.receive(try flags(command | 16, 58)))
-        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘", "B"], "Keep the recognized chord until release")
+        XCTAssertEqual(stroke.previewKeycaps, ["⌥", "⌘", "B"], "Keep the recognized chord until release")
         XCTAssertEqual(stroke.receive(try event(.keyUp, key: "b", code: 11,
             flags: NSEvent.ModifierFlags(rawValue: command | 16))),
-            .binding(.init(key: "b", modifiers: [.option, .command], left: .option, right: .command)))
-        XCTAssertEqual(stroke.previewKeycaps, ["R⌘"])
+            .binding(.init(key: "b", modifiers: [.option, .command])))
+        XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
         XCTAssertNil(stroke.receive(try flags(0, 54)))
         XCTAssertTrue(stroke.previewKeycaps.isEmpty)
     }
@@ -134,24 +134,26 @@ final class ShortcutSettingsTests: XCTestCase {
         let option = NSEvent.ModifierFlags.option.rawValue
         let control = NSEvent.ModifierFlags.control.rawValue
         let combined = command | option | control | 8 | 16 | 32 | 1
-        let expected = ShortcutBinding(key: "1", modifiers: [.command, .option, .control],
-                                       left: [.option, .control])
+        let expected = ShortcutBinding(key: "1", modifiers: [.command, .option, .control])
         let keys: [(String, UInt16)] = [("a", 0), ("9", 25), ("/", 44), ("]", 30)]
         for (key, code) in keys {
             XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
-            XCTAssertEqual(stroke.previewKeycaps, ["L⌘"])
+            XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
             XCTAssertNil(stroke.receive(try flags(command | 8 | 16, 54)))
             XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
             XCTAssertNil(stroke.receive(try flags(command | option | 8 | 16 | 32, 58)))
             XCTAssertNil(stroke.receive(try flags(combined, 59)))
-            XCTAssertEqual(stroke.previewKeycaps, ["L⌃", "L⌥", "⌘"])
+            XCTAssertEqual(stroke.previewKeycaps, ["⌃", "⌥", "⌘"])
             let active = NSEvent.ModifierFlags(rawValue: combined)
             XCTAssertNil(stroke.receive(try event(.keyDown, key: key, code: code, flags: active)))
-            XCTAssertEqual(stroke.previewKeycaps, ["L⌃", "L⌥", "⌘"])
+            XCTAssertEqual(stroke.previewKeycaps, ["⌃", "⌥", "⌘"])
             XCTAssertNil(stroke.receive(try event(.keyDown, key: key, code: code, flags: active, repeats: true)))
             XCTAssertNil(stroke.receive(try flags(command | option | 8 | 16 | 32, 59)))
             XCTAssertNil(stroke.receive(try flags(command | option | 16 | 32, 55)))
             XCTAssertNil(stroke.receive(try flags(command | 16, 58)))
+            XCTAssertNil(stroke.receive(try flags(command | 8 | 16, 55)))
+            XCTAssertEqual(stroke.previewKeycaps, ["⌃", "⌥", "⌘"])
+            XCTAssertNil(stroke.receive(try flags(command | 16, 55)))
             XCTAssertNil(stroke.receive(try flags(0, 54)))
             XCTAssertEqual(stroke.receive(try event(.keyUp, key: key, code: code)), .binding(expected))
             XCTAssertTrue(stroke.previewKeycaps.isEmpty)
@@ -160,7 +162,7 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertNil(stroke.receive(try event(.keyDown, key: "a", code: 0)))
         XCTAssertNil(stroke.receive(try event(.keyUp, key: "a", code: 0)))
         XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
-        XCTAssertEqual(stroke.receive(try flags(0, 55)), .binding(.init(key: "1", modifiers: .command, left: .command)))
+        XCTAssertEqual(stroke.receive(try flags(0, 55)), .binding(.init(key: "1", modifiers: .command)))
         XCTAssertNil(stroke.receive(try event(.keyDown, key: "\u{1b}", code: 53)))
         XCTAssertEqual(stroke.receive(try event(.keyUp, key: "\u{1b}", code: 53)), .cancel)
         XCTAssertNil(stroke.receive(try event(.keyDown, key: "\u{7f}", code: 51)))
@@ -177,14 +179,14 @@ final class ShortcutSettingsTests: XCTestCase {
         let release = try XCTUnwrap(NSEvent(cgEvent: cg))
 
         var ordinary = ShortcutCaptureStroke(heldFlags: flags)
-        XCTAssertEqual(ordinary.previewKeycaps, ["L⌘"])
+        XCTAssertEqual(ordinary.previewKeycaps, ["⌘"])
         XCTAssertNil(ordinary.receive(release))
         XCTAssertTrue(ordinary.previewKeycaps.isEmpty)
 
         var family = ShortcutCaptureStroke(modifierOnly: true, heldFlags: flags)
-        XCTAssertEqual(family.previewKeycaps, ["L⌘"])
+        XCTAssertEqual(family.previewKeycaps, ["⌘"])
         XCTAssertEqual(family.receive(release),
-                       .binding(.init(key: "1", modifiers: .command, left: .command)))
+                       .binding(.init(key: "1", modifiers: .command)))
         XCTAssertTrue(family.previewKeycaps.isEmpty)
     }
 

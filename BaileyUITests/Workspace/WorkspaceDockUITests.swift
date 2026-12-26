@@ -506,13 +506,12 @@ final class WorkspaceDockUITests: XCTestCase {
         }
     }
 
-    func testSidedCustomBindingsDispatchIndependentlyInTheWorkspace() throws {
+    func testEitherCommandKeyTriggersTheSameDockAction() throws {
         continueAfterFailure = false
         try WorkspaceUITestSupport.requirePhysicalKeyboardAccess()
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
-            shortcuts.toggle-left-panels = "left-command+b"
-            shortcuts.toggle-right-panels = "right-command+b"
+            shortcuts.toggle-left-panels = "command+b"
             """ + "\n")
         let project = try fixture.file("Project/readme.txt", text: "original\n").deletingLastPathComponent()
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
@@ -536,11 +535,12 @@ final class WorkspaceDockUITests: XCTestCase {
         expect(left, "Show Left Panels")
         expect(right, "Hide Right Panels")
         try press(16)
-        expect(right, "Show Right Panels")
-        expect(left, "Show Left Panels")
-        try press(8)
         expect(left, "Hide Left Panels")
+        expect(right, "Hide Right Panels")
+        try press(24)
+        expect(left, "Show Left Panels")
         try press(16)
+        expect(left, "Hide Left Panels")
         expect(right, "Hide Right Panels")
     }
 

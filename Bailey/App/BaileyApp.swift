@@ -197,8 +197,7 @@ enum WorkspaceMenuTitles {
     static var tabs: String { String(localized: "Tabs", table: "Interface") }
 }
 
-/// Resolve an action from the current command context. A missing action
-/// is disabled; selection and side-aware dispatch use exactly this resolution.
+/// Resolve an action from the current command context. A missing action is disabled.
 private struct MainMenuActions {
     let manager: WorkspaceWindowModel?
     let git: GitStatusModel?
@@ -296,29 +295,7 @@ private struct MainMenuActions {
                 default: owner.zoomContent(.reset)
                 }
             }
-        default:
-            // Position shortcuts use the current order, not a previously opened menu.
-            for index in 0..<9 {
-                if command == ShortcutCommand.PositionFamily.space.command(at: index),
-                   settings.spacesEnabled, owner.spaces.indices.contains(index) {
-                    let id = owner.spaces[index].id
-                    return { owner.selectSpace(id) }
-                }
-                if command == ShortcutCommand.PositionFamily.project.command(at: index) {
-                    let projects = owner.displayedProjects
-                    guard projects.indices.contains(index) else { return nil }
-                    let id = projects[index].id
-                    return { owner.activateProjectSelection(id: id) }
-                }
-                if command == ShortcutCommand.PositionFamily.tab.command(at: index) {
-                    let project = owner.activeTabWorkspace
-                    let entries = project.dock.workEntries
-                    guard entries.indices.contains(index) else { return nil }
-                    let item = entries[index].id
-                    return { if owner.activeTabWorkspace === project { owner.selectPanel(item) } }
-                }
-            }
-            return nil
+        default: return nil
         }
     }
 }
@@ -334,36 +311,6 @@ final class MainMenuPresentation {
     )?
     private var completedTrackings = 0
     private(set) var trackingEpoch = 0
-    // Only focus-only exceptions need the focused scene values from SwiftUI.
-    @ObservationIgnored private weak var shortcutWindow: NSWindow?
-    @ObservationIgnored private weak var shortcutKeyboardOwner: TreeKeyboardOwner?
-    @ObservationIgnored private weak var settingsReopenOwner: WorkspaceWindowModel?
-
-    func updateShortcutFocus(in window: NSWindow?, keyboardOwner: TreeKeyboardOwner?,
-                             reopenOwner: WorkspaceWindowModel?) {
-        shortcutWindow = window
-        shortcutKeyboardOwner = keyboardOwner
-        settingsReopenOwner = reopenOwner
-    }
-
-    func performSidedShortcut(_ event: NSEvent, settings: AppSettings,
-                              application: WorkspaceApplication, in window: NSWindow?) -> Bool {
-        guard tracked == nil, event.window == nil || event.window === window,
-              let (command, binding) = settings.sidedShortcut(matching: event) else { return false }
-        let owner = window.flatMap { application.owner(of: $0) }
-        if command.usesScopedShortcut(binding) {
-            guard let window, shortcutWindow === window,
-                  shortcutKeyboardOwner?.ownsKeyboard(in: window) == true else { return false }
-        }
-        let reopen = if owner?.isSettingsActive == true, shortcutWindow === window {
-            settingsReopenOwner ?? owner
-        } else { owner }
-        let actions = MainMenuActions(manager: owner, git: owner?.git, reopenOwner: reopen,
-                                      settings: settings, openWindow: application.registeredWindowOpener)
-        guard let action = actions.action(for: command) else { return false }
-        action()
-        return true
-    }
 
     func panelEntries(for project: TabWorkspace?) -> [PanelMenuEntry] {
         _ = completedTrackings
@@ -477,8 +424,6 @@ private struct BaileyCommands: Commands {
     }
 
     var body: some Commands {
-        let _ = menuPresentation.updateShortcutFocus(in: NSApp.keyWindow,
-            keyboardOwner: shortcutKeyboardOwner, reopenOwner: settingsReopenOwner)
         let newFileShortcut = menuShortcut(.newFile)
         let newFolderShortcut = menuShortcut(.newFolder)
         let _ = application.registerWindowOpener {

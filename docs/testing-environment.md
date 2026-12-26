@@ -186,11 +186,11 @@ Files/Git 行用原绝对／仓库相对路径的 AX 标签后缀区分同名项
 
 已有非本次测试拥有的 Bailey Dev 实例时明确失败，不附着或终止该进程；
 本机 GUI Runner 必须使用 Apple Development 签名而非强制 ad-hoc，否则可能被系统拒绝操作辅助功能树。
-左右修饰键、按住预览及 Option 标点的物理键专项需要 GUI Runner 的事件发送权限；普通测试缺少权限时跳过这些专项。
+修饰键录制预览及 Option 标点等物理键专项需要 GUI Runner 的事件发送权限；普通测试缺少权限时跳过这些专项。
 首次授权可显式运行：
 
 ```sh
-TEST_RUNNER_BAILEY_REQUEST_KEYBOARD_EVENT_ACCESS=1 make test:ui ONLY_TESTING=BaileyUITests/ShortcutSettingsUITests/testLiveRecordingShowsSidedKeysBeforeSavingAndSearching
+TEST_RUNNER_BAILEY_REQUEST_KEYBOARD_EVENT_ACCESS=1 make test:ui ONLY_TESTING=BaileyUITests/ShortcutSettingsUITests/testLiveRecordingAndSearchUseEitherCommandKey
 ```
 
 Runner 在启动隔离 App 前通过系统 API 申请权限；在系统设置 → 隐私与安全性 → 辅助功能中批准对应进程后重跑。
