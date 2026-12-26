@@ -17,13 +17,10 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
         let lines: NativeTextLineIndex
         let hasFormFeed: Bool
 
-        init(_ text: NSString) {
-            self.init(text, lines: NativeTextLineIndex(text))
-        }
-
-        fileprivate init(_ text: NSString, lines: NativeTextLineIndex) {
-            self.lines = lines
-            hasFormFeed = text.range(of: "\u{000C}", options: .literal).location != NSNotFound
+        init(_ text: NSString, paragraphEnded: (Int, Int) -> Void = { _, _ in }) {
+            var found = false
+            lines = NativeTextLineIndex(text, paragraphEnded: paragraphEnded, formFeed: { found = true })
+            hasFormFeed = found
         }
     }
 
@@ -68,11 +65,11 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
         guard text.length > paragraphLimit else { return ([], InitialIndex(text)) }
         var paragraphs: [Paragraph] = []
         var start = 0
-        let lines = NativeTextLineIndex.forSource(text) { bodyEnd, end in
+        let index = InitialIndex(text) { bodyEnd, end in
             if end - start > paragraphLimit { paragraphs.append(Paragraph(start: start, bodyEnd: bodyEnd, end: end)) }
             start = end
         }
-        return (paragraphs, InitialIndex(text, lines: lines))
+        return (paragraphs, index)
     }
 
     /// Use NSString's paragraph definition (not Swift Character, Git LF, or

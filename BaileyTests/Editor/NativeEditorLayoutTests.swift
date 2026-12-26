@@ -229,6 +229,22 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), Data(body.utf8))
     }
 
+    func testInitialSourceGeometryTracksFormFeedWithoutSplittingLines() {
+        for offset in [0, 15, 16, 255, 256, 4095, 4096, 65536] {
+            let prefix = String(repeating: "a", count: offset)
+            for suffix in ["", "👋\r\n文", "\r\u{000C}\n", "\u{2028}\u{2029}"] {
+                let source = (prefix + "\u{000C}" + suffix) as NSString
+                let geometry = SourceContentStorage.initialGeometry(in: source)
+                XCTAssertTrue(geometry.index.hasFormFeed)
+                XCTAssertEqual(geometry.index.lines.row(at: offset + 1), 0)
+                XCTAssertEqual(geometry.index.lines.length, source.length)
+                XCTAssertEqual(geometry.paragraphs, SourceContentStorage.longParagraphs(
+                    in: source, from: 0, to: source.length))
+            }
+        }
+        XCTAssertFalse(SourceContentStorage.InitialIndex("\r\n\u{000B}\u{0085}\u{2028}\u{2029}").hasFormFeed)
+    }
+
     func testInitialSourceGeometrySharesExactOversizedFoundationParagraphs() {
         let limit = SourceContentStorage.paragraphLimit
         let separateNativeLines = String(repeating: "x", count: 32_766) + "\u{0085}"
