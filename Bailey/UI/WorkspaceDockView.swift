@@ -481,6 +481,7 @@ private struct DockTreeView: View {
     private typealias CompositionResize = (id: UUID, fraction: Double)
     @GestureState private var resizingComposition: CompositionResize?
     @State private var hoveredTool: DockItem?
+    @State private var pluginCenter = PluginCenterPresentation()
 
     private struct CompositionPlacement {
         let composition: DockComposition
@@ -591,13 +592,17 @@ private struct DockTreeView: View {
                     let top = visible && frame.minY == bounds.minY
                     let leading = min(frame.width, spacing + (top ? max(0, leftReserve - frame.minX) : 0))
                     let trailing = min(frame.width - leading, spacing + (top ? max(0, frame.maxX - bounds.maxX + rightReserve) : 0))
+                    let showsSettings = tools.contains { $0.id == .settings && $0.groupID == pane.id && $0.isVisible }
+                    let showsPlugins = tools.contains { $0.id == .plugins && $0.groupID == pane.id && $0.isVisible }
+                        && (!showsSettings || project.dock.member(in: pane.group) == .plugins)
                     DockTabGroupView(
                         group: pane.group, project: project, manager: manager,
                         git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing,
                         isToolBodyHovered: tools.contains { $0.id == hoveredTool && $0.isVisible && $0.groupID == pane.id },
                         compositionLayout: compositions[pane.id]?.layout,
                         showsWorkBody: visible && frame.width > 0 && frame.height > metrics.headerHeight,
-                        showsSettingsControls: tools.contains { $0.id == .settings && $0.groupID == pane.id && $0.isVisible }
+                        showsSettingsControls: showsSettings && !showsPlugins,
+                        pluginCenter: showsPlugins ? pluginCenter : nil
                     )
                     .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
@@ -766,7 +771,7 @@ private struct DockTreeView: View {
         case .files:
             ProjectFilesPanel(manager: manager, git: git)
         case .plugins:
-            PluginCenterView(copyText: manager.application.copyText)
+            PluginCenterView(presentation: pluginCenter, copyText: manager.application.copyText)
         case .settings:
             SettingsView(manager: manager, isVisible: tool.isVisible)
         case .git:
@@ -962,6 +967,7 @@ struct DockTabGroupView: View {
     var compositionLayout: DockCompositionLayout?
     var showsWorkBody = true
     var showsSettingsControls = false
+    var pluginCenter: PluginCenterPresentation?
     @State private var showsNewTabPicker = false
     @FocusState private var newTabPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -1054,22 +1060,29 @@ struct DockTabGroupView: View {
             let buttonSlot = metrics.itemHeight + spacing
             let available = max(0, geometry.size.width - leadingInset - trailingInset)
             let minimumTabWidth = TabItemChrome.minimumWidth(for: metrics)
+            let toolBudget = max(0, available - minimumTabWidth - spacing)
             let comparison = displayedComparison
             let settingsControls = SettingsDockControls(
                 presentation: manager.settingsPresentation, metrics: metrics,
-                handlesKeys: manager.isSettingsActive,
-                availableWidth: max(0, available - minimumTabWidth - spacing)
+                handlesKeys: showsSettingsControls && manager.isSettingsActive,
+                availableWidth: toolBudget
             ) {
-                guard let window = manager.attachedWindow else { return false }
-                return manager.activateDockBody(.settings, in: group.id, project: project, window: window)
+                activateTool(.settings)
             }
-            let settingsWidth = showsSettingsControls && settingsControls.width > 0 ? settingsControls.width + spacing : 0
-            let capacity = max(0, Int((available - minimumTabWidth - settingsWidth) / buttonSlot))
+            let pluginControls = pluginCenter.map { presentation in
+                PluginDockControls(presentation: presentation, metrics: metrics, availableWidth: toolBudget,
+                                   isActive: !manager.workspaceInputCovered && project.dock.isMemberActive(.plugins, in: group.id)) {
+                    activateTool(.plugins)
+                }
+            }
+            let toolWidth = showsSettingsControls ? settingsControls.width : (pluginControls?.width ?? 0)
+            let toolSlot = toolWidth > 0 ? toolWidth + spacing : 0
+            let capacity = max(0, Int((available - minimumTabWidth - toolSlot) / buttonSlot))
             // A narrow pane gives the scrollable tab first claim on the available width.
             let fitsAdd = capacity >= 1
             let fitsDiff = comparison != nil && capacity >= 2
             let actionsWidth = CGFloat((fitsAdd ? 1 : 0) + (fitsDiff ? 1 : 0)) * buttonSlot
-            let maxTabWidth = available - actionsWidth - settingsWidth
+            let maxTabWidth = available - actionsWidth - toolSlot
             let tabWidth = tabStripContentWidth == 0 ? maxTabWidth : min(tabStripContentWidth, maxTabWidth)
             HStack(spacing: 0) {
                 tabStrip(maxWidth: tabWidth)
@@ -1084,15 +1097,23 @@ struct DockTabGroupView: View {
                     headerAction(.newTab) { headerNewTabButton }
                         .padding(.leading, spacing)
                 }
-                if settingsWidth > 0 {
-                    settingsControls
-                        .padding(.leading, spacing)
+                if toolWidth > 0 {
+                    Group {
+                        if let pluginControls { pluginControls }
+                        else { settingsControls }
+                    }
+                    .padding(.leading, spacing)
                 }
             }
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
             .frame(height: geometry.size.height)
         }
+    }
+
+    private func activateTool(_ item: DockItem) -> Bool {
+        guard let window = manager.attachedWindow else { return false }
+        return manager.activateDockBody(item, in: group.id, project: project, window: window)
     }
 
     private func headerAction<Content: View>(_ action: HeaderAction, @ViewBuilder content: () -> Content) -> some View {

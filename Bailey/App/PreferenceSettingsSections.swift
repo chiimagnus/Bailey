@@ -127,6 +127,7 @@ struct GeneralSettingsSections: View {
                     Text(verbatim: language.title).tag(language)
                 }
             }
+            .neutralMenuPicker()
 
             if settings.languageChangePending {
                 Text("Language changes take effect the next time Bailey opens.", tableName: "Settings")
@@ -142,11 +143,13 @@ struct GeneralSettingsSections: View {
                     Text(name).tag(name)
                 }
             }
+            .neutralMenuPicker()
             Picker(String(localized: "Light theme", table: "Settings"), selection: $settings.themeLight) {
                 ForEach(Self.lightThemeNames, id: \.self) { name in
                     Text(name).tag(name)
                 }
             }
+            .neutralMenuPicker()
         }
 
         let families = monospaceFontFamilies ?? [settings.fontFamily].filter { !$0.isEmpty }
@@ -164,6 +167,7 @@ struct GeneralSettingsSections: View {
                     description: String(localized: "Shared by the terminal, text editor, and Git diff.", table: "Settings")
                 )
             }
+            .neutralMenuPicker()
             .accessibilityIdentifier("bailey.settings.monospaceFont")
             .onAppear {
                 if monospaceFontFamilies == nil {
@@ -212,6 +216,7 @@ struct TerminalSettingsSections: View {
                     Text(shape.title).tag(shape)
                 }
             }
+            .neutralMenuPicker()
             Toggle(String(localized: "Blink cursor", table: "Terminal"), isOn: $settings.cursorBlinking)
 
             Toggle(isOn: $settings.fontThicken) {
@@ -250,6 +255,7 @@ struct TextEditorSettingsSections: View {
                     Text(mode.title).tag(mode)
                 }
             }
+            .neutralMenuPicker()
             .accessibilityIdentifier("bailey.settings.editorWrapMode")
             Picker(selection: $settings.longLineDisplayWidth) {
                 ForEach(LongLineDisplayWidth.allCases) { width in
@@ -261,6 +267,7 @@ struct TextEditorSettingsSections: View {
                     description: String(localized: "Limits display only, never file content. Show all wraps lines beyond 24,576 pt.", table: "Settings")
                 )
             }
+            .neutralMenuPicker()
             .accessibilityIdentifier("bailey.settings.longLineDisplayWidth")
         }
     }
@@ -277,6 +284,7 @@ struct GitSettingsSections: View {
                 Text(String(localized: "Tree", table: "Settings")).tag(GitViewMode.tree)
                 Text(String(localized: "List", table: "Settings")).tag(GitViewMode.list)
             }
+            .neutralMenuPicker()
             Toggle(String(localized: "Smart scrolling", table: "Settings"), isOn: $settings.gitSmartScroll)
                 .accessibilityIdentifier("bailey.settings.git.smartScroll")
         }
@@ -312,6 +320,7 @@ struct FileManagerSettingsSections: View {
                     description: String(localized: "Choose which other project roots to collapse. Nested folders keep their expansion state; switching spaces preserves project roots.", table: "Settings")
                 )
             }
+            .neutralMenuPicker()
             .accessibilityIdentifier("bailey.settings.files.projectCollapseScope")
             Toggle(isOn: $settings.filesAutoExpandSelectedProject) {
                 SettingsInfoLabel(

@@ -1,7 +1,9 @@
+import Observation
 import SwiftUI
 
-struct PluginCenterView: View {
-    private enum Category: String, CaseIterable {
+@Observable
+final class PluginCenterPresentation {
+    enum Category: String, CaseIterable {
         case all, previews, utilities
 
         var title: String {
@@ -13,7 +15,7 @@ struct PluginCenterView: View {
         }
     }
 
-    private struct Entry: Identifiable {
+    struct Entry: Identifiable {
         let id: String
         let page: SettingsPage
         let category: Category
@@ -51,13 +53,17 @@ struct PluginCenterView: View {
         }
     }
 
-    let copyText: (String) -> Void
-    @State private var search = ""
-    @State private var category = Category.all
+    private static let inventory = SettingsPage.builtInExtensionPages.compactMap { Entry($0) }
+    var search = ""
+    var category = Category.all
+    var preferredEntryID: String?
 
-    private var matches: [Entry] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return SettingsPage.builtInExtensionPages.compactMap(Entry.init).filter { entry in
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasFilters: Bool { category != .all || !query.isEmpty }
+
+    var matches: [Entry] {
+        let query = self.query
+        return Self.inventory.filter { entry in
             (category == .all || category == entry.category)
                 && (query.isEmpty || entry.page.title.localizedStandardContains(query)
                     || entry.detail.localizedStandardContains(query)
@@ -65,96 +71,201 @@ struct PluginCenterView: View {
         }
     }
 
-    var body: some View {
-        let entries = matches
-        VStack(alignment: .leading, spacing: 8) {
-            controls
+    func selectedEntry(in entries: [Entry]) -> Entry? {
+        entries.first { $0.id == preferredEntryID } ?? entries.first
+    }
 
-            if entries.isEmpty {
+    func reset() {
+        search = ""
+        category = .all
+        preferredEntryID = nil
+    }
+}
+
+struct PluginCenterView: View {
+    @Environment(\.dockMetrics) private var metrics
+    let presentation: PluginCenterPresentation
+    let copyText: (String) -> Void
+
+    var body: some View {
+        let entries = presentation.matches
+        let selected = presentation.selectedEntry(in: entries)
+        DockSidebarDetail(fontSize: AppSettings.shared.panelFontSize) {
+            List(selection: Binding(
+                get: { selected?.id },
+                set: { if let id = $0 { presentation.preferredEntryID = id } }
+            )) {
+                ForEach(PluginCenterPresentation.Category.allCases, id: \.self) { category in
+                    let group = entries.filter { $0.category == category }
+                    if !group.isEmpty {
+                        Section(category.title) {
+                            ForEach(group) { entry in
+                                DockSidebarRow(title: entry.page.title, icon: entry.page.icon)
+                                    .tag(entry.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("bailey.plugins.list")
+        } detail: {
+            if let selected {
+                detail(selected)
+                    .id(selected.id)
+            } else {
                 ContentUnavailableView {
                     Label(String(localized: "No Matching Plugins", table: "Workspace"), systemImage: "magnifyingglass")
                 }
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(entries, content: card)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                }
+                .accessibilityIdentifier("bailey.plugins.noMatches")
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .environment(\.panelFontScale, PanelTypography.scale(for: AppSettings.shared.panelFontSize))
+        .clipped()
+        .onDisappear { presentation.reset() }
     }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            TextField(String(localized: "Search Plugins", table: "Workspace"), text: $search)
-                .textFieldStyle(.roundedBorder)
-                .panelFont(size: 13)
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    ForEach(Category.allCases, id: \.self) { item in
-                        Button {
-                            category = item
-                        } label: {
-                            Text(item.title)
-                                .panelFont(size: 12, weight: category == item ? .semibold : .regular)
-                                .foregroundStyle(category == item ? Color(nsColor: Theme.accent) : .secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 4)
-                                .background(category == item ? Color(nsColor: Theme.accent).opacity(0.12) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 4))
-                                .contentShape(Rectangle())
+    private func detail(_ entry: PluginCenterPresentation.Entry) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14 * metrics.scale) {
+                HStack(alignment: .top, spacing: 10 * metrics.scale) {
+                    Image(systemName: entry.page.icon)
+                        .panelFont(size: 24)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4 * metrics.scale) {
+                        Text(entry.page.title)
+                            .panelFont(size: 19, weight: .semibold)
+                        HStack(spacing: 6 * metrics.scale) {
+                            Text("Bailey")
+                            Text("Built-in Plugin", tableName: "Workspace")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(category == item ? .isSelected : [])
+                        .panelFont(size: 11)
+                        .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    actions(for: entry)
                 }
+                Text(entry.detail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .scrollIndicators(.hidden)
+            .padding(16 * metrics.scale)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .accessibilityLabel(entry.page.title)
+        .accessibilityIdentifier("bailey.plugins.detail")
     }
 
-    private func card(_ entry: Entry) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label(entry.page.title, systemImage: entry.page.icon)
-                .panelFont(size: 14, weight: .semibold)
-            Text(entry.detail)
-                .panelFont(size: 13)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                Text("Bailey")
-                    .lineLimit(1)
-                Text("Built-in Plugin", tableName: "Workspace")
-                    .lineLimit(1)
-                    .padding(.horizontal, 4)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
-                Spacer(minLength: 0)
-                Menu {
-                    Button(String(localized: "Copy Plugin ID", table: "Workspace")) { copyText(entry.id) }
-                    Button(String(localized: "Copy Author Info", table: "Workspace")) { copyText("Bailey") }
-                } label: {
-                    Image(systemName: "ellipsis")
+    private func actions(for entry: PluginCenterPresentation.Entry) -> some View {
+        Menu {
+            Button(String(localized: "Copy Plugin ID", table: "Workspace")) { copyText(entry.id) }
+            Button(String(localized: "Copy Author Info", table: "Workspace")) { copyText("Bailey") }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .systemPresentationTypography()
+        .accessibilityLabel(String(localized: "Plugin Actions", table: "Workspace"))
+    }
+}
+
+struct PluginDockControls: View {
+    @Bindable var presentation: PluginCenterPresentation
+    let metrics: DockMetrics
+    let availableWidth: CGFloat
+    let isActive: Bool
+    let activate: () -> Bool
+    @State private var showsFilters = false
+    @FocusState private var searchFocused: Bool
+
+    private var inlineWidth: CGFloat { 220 * metrics.scale }
+    private var isCompact: Bool { availableWidth < inlineWidth }
+    var width: CGFloat {
+        if !isCompact { return inlineWidth }
+        return availableWidth >= metrics.itemHeight ? metrics.itemHeight : 0
+    }
+
+    var body: some View {
+        Group {
+            if isCompact {
+                ChromeIconButton(systemImage: presentation.hasFilters ? "magnifyingglass.circle.fill" : "magnifyingglass",
+                                 tooltip: searchTitle) {
+                    if activate() { showsFilters.toggle() }
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .systemPresentationTypography()
-                .accessibilityLabel(String(localized: "Plugin Actions", table: "Workspace"))
+                .accessibilityLabel(searchTitle)
+                .accessibilityIdentifier("bailey.plugins.openFilters")
+                .popover(isPresented: $showsFilters, arrowEdge: .bottom) {
+                    VStack(alignment: .leading) {
+                        searchField
+                        categoryPicker(selection: $presentation.category)
+                            .neutralMenuPicker()
+                    }
+                    .frame(width: 220)
+                    .padding(8)
+                    .systemPresentationTypography()
+                    .onAppear { searchFocused = true }
+                }
+            } else {
+                HStack(spacing: metrics.itemSpacing) {
+                    searchField
+                        .font(.system(size: 12 * metrics.scale))
+                        .onChange(of: searchFocused) { _, focused in
+                            if focused { _ = activate() }
+                        }
+                    filterMenu
+                }
             }
-            .panelFont(size: 11)
-            .foregroundStyle(.secondary)
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.1))
+        .controlSize(.small)
+        .frame(width: width)
+        .onChange(of: isActive) { _, active in
+            if !active { showsFilters = false }
         }
-        .accessibilityElement(children: .contain)
+        .onChange(of: isCompact) { _, compact in
+            if !compact { showsFilters = false }
+        }
+    }
+
+    private var searchTitle: String { String(localized: "Search Plugins", table: "Workspace") }
+    private var filterTitle: String { String(localized: "Filter Plugins", table: "Workspace") }
+    private var filterIcon: String {
+        presentation.category == .all ? "line.3.horizontal.decrease.circle"
+            : "line.3.horizontal.decrease.circle.fill"
+    }
+
+    private var searchField: some View {
+        TextField(searchTitle, text: $presentation.search)
+            .textFieldStyle(.roundedBorder)
+            .focused($searchFocused)
+            .accessibilityIdentifier("bailey.plugins.search")
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            categoryPicker(selection: Binding(
+                get: { presentation.category },
+                set: { if activate() { presentation.category = $0 } }
+            ))
+            .labelsHidden()
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: filterIcon)
+                .font(.system(size: 13 * metrics.scale))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: metrics.itemHeight)
+        .systemPresentationTypography()
+        .accessibilityLabel(filterTitle)
+        .accessibilityValue(presentation.category.title)
+        .accessibilityIdentifier("bailey.plugins.category")
+    }
+
+    private func categoryPicker(selection: Binding<PluginCenterPresentation.Category>) -> some View {
+        Picker(filterTitle, selection: selection) {
+            ForEach(PluginCenterPresentation.Category.allCases, id: \.self) { category in
+                Text(category.title).tag(category)
+            }
+        }
     }
 }

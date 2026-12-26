@@ -72,6 +72,7 @@ struct SettingsSpaceSections: View {
                             .tag(Optional(window.settingsIdentity))
                     }
                 }
+                .neutralMenuPicker()
                 .accessibilityIdentifier("bailey.settings.spaceWindow")
             }
         }

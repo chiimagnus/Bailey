@@ -163,9 +163,6 @@ struct SettingsDockControls: View {
 struct SettingsView: View {
     let manager: WorkspaceWindowModel
     let isVisible: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dockMetrics) private var metrics
-    private let themeChanges = Theme.changes
     @Bindable private var settings: AppSettings
     @Bindable private var presentation: SettingsPresentation
 
@@ -201,21 +198,11 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        let _ = themeChanges.revision
-        let palette = Theme.terminal(dark: colorScheme == .dark)
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: min(195 * metrics.scale, geometry.size.width * 0.32))
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
-                settingsForm
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+        DockSidebarDetail(fontSize: settings.panelFontSize) {
+            sidebar
+        } detail: {
+            settingsForm
         }
-        .foregroundStyle(Color(nsColor: palette.foregroundNSColor))
-        .tint(Color(nsColor: palette.accentNSColor))
-        .environment(\.font, .system(size: CGFloat(settings.panelFontSize)))
-        .environment(\.panelFontScale, PanelTypography.scale(for: settings.panelFontSize))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(selectedPage.title)
         .accessibilityIdentifier("bailey.settings.content")
@@ -294,8 +281,6 @@ struct SettingsView: View {
                 ForEach(SettingsPage.builtInExtensionPages, content: sidebarRow)
             }
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
     }
 
     private var settingsForm: some View {
@@ -387,17 +372,8 @@ struct SettingsView: View {
     }
 
     private func sidebarRow(_ page: SettingsPage) -> some View {
-        // Keep the glyph and title in one row content view. Sidebar Label's
-        // native icon slot may be populated after the text is already visible.
-        HStack(spacing: 7 * metrics.scale) {
-            Image(systemName: page.icon)
-                .symbolRenderingMode(.monochrome)
-                .imageScale(.medium)
-                .frame(width: 18 * metrics.scale)
-                .accessibilityHidden(true)
-            Text(page.title).lineLimit(1)
-        }
-        .tag(page)
+        DockSidebarRow(title: page.title, icon: page.icon)
+            .tag(page)
     }
 
     private var portForwardingSettings: some View {

@@ -57,6 +57,13 @@
         }
       }
     },
+    "Filter Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "按分类筛选插件" }
+        }
+      }
+    },
     "No Matching Plugins" : {
       "localizations" : {
         "zh-Hans" : {

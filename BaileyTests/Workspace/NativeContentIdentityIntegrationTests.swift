@@ -928,6 +928,78 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertNotNil(element("bailey.settings.shortcuts.new-terminal", in: host))
     }
 
+    func testPluginCenterSearchUsesTheDockHeaderAboveTwoColumns() async throws {
+        let manager = workspaceApplication.makeWindow()
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); manager.windowClosed() }
+        manager.showPanel(.plugins)
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+
+        func attribute(_ element: NSObject, _ name: String) -> Any? {
+            guard element.responds(to: NSSelectorFromString(name)) else { return nil }
+            return element.value(forKey: name)
+        }
+        func element(_ identifier: String, in node: NSObject) -> NSObject? {
+            if attribute(node, "accessibilityIdentifier") as? String == identifier { return node }
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return children.lazy.compactMap { element(identifier, in: $0) }.first
+        }
+        func mounted(_ identifier: String) async throws -> NSObject {
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return element(identifier, in: host) != nil
+            }
+            return try XCTUnwrap(element(identifier, in: host))
+        }
+        func bounds(_ element: NSObject) throws -> CGRect {
+            try XCTUnwrap(attribute(element, "accessibilityFrame") as? CGRect)
+        }
+
+        let header = try await bounds(mounted("bailey.dock.plugins"))
+        let field = try await bounds(mounted("bailey.plugins.search"))
+        let category = try await bounds(mounted("bailey.plugins.category"))
+        XCTAssertEqual(field.midY, header.midY, accuracy: 2)
+        XCTAssertEqual(category.midY, header.midY, accuracy: 2)
+        XCTAssertLessThan(field.maxX, category.midX)
+        let list = try await bounds(mounted("bailey.plugins.list"))
+        let detail = try await bounds(mounted("bailey.plugins.detail"))
+        XCTAssertLessThanOrEqual(list.maxX, detail.minX)
+        XCTAssertGreaterThan(field.minY, list.maxY)
+        XCTAssertGreaterThan(field.minY, detail.maxY)
+
+        window.setContentSize(NSSize(width: 430, height: 650))
+        let compact = try await bounds(mounted("bailey.plugins.openFilters"))
+        XCTAssertNil(element("bailey.plugins.search", in: host))
+        XCTAssertGreaterThan(compact.minY, list.maxY)
+        XCTAssertNotNil(element("bailey.plugins.list", in: host))
+        XCTAssertNotNil(element("bailey.plugins.detail", in: host))
+
+        manager.showPanel(.settings)
+        let dock = manager.activeTabWorkspace.dock
+        XCTAssertTrue(dock.compose(.settings, with: .plugins))
+        dock.select(.settings)
+        _ = try await mounted("bailey.settings.back")
+        XCTAssertNil(element("bailey.plugins.openFilters", in: host))
+        dock.select(.plugins)
+        _ = try await mounted("bailey.plugins.openFilters")
+        XCTAssertNil(element("bailey.settings.back", in: host))
+    }
+
     func testDisplayedTabExposesRealAccessibilitySelection() async throws {
         let host = NSHostingView(rootView: TabItemChrome(
             systemImage: "doc", title: "Selected document", isDisplayed: true,

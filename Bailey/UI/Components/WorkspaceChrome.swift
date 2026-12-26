@@ -5,6 +5,58 @@ extension EnvironmentValues {
     @Entry var dockMetrics = DockMetrics.standard
 }
 
+struct DockSidebarDetail<Sidebar: View, Detail: View>: View {
+    @Environment(\.dockMetrics) private var metrics
+    @Environment(\.colorScheme) private var colorScheme
+    let fontSize: Double
+    @ViewBuilder let sidebar: () -> Sidebar
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        let _ = Theme.changes.revision
+        let palette = Theme.terminal(dark: colorScheme == .dark)
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                sidebar()
+                    .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+                    .frame(width: min(195 * metrics.scale, geometry.size.width * 0.32))
+                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
+                detail()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .foregroundStyle(Color(nsColor: palette.foregroundNSColor))
+        .tint(Color(nsColor: palette.accentNSColor))
+        .environment(\.font, .system(size: CGFloat(fontSize)))
+        .environment(\.panelFontScale, PanelTypography.scale(for: fontSize))
+    }
+}
+
+struct DockSidebarRow: View {
+    @Environment(\.dockMetrics) private var metrics
+    let title: String
+    let icon: String
+
+    var body: some View {
+        HStack(spacing: 7 * metrics.scale) {
+            Image(systemName: icon)
+                .symbolRenderingMode(.monochrome)
+                .imageScale(.medium)
+                .frame(width: 18 * metrics.scale)
+                .accessibilityHidden(true)
+            Text(title).lineLimit(1)
+        }
+    }
+}
+
+extension View {
+    func neutralMenuPicker() -> some View {
+        pickerStyle(.menu)
+            .tint(Color(nsColor: .labelColor))
+    }
+}
+
 struct ContentMenuLabel: View {
     let title: String
     let icon: NSImage

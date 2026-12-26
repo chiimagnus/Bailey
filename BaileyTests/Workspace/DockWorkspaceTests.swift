@@ -606,6 +606,33 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(multiple.dock.group(containing: .git)).items), [.files, .git, .plugins])
     }
 
+    func testPluginCenterFiltersTheCatalogAndKeepsDetailsOnAMatchingEntry() throws {
+        let center = PluginCenterPresentation()
+        let pdf = try XCTUnwrap(center.matches.first { $0.page == .preview(.pdf) })
+        center.preferredEntryID = pdf.id
+        XCTAssertEqual(center.selectedEntry(in: center.matches)?.id, pdf.id)
+
+        center.category = .previews
+        center.search = "  BAILEY.PREVIEW.PDF\n"
+        XCTAssertEqual(center.matches.map(\.id), [pdf.id])
+        center.category = .utilities
+        XCTAssertTrue(center.matches.isEmpty)
+        XCTAssertNil(center.selectedEntry(in: center.matches))
+        center.search = ""
+        XCTAssertEqual(center.matches.map(\.page), [.portForwarding, .notifications])
+        XCTAssertEqual(center.selectedEntry(in: center.matches)?.page, .portForwarding)
+
+        center.category = .all
+        center.search = pdf.detail
+        XCTAssertEqual(center.matches.map(\.id), [pdf.id])
+        center.search = ""
+        XCTAssertEqual(center.selectedEntry(in: center.matches)?.id, pdf.id)
+
+        center.reset()
+        XCTAssertEqual(center.matches.map(\.page), SettingsPage.builtInExtensionPages)
+        XCTAssertEqual(center.selectedEntry(in: center.matches)?.page, .preview(.markdown))
+    }
+
     func testPluginCenterReusesMovedDockTabAndRestoresWithoutLeakingAcrossWindows() throws {
         let manager = workspaceApplication.makeWindow()
         let otherWindow = workspaceApplication.makeWindow()

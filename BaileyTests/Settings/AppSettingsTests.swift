@@ -1184,6 +1184,93 @@ final class AppSettingsTests: XCTestCase {
         }
     }
 
+    func testSettingsMenuPickersRenderNeutralValuesInLightAndDarkAppearances() async throws {
+        let savedLight = Theme.terminal(dark: false).name
+        let savedDark = Theme.terminal(dark: true).name
+        defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
+        Theme.reloadSelection(light: "Rose Pine Dawn", dark: "Catppuccin Macchiato")
+
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: SettingsView(
+                manager: WorkspaceWindowModel(application: WorkspaceApplication()), isVisible: true,
+                settings: AppSettings(configURL: configURL)
+            )
+            .background(Color(nsColor: Theme.terminal(dark: dark).backgroundNSColor))
+            .environment(\.appearsActive, true))
+            let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 950, height: 800),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.close() }
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let access = await Task.detached {
+                var windows: CFTypeRef?
+                return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString,
+                                                      &windows).rawValue
+            }.value
+            XCTAssertEqual(access, AXError.success.rawValue)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            func attribute(_ node: NSObject, _ key: String) -> Any? {
+                guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+                return node.value(forKey: key)
+            }
+            func pickers(in node: NSObject) -> [NSObject] {
+                if attribute(node, "accessibilityRole") as? String == "AXPopUpButton" { return [node] }
+                let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                    ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+                return children.flatMap(pickers)
+            }
+            let controls = pickers(in: host)
+            XCTAssertEqual(controls.count, 4, "Language, light theme, dark theme, and monospace font")
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let fullImage = try XCTUnwrap(bitmap.cgImage)
+            let screenshot = XCTAttachment(image: NSImage(cgImage: fullImage, size: host.bounds.size))
+            screenshot.name = dark ? "Settings drop-downs - dark" : "Settings drop-downs - light"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            let scaleX = CGFloat(fullImage.width) / host.bounds.width
+            let scaleY = CGFloat(fullImage.height) / host.bounds.height
+            for control in controls {
+                let screenFrame = try XCTUnwrap(attribute(control, "accessibilityFrame") as? CGRect)
+                let rect = host.convert(window.convertFromScreen(screenFrame), from: nil).intersection(host.bounds)
+                XCTAssertGreaterThan(rect.width, 20)
+                XCTAssertGreaterThan(rect.height, 10)
+                let top = host.isFlipped ? rect.minY - host.bounds.minY : host.bounds.maxY - rect.maxY
+                let crop = CGRect(x: (rect.minX - host.bounds.minX) * scaleX, y: top * scaleY,
+                                  width: rect.width * scaleX, height: rect.height * scaleY).integral
+                let image = try XCTUnwrap(fullImage.cropping(to: crop))
+                let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+                let context = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height,
+                    bitsPerComponent: 8, bytesPerRow: 4 * image.width, space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                let background = (Int(pixels[0]) + Int(pixels[1]) + Int(pixels[2])) / 3
+                let textWidth = image.width - Int(24 * scaleX)
+                var colored = 0
+                var foreground = 0
+                for row in 0..<image.height {
+                    for column in 0..<image.width {
+                        let offset = row * context.bytesPerRow + column * 4
+                        let red = Int(pixels[offset])
+                        let green = Int(pixels[offset + 1])
+                        let blue = Int(pixels[offset + 2])
+                        if max(red, green, blue) - min(red, green, blue) > 35 { colored += 1 }
+                        if column < textWidth, abs((red + green + blue) / 3 - background) > 40 { foreground += 1 }
+                    }
+                }
+                let label = attribute(control, "accessibilityLabel") as? String ?? String(describing: screenFrame)
+                XCTAssertGreaterThan(foreground, 12, "The selected value must remain readable: \(label)")
+                XCTAssertEqual(colored, 0, "The menu value and glyph must be neutral: \(label), dark=\(dark)")
+            }
+        }
+    }
+
     func testIndependentAppearanceChangesNeverInvalidateApplicationTheme() throws {
         let domain = "bailey-appearance-fixture-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
