@@ -3,84 +3,31 @@ import SwiftUI
 
 /// Views of the window-owned model, not a second set of Space preferences.
 struct SettingsSpaceSections: View {
-    let application: WorkspaceApplication
-    let presentationWindow: () -> NSWindow?
-    let detail: WorkspaceApplication.SpaceSettingsTarget?
-    let openSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
+    let owner: WorkspaceWindowModel
+    let detail: UUID?
+    let openSpace: (UUID) -> Void
     let isDeletingSpace: Bool
     let restoreShortcut: ShortcutBinding?
-    let deleteSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
-    let openSSHProject: (WorkspaceApplication.SpaceSettingsTarget) -> Void
-    @State private var windows: [WorkspaceWindowModel] = []
-    @State private var selectedWindow: UUID?
+    let deleteSpace: (UUID) -> Void
+    let openSSHProject: (UUID) -> Void
     @State private var reorder = RowReorder()
-
-    private var owner: WorkspaceWindowModel? {
-        windows.first { $0.settingsIdentity == (detail?.window ?? selectedWindow) }
-    }
 
     var body: some View {
         Group {
-            if let owner {
-                Group {
-                    if let detail {
-                        if let space = owner.space(withID: detail.space) {
-                            spaceDetails(space, in: owner)
-                        } else { unavailableSpace }
-                    } else {
-                        spaceList(in: owner)
-                    }
-                }
-                .focusedSceneValue(\.baileySettingsReopenOwner, owner)
-            } else if detail != nil {
-                unavailableSpace
+            if let detail, let space = owner.space(withID: detail) {
+                spaceDetails(space)
             } else {
-                Section {
-                    Text(String(localized: "Open a workspace window to see its spaces.", table: "Settings"))
-                        .foregroundStyle(.secondary)
-                }
+                spaceList
             }
         }
-        .onAppear { refreshWindows() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            refreshWindows()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            refreshWindows(excluding: note.object as? NSWindow)
-        }
-        .onChange(of: owner?.settingsIdentity) { _, _ in reorder.cancel() }
-        .onChange(of: detail, initial: true) { previous, target in
-            if let target { selectedWindow = target.window }
-            if previous != target { reorder.cancel() }
-        }
+        .onChange(of: detail) { _, _ in reorder.cancel() }
     }
 
-    private var unavailableSpace: some View {
-        Section {
-            Text(String(localized: "This space is no longer available.", table: "Settings"))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func spaceList(in owner: WorkspaceWindowModel) -> some View {
-        if windows.count > 1 {
-            Section {
-                Picker(String(localized: "Workspace Window", table: "Settings"), selection: $selectedWindow) {
-                    ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
-                        Text(String(localized: "Window \(index + 1) · \(window.windowTitle)", table: "Settings"))
-                            .tag(Optional(window.settingsIdentity))
-                    }
-                }
-                .neutralMenuPicker()
-                .accessibilityIdentifier("bailey.settings.spaceWindow")
-            }
-        }
+    private var spaceList: some View {
         let ids = owner.spaces.map(\.id)
         let previewOffsets = reorder.previewOffsets(ids)
-        Section {
+        return Section {
             ForEach(Array(owner.spaces.enumerated()), id: \.element.id) { slot, space in
-                let target = WorkspaceApplication.SpaceSettingsTarget(window: owner.settingsIdentity, space: space.id)
                 let drag = RowReorderDrag(reorder: $reorder, id: space.id, enabled: ids.count > 1,
                     ids: { owner.spaces.map(\.id) }, move: { owner.moveSpace(space.id, to: $0) })
                 HStack(spacing: 8) {
@@ -91,7 +38,7 @@ struct SettingsSpaceSections: View {
                     }
                     .modifier(drag)
                     Button {
-                        openSpace(target)
+                        openSpace(space.id)
                     } label: {
                         HStack(spacing: 10) {
                             SpaceIconSwatch(icon: space.icon)
@@ -144,12 +91,12 @@ struct SettingsSpaceSections: View {
     }
 
     @ViewBuilder
-    private func spaceDetails(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
+    private func spaceDetails(_ space: WorkspaceWindowModel.Space) -> some View {
         let projects = owner.projects(inSpace: space.id)
         let previewOffsets = reorder.previewOffsets(projects.map(\.id))
         Section {
             SpaceIdentityRow(owner: owner, space: space)
-                .id(detail)
+                .id(space.id)
         }
         Section(String(localized: "Projects", table: "Settings")) {
             ForEach(Array(projects.enumerated()), id: \.element.id) { slot, project in
@@ -164,10 +111,10 @@ struct SettingsSpaceSections: View {
             }
             Menu {
                 Button(String(localized: "Add Local Folder…", table: "Settings")) {
-                    addLocalProject(to: .init(window: owner.settingsIdentity, space: space.id))
+                    addLocalProject(to: space.id)
                 }
                 Button(String(localized: "Add SSH Project…", table: "Settings")) {
-                    openSSHProject(.init(window: owner.settingsIdentity, space: space.id))
+                    openSSHProject(space.id)
                 }
             } label: {
                 Label(String(localized: "Add Project", table: "Settings"), systemImage: "plus")
@@ -180,7 +127,7 @@ struct SettingsSpaceSections: View {
             Section {
                 LabeledContent {
                     Button(role: .destructive) {
-                        deleteSpace(.init(window: owner.settingsIdentity, space: space.id))
+                        deleteSpace(space.id)
                     } label: {
                         Text(String(localized: "Delete…", table: "Settings"))
                             .foregroundStyle(.red)
@@ -207,13 +154,14 @@ struct SettingsSpaceSections: View {
         }
     }
 
-    private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {
-        guard let settingsWindow = presentationWindow() else { return }
-        DispatchQueue.main.async { [weak settingsWindow] in
-            guard let settingsWindow, settingsWindow.isKeyWindow,
-                  settingsWindow.attachedSheet == nil, application.spaceOwner(for: target) != nil else { return }
+    private func addLocalProject(to id: UUID) {
+        guard let settingsWindow = owner.attachedWindow else { return }
+        DispatchQueue.main.async { [weak settingsWindow, weak owner] in
+            guard let settingsWindow, let owner, owner.attachedWindow === settingsWindow,
+                  settingsWindow.isKeyWindow, settingsWindow.attachedSheet == nil,
+                  owner.space(withID: id) != nil else { return }
             WorkspaceNativeDialogs.chooseFolders(in: settingsWindow) { urls in
-                application.spaceOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
+                owner.addLocalFolders(urls, toSpace: id, activate: false)
             }
         }
     }
@@ -223,16 +171,7 @@ struct SettingsSpaceSections: View {
         if count == 1 { return String(localized: "1 project", table: "Settings") }
         return String(localized: "\(count) projects", table: "Settings")
     }
-
-    private func refreshWindows(excluding closingWindow: NSWindow? = nil) {
-        let current = application.workspaceWindowsForSettings(excluding: closingWindow)
-        windows = current
-        guard !current.contains(where: { $0.settingsIdentity == selectedWindow }) else { return }
-        let front = current.first { $0.attachedWindow === presentationWindow() } ?? current.first
-        selectedWindow = front?.settingsIdentity
-    }
 }
-
 
 private struct SpaceProjectSettingsRow: View {
     let owner: WorkspaceWindowModel

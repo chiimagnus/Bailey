@@ -22,7 +22,8 @@
 
 左侧按偏好实际作用的范围组织：
 
-- 应用级：通用、空间、快捷键。
+- 应用级：通用、快捷键。
+- 窗口级：[空间与项目](windows.md#管理空间和项目)；启用空间的开关仍是应用偏好。
 - 核心功能：终端、文本编辑器、文件管理器、Git。
 - 内置扩展：Markdown 预览、表格、图片预览、PDF 预览、Word 预览、端口转发、手机通知。
 
@@ -203,7 +204,6 @@ files.exclude = [
 主题与控件规范见 [ui.md](../ui.md)。
 
 窗口布局归各自窗口，见 [自由停靠](dock.md#布局与标签)。
-旧版工作区布局键和 `toolbar.visibility` 不再生效；窗口布局仍由快照恢复。
 `workspace.spaces-enabled` 只保存全局启用开关，省略时默认为关闭。
 
 字体加粗使用 `terminal.font-thicken`；Git 文件树／列表使用 `git.view-mode`，默认 `tree`。

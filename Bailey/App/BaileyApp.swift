@@ -183,7 +183,6 @@ struct FocusedPathActions {
 
 extension FocusedValues {
     @Entry var baileyManager: WorkspaceWindowModel?
-    @Entry var baileySettingsReopenOwner: WorkspaceWindowModel?
     @Entry var baileyGitModel: GitStatusModel?
     @Entry var baileyPathActions: FocusedPathActions?
     @Entry var baileyShortcutKeyboardOwner: TreeKeyboardOwner?
@@ -201,7 +200,6 @@ enum WorkspaceMenuTitles {
 private struct MainMenuActions {
     let manager: WorkspaceWindowModel?
     let git: GitStatusModel?
-    let reopenOwner: WorkspaceWindowModel?
     let settings: AppSettings
     let openWindow: (() -> Void)?
 
@@ -209,15 +207,12 @@ private struct MainMenuActions {
     func run(_ command: ShortcutCommand) { action(for: command)?() }
 
     func action(for command: ShortcutCommand) -> (() -> Void)? {
-        switch command {
-        case .newWindow: return openWindow
-        case .restoreClosedItem:
-            guard let reopenOwner, reopenOwner.canReopenLastClosed else { return nil }
-            return { reopenOwner.reopenLastClosed() }
-        default: break
-        }
+        if command == .newWindow { return openWindow }
         guard let owner = manager else { return nil }
         switch command {
+        case .restoreClosedItem:
+            guard owner.canReopenLastClosed else { return nil }
+            return { owner.reopenLastClosed() }
         case .commandPalette: return { owner.toggleCommandPalette() }
         case .navigateBack, .navigateForward:
             let direction: DockHistoryDirection = command == .navigateBack ? .back : .forward
@@ -369,7 +364,6 @@ private struct BaileyCommands: Commands {
     let menuPresentation: MainMenuPresentation
     private let settings = AppSettings.shared
     @FocusedValue(\.baileyManager) private var focusedManager: WorkspaceWindowModel?
-    @FocusedValue(\.baileySettingsReopenOwner) private var settingsReopenOwner: WorkspaceWindowModel?
     @FocusedValue(\.baileyGitModel) private var focusedGitModel: GitStatusModel?
     @FocusedValue(\.baileyPathActions) private var focusedPathActions: FocusedPathActions?
     @FocusedValue(\.baileyShortcutKeyboardOwner) private var shortcutKeyboardOwner: TreeKeyboardOwner?
@@ -396,11 +390,6 @@ private struct BaileyCommands: Commands {
         return focusedManager
     }
 
-    private var reopenOwner: WorkspaceWindowModel? {
-        guard let manager, manager.attachedWindow?.attachedSheet == nil else { return nil }
-        return manager.isSettingsActive ? settingsReopenOwner ?? manager : manager
-    }
-
     // Path actions describe the current selection, not who receives keyboard input.
     private var allowsScopedShortcutOverrides: Bool {
         guard let window = manager?.attachedWindow,
@@ -417,7 +406,7 @@ private struct BaileyCommands: Commands {
     }
 
     private var actions: MainMenuActions {
-        MainMenuActions(manager: manager, git: gitForMenu, reopenOwner: reopenOwner,
+        MainMenuActions(manager: manager, git: gitForMenu,
                         settings: settings, openWindow: { openWindow(id: "main") })
     }
 
@@ -534,7 +523,7 @@ private struct BaileyCommands: Commands {
 
             Divider()
 
-            Button(reopenOwner?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
+            Button(manager?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
                 actions.run(.restoreClosedItem)
             }
             .keyboardShortcut(menuShortcut(.restoreClosedItem))
@@ -618,10 +607,10 @@ private struct BaileyCommands: Commands {
                 if !entries.isEmpty {
                     Divider()
 
-                    let windowID = menuPresentation.tracked?.windowID ?? manager?.settingsIdentity
+                    let windowID = menuPresentation.tracked?.windowID ?? manager?.id
                     ForEach(entries) { item in
                         Button(action: {
-                            guard let manager, manager.settingsIdentity == windowID else { return }
+                            guard let manager, manager.id == windowID else { return }
                             manager.activateProjectSelection(id: item.id)
                         }) {
                             ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
@@ -664,10 +653,10 @@ private struct BaileyCommands: Commands {
                 if !entries.isEmpty {
                     Divider()
 
-                    let windowID = menuPresentation.tracked?.windowID ?? manager?.settingsIdentity
+                    let windowID = menuPresentation.tracked?.windowID ?? manager?.id
                     ForEach(entries) { item in
                         Button(action: {
-                            guard let manager, manager.settingsIdentity == windowID,
+                            guard let manager, manager.id == windowID,
                                   manager.activeTabWorkspace.id == item.workspaceID else { return }
                             manager.selectPanel(item.id)
                         }) {

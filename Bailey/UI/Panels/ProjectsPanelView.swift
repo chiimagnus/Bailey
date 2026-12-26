@@ -568,7 +568,7 @@ struct SpaceSwitcher: View {
             Button(String(localized: "Edit Space…", table: "Sidebar")) {
                 afterExplorerMenu(in: manager) {
                     guard AppSettings.shared.spacesEnabled else { return }
-                    manager.showSpaceSettings(.init(window: manager.settingsIdentity, space: selection))
+                    manager.showSpaceSettings(selection)
                 }
             }
         }

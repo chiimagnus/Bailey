@@ -89,7 +89,7 @@ final class WorkspaceWindowModel {
     var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
     let windowTabs: TabWorkspace
-    let settingsIdentity = UUID()
+    let id = UUID()
     struct Space: Identifiable {
         let id: UUID
         var name: String
@@ -620,9 +620,10 @@ final class WorkspaceWindowModel {
 
     /// Only an explicitly selected folder creates or selects a local project.
     /// A scoped addition never reveals a project in a different Space.
-    func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil) {
+    func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil, activate: Bool = true) {
         let destinationSpace = destination ?? selectedSpaceID
         guard !isClosed, space(withID: destinationSpace) != nil else { return }
+        let select = activate && selectedSpaceID == destinationSpace
         for url in urls {
             guard url.isFileURL, url.host == nil || url.host == "localhost" else { continue }
             let root = url.standardizedFileURL.path
@@ -635,15 +636,12 @@ final class WorkspaceWindowModel {
             if let existing = projects.first(where: {
                 $0.sshHost == nil && $0.customDirectory == root
             }) {
-                if destination == nil || (
-                    spaceID(for: existing.id) == destinationSpace && selectedSpaceID == destinationSpace
-                ) {
+                if select && (destination == nil || spaceID(for: existing.id) == destinationSpace) {
                     selectedProjectID = existing.id
                 }
                 continue
             }
             let project = Project(customDirectory: root, layout: dockLayout)
-            let select = destination == nil || selectedSpaceID == destinationSpace
             insert(project, in: destinationSpace, select: select)
         }
     }
@@ -762,13 +760,11 @@ final class WorkspaceWindowModel {
     /// The SSH picker and Git worktree menu add one remote item per action.
     func addSSHItem(
         host: String, path: String, toSpace destination: UUID? = nil,
-        isCurrentTarget: @MainActor () -> Bool
+        isCurrentTarget: @MainActor () -> Bool = { true }
     ) async throws {
-        let initialSpace = selectedSpaceID
-        let initialProject = selectedProjectID
-        let destinationSpace = destination ?? initialSpace
-        guard !isClosed, space(withID: destinationSpace) != nil,
-              destination == nil || isCurrentTarget() else { return }
+        let destinationSpace = destination ?? selectedSpaceID
+        let select = destination == nil
+        guard !isClosed, space(withID: destinationSpace) != nil, isCurrentTarget() else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard SSHHostWorkspaces.validHost(host) else {
             throw SSHItemError.invalidHost
@@ -780,20 +776,14 @@ final class WorkspaceWindowModel {
               stat.isDirectory || stat.isRegular
         else { throw SSHItemError.notFound(path) }
         guard isCurrentTarget(), !isClosed, space(withID: destinationSpace) != nil,
-              destination != nil || selectedSpaceID == destinationSpace else { return }
+              !select || selectedSpaceID == destinationSpace else { return }
         let root = stat.isDirectory ? path : (path as NSString).deletingLastPathComponent
         let file = stat.isDirectory ? nil : path
-        let select = destination == nil || (
-            initialSpace == destinationSpace && selectedSpaceID == destinationSpace
-                && selectedProjectID == initialProject
-        )
         if let existing = projects.first(where: {
             $0.sshHost == host && $0.customDirectory == root
                 && $0.pinnedFile == file
         }) {
-            if select && (destination == nil || spaceID(for: existing.id) == destinationSpace) {
-                selectedProjectID = existing.id
-            }
+            if select { selectedProjectID = existing.id }
             return
         }
         let project = Project(customDirectory: root, sshHost: host, pinnedFile: file, layout: dockLayout)
@@ -929,8 +919,8 @@ final class WorkspaceWindowModel {
     }
 
     private func bindTabWorkspace(_ workspace: TabWorkspace) {
-        workspace.settingsSpaceName = { [weak application] target in
-            application?.spaceOwner(for: target)?.space(withID: target.space)?.displayName
+        workspace.settingsSpaceName = { [weak self] id in
+            self?.space(withID: id)?.displayName
         }
         workspace.onSnapshotChange = { [weak self] in
             self?.tabSwitcher.reconcile()
@@ -1093,16 +1083,16 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
+    func addSpaceForSettings() -> UUID? {
         guard !isClosed else { return nil }
-        if let spaceDraft { return .init(window: settingsIdentity, space: spaceDraft.id) }
+        if let spaceDraft { return spaceDraft.id }
         let dogs = Space.Dog.allCases
         let dog = dogs.first { dog in
             !spaces.contains { $0.icon == dog.rawValue || $0.displayName == dog.name }
         } ?? dogs[spaces.count % dogs.count]
         let draft = Space(id: UUID(), name: dog.name, icon: dog.rawValue)
         spaceDraft = draft
-        return .init(window: settingsIdentity, space: draft.id)
+        return draft.id
     }
 
     /// Settings can edit the provisional Space; navigation and snapshots see only committed spaces.
@@ -1113,10 +1103,23 @@ final class WorkspaceWindowModel {
 
     @discardableResult
     func discardSpaceDraft(_ id: UUID) -> Bool {
-        guard spaceDraft?.id == id else { return false }
+        guard !isClosed, spaceDraft?.id == id else { return false }
+        let workspace = activeTabWorkspace
+        if let tab = workspace.builtinTab(.settings), case .settings(let presentation) = tab.content,
+           presentation.selectedPage.spaceID == id, workspace.dock.isMemberVisible(.tab(tab.id)) {
+            return false
+        }
         spaceDraft = nil
-        application.forgetSpaceSettings(.init(window: settingsIdentity, space: id))
+        forgetSpaceSettings(id)
         return true
+    }
+
+    private func forgetSpaceSettings(_ id: UUID) {
+        for workspace in tabWorkspaces {
+            if case .settings(let presentation)? = workspace.builtinTab(.settings)?.content {
+                presentation.forgetSpace(id)
+            }
+        }
     }
 
     private func commitSpaceDraft(_ edited: Space) {
@@ -1180,7 +1183,7 @@ final class WorkspaceWindowModel {
         if selectedSpaceID == id { selectSpace(defaultSpaceID) }
         removeProjects(targets)
         spaces.removeAll { $0.id == id }
-        application.forgetSpaceSettings(.init(window: settingsIdentity, space: id))
+        forgetSpaceSettings(id)
         requestSave()
         return true
     }
@@ -2621,8 +2624,6 @@ final class WorkspaceWindowModel {
         return settings
     }
 
-    var isSettingsActive: Bool { activeSettingsPresentation != nil }
-
     @discardableResult
     func openSettings() -> SettingsPresentation? {
         guard !isClosed, case .settings(let settings)? = activeTabWorkspace.openBuiltinTab(.settings)?.content else {
@@ -2637,9 +2638,9 @@ final class WorkspaceWindowModel {
         return activeTabWorkspace.openBuiltinTab(.plugins)
     }
 
-    func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        guard target.window == settingsIdentity, space(withID: target.space) != nil else { return }
-        openSettings()?.openSpace(target)
+    func showSpaceSettings(_ id: UUID) {
+        guard space(withID: id) != nil else { return }
+        openSettings()?.openSpace(id)
     }
 
     func openSettingsFile() {

@@ -48,7 +48,7 @@ class TabWorkspace: nonisolated Identifiable {
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
     @ObservationIgnored var onClosedTab: ((ClosedTab) -> Void)?
-    @ObservationIgnored var settingsSpaceName: ((WorkspaceApplication.SpaceSettingsTarget) -> String?)?
+    @ObservationIgnored var settingsSpaceName: ((UUID) -> String?)?
     private(set) var isClosingPanels = false
     @ObservationIgnored private var pendingExitedSessions: Set<UUID> = []
     init(layout: DockWindowLayout) {

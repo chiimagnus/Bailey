@@ -9,31 +9,28 @@ import XCTest
 final class WindowOwnershipIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
-    func testSettingsOnlyListsAttachedWorkspaceOwners() {
+    func testRemovingSpaceOnlyPrunesSettingsHistoryInItsWindow() async throws {
         let application = workspaceApplication
         let first = application.makeWindow()
         let second = application.makeWindow()
-        let firstWindow = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
-        let secondWindow = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
-        firstWindow.isReleasedWhenClosed = false
-        secondWindow.isReleasedWhenClosed = false
-        defer { firstWindow.close(); secondWindow.close() }
+        defer { first.windowClosed(); second.windowClosed() }
+        let spaceID = try XCTUnwrap(first.addSpace(named: "First"))
+        XCTAssertTrue(second.restore(from: first.makeWindowSnapshot().snapshot, histories: [:]))
+        second.updateSpace(spaceID, name: "Second")
+        first.showSpaceSettings(spaceID)
+        second.showSpaceSettings(spaceID)
+        let firstPresentation = try XCTUnwrap(first.activeSettingsPresentation)
+        let secondPresentation = try XCTUnwrap(second.activeSettingsPresentation)
+        XCTAssertEqual(firstPresentation.selectedPage, .space(spaceID))
+        XCTAssertEqual(secondPresentation.selectedPage, .space(spaceID))
 
-        XCTAssertTrue(application.workspaceWindowsForSettings().isEmpty)
-        first.attach(to: firstWindow)
-        second.attach(to: secondWindow)
-        first.addSpace(named: "First")
-        second.addSpace(named: "Second")
-        XCTAssertEqual(application.workspaceWindowsForSettings().map(ObjectIdentifier.init),
-                       [ObjectIdentifier(first), ObjectIdentifier(second)])
-        XCTAssertEqual(application.workspaceWindowsForSettings(excluding: firstWindow).map(ObjectIdentifier.init),
-                       [ObjectIdentifier(second)])
-        XCTAssertEqual(first.spaces.map(\.name), ["", "First"])
-        XCTAssertEqual(second.spaces.map(\.name), ["", "Second"])
-
-        first.windowClosed()
-        XCTAssertEqual(application.workspaceWindowsForSettings().map(ObjectIdentifier.init),
-                       [ObjectIdentifier(second)])
+        let removed = await first.removeSpace(spaceID)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(firstPresentation.selectedPage, .spaces)
+        XCTAssertEqual(secondPresentation.selectedPage, .space(spaceID))
+        XCTAssertEqual(second.space(withID: spaceID)?.name, "Second")
+        secondPresentation.goBack()
+        XCTAssertEqual(secondPresentation.historyEntries(.forward).map(\.title), ["Second"])
     }
 
     func testDockHistoryEntriesRecheckTheActiveContentWindowAndSheet() async throws {
@@ -53,7 +50,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         manager.attach(to: owner)
         owner.orderBack(nil)
         let presentation = try XCTUnwrap(manager.openSettings())
-        XCTAssertTrue(manager.isSettingsActive)
+        XCTAssertTrue(manager.activeSettingsPresentation === presentation)
         presentation.navigate(to: .git)
         let general = try XCTUnwrap(manager.contentHistoryEntries(.back).first)
 
@@ -79,7 +76,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         general.navigate()
         XCTAssertEqual(presentation.selectedPage, .git)
         XCTAssertTrue(manager.openSettings() === presentation)
-        XCTAssertTrue(manager.isSettingsActive)
+        XCTAssertTrue(manager.activeSettingsPresentation === presentation)
         try XCTUnwrap(manager.contentHistoryEntries(.back).first).navigate()
         XCTAssertEqual(presentation.selectedPage, .general)
     }

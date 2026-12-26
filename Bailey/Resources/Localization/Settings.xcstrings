@@ -449,7 +449,6 @@
     "Reorder %@": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "调整 %@ 的顺序" } } } },
     "Device configuration and delivery are disabled in isolated test sessions.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "隔离测试期间不能配置设备或发送通知。" } } } },
     "Drag spaces to reorder them.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拖动空间可重新排序。" } } } },
-    "This space is no longer available.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此空间已不可用。" } } } },
     "Add Space": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加空间" } } } },
     "No projects": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无项目" } } } },
     "1 project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "1 个项目" } } } },
@@ -461,36 +460,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "空间"
-          }
-        }
-      }
-    },
-    "Workspace Window": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作窗口"
-          }
-        }
-      }
-    },
-    "Window %lld · %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "窗口 %lld · %@"
-          }
-        }
-      }
-    },
-    "Open a workspace window to see its spaces.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开一个工作窗口，即可查看其中的空间。"
           }
         }
       }

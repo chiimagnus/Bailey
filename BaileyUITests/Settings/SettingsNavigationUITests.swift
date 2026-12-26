@@ -707,6 +707,47 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(list.frame.height, original.height, accuracy: 1)
     }
 
+    func testSpacesSettingsAndReopenStayInTheFocusedWindow() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let first = app.windows["main-AppWindow-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let firstTerminal = first.buttons["bailey.tab.terminal"]
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(firstTerminal.waitForExistence(timeout: 8))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(firstTerminal.waitForNonExistence(timeout: 8))
+
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let second = app.windows.matching(NSPredicate(format: "identifier != %@", first.identifier)).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        app.typeKey(",", modifierFlags: .command)
+        let settings = second.descendants(matching: .any)["bailey.settings.content"].firstMatch
+        let spaces = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(spaces.waitForExistence(timeout: 8))
+        spaces.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(settings.buttons["bailey.settings.spaceRow"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(second.descendants(matching: .any)["bailey.settings.spaceWindow"].firstMatch.exists,
+                       "A Settings tab must not offer a different window as its Space owner")
+        let secondTerminal = second.buttons["bailey.tab.terminal"]
+        app.typeKey("t", modifierFlags: [.command, .shift])
+        XCTAssertFalse(firstTerminal.exists, "The background window's close history must not be used")
+        XCTAssertFalse(secondTerminal.exists)
+
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(secondTerminal.waitForExistence(timeout: 8))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(secondTerminal.waitForNonExistence(timeout: 8))
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        app.typeKey("t", modifierFlags: [.command, .shift])
+        XCTAssertTrue(secondTerminal.waitForExistence(timeout: 8))
+        XCTAssertFalse(firstTerminal.exists)
+    }
+
     func testSpacesSettingsShowsLiveProjectMembershipInNativeForm() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

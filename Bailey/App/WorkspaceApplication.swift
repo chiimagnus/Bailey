@@ -152,11 +152,6 @@ final class WorkspaceApplication {
 
     var windowCount: Int { windows.count }
 
-    struct SpaceSettingsTarget: Hashable {
-        let window: UUID
-        let space: UUID
-    }
-
     func showSettings(in manager: WorkspaceWindowModel?) {
         guard !isQuitting else { return }
         if let manager {
@@ -165,38 +160,6 @@ final class WorkspaceApplication {
         } else if windows.isEmpty, NSApp.keyWindow == nil {
             pendingSettings = true
             requestWindowForPendingItems()
-        }
-    }
-
-    /// Retain window creation order for the Spaces picker.
-    func workspaceWindowsForSettings(excluding closingWindow: NSWindow? = nil) -> [WorkspaceWindowModel] {
-        windows.filter { owner in
-            guard let attached = owner.attachedWindow else { return false }
-            return !owner.isClosed && attached !== closingWindow
-        }
-    }
-
-    func spaceOwner(for target: SpaceSettingsTarget) -> WorkspaceWindowModel? {
-        workspaceWindowsForSettings().first {
-            $0.settingsIdentity == target.window && $0.space(withID: target.space) != nil
-        }
-    }
-
-    func discardUneditedSpaceDraft(_ target: SpaceSettingsTarget) {
-        guard let owner = spaceOwner(for: target) else { return }
-        let stillDisplayed = windows.contains { window in
-            let workspace = window.activeTabWorkspace
-            guard let tab = workspace.builtinTab(.settings), case .settings(let settings) = tab.content else { return false }
-            return settings.selectedPage.spaceTarget == target && workspace.dock.isMemberVisible(.tab(tab.id))
-        }
-        if !stillDisplayed { owner.discardSpaceDraft(target.space) }
-    }
-
-    func forgetSpaceSettings(_ target: SpaceSettingsTarget) {
-        for workspace in windows.flatMap(\.tabWorkspaces) {
-            if case .settings(let settings)? = workspace.builtinTab(.settings)?.content {
-                settings.forgetSpace(target)
-            }
         }
     }
 
