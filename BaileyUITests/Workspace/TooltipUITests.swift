@@ -137,8 +137,7 @@ final class TooltipUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(gap, 0)
         XCTAssertLessThan(gap, 22, "The tooltip must stay next to the hovered control, not the title bar")
         var contents = tip.frame
-        // Space positions use Control + digit; Option + Command belongs to projects.
-        for key in ["⌃", "1"] {
+        for key in ["⌃", "⇧", "1"] {
             let keycap = app.staticTexts.matching(
                 NSPredicate(format: "value == %@ OR label == %@", key, key)
             ).firstMatch
