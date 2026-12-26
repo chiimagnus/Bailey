@@ -73,6 +73,7 @@ Finder／Dock 的外部打开请求不是工作区快照。
 ## 系统菜单
 
 「Bailey → 插件中心」位于「设置…」下方，在当前工作区窗口打开[插件中心标签页](dock.md#插件中心)。
+默认快捷键为 ⇧⌘X，可在「设置 → 快捷键」的「工作区」分区更改或解除绑定。
 没有活动的工作区窗口时，该命令不可用；不会借用后台窗口。
 
 「帮助 → Bailey Help」在系统默认浏览器中打开 [Bailey 的新建 Issue 页面](https://github.com/chiimagnus/Bailey/issues/new)。

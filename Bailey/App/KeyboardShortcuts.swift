@@ -19,6 +19,7 @@ enum ShortcutCommand: String, CaseIterable {
     case toggleLeftPanels = "toggle-left-panels"
     case toggleRightPanels = "toggle-right-panels"
     case settings = "settings"
+    case pluginCenter = "plugin-center"
     case commandPalette = "command-palette"
     case restoreClosedItem = "restore-closed-item"
     case nextSpace = "next-space"
@@ -143,7 +144,7 @@ enum ShortcutCommand: String, CaseIterable {
 
     var category: Category {
         switch self {
-        case .settings, .commandPalette, .find: .workspace
+        case .settings, .pluginCenter, .commandPalette, .find: .workspace
         case .nextSpace, .previousSpace, .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9: .space
@@ -195,6 +196,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .toggleLeftPanels: LocalizedStringResource("Toggle Left Panels", table: "Interface")
         case .toggleRightPanels: LocalizedStringResource("Toggle Right Panels", table: "Interface")
         case .settings: LocalizedStringResource("Settings…", table: "Interface")
+        case .pluginCenter: LocalizedStringResource("Plugin Center", table: "Interface")
         case .commandPalette: LocalizedStringResource("Command Palette…", table: "Interface")
         case .restoreClosedItem: LocalizedStringResource("Reopen Closed Item", table: "Interface")
         case .nextSpace: LocalizedStringResource("Next Space", table: "Interface")
@@ -254,6 +256,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .toggleLeftPanels, .toggleRightPanels, .toggleExcludedFiles,
              .nextSpace, .previousSpace, .addSSHItems, .closeProject, .newBrowserTab, .stopLoading, .openInDefaultBrowser: nil
         case .settings: ShortcutBinding(key: ",", modifiers: .command)
+        case .pluginCenter: ShortcutBinding(key: "x", modifiers: [.command, .shift])
         case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)
         case .restoreClosedItem: ShortcutBinding(key: "t", modifiers: [.command, .shift])
         case .addProjects: ShortcutBinding(key: "a", modifiers: [.command, .shift])

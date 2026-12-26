@@ -435,9 +435,10 @@ private struct BaileyCommands: Commands {
             }
             .keyboardShortcut(menuShortcut(.settings))
 
-            Button(DockItem.plugins.label(project: nil)) {
+            Button(String(localized: ShortcutCommand.pluginCenter.title)) {
                 manager?.showPanel(.plugins)
             }
+            .keyboardShortcut(menuShortcut(.pluginCenter))
             .disabled(manager == nil || manager?.attachedWindow?.attachedSheet != nil)
         }
         CommandGroup(replacing: .newItem) {

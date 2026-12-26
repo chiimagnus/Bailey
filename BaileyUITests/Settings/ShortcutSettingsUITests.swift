@@ -4,6 +4,67 @@ import XCTest
 
 @MainActor
 final class ShortcutSettingsUITests: XCTestCase {
+    func testPluginCenterShortcutCanBeChangedAndUnboundWithoutRemovingTheMenuItem() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows["main-AppWindow-1"]
+        let tabs = window.buttons.matching(identifier: "bailey.dock.plugins")
+        let detail = window.descendants(matching: .any)["bailey.plugins.detail"].firstMatch
+        let modifiers: XCUIElement.KeyModifierFlags = [.command, .shift]
+
+        XCTAssertEqual(tabs.count, 0)
+        app.typeKey("x", modifierFlags: modifiers)
+        XCTAssertTrue(detail.waitForExistence(timeout: 5), "The default native shortcut must open Plugin Center.")
+        app.typeKey("x", modifierFlags: modifiers)
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertEqual(app.windows.count, 1)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tabs.firstMatch.waitForNonExistence(timeout: 5))
+
+        let settings = openShortcuts(in: app)
+        searchShortcuts("Plugin Center", in: app)
+        let row = shortcut("plugin-center", in: settings)
+        assertValue("⇧⌘X", of: row)
+        row.click()
+        XCTAssertTrue(recorder(in: settings).waitForExistence(timeout: 5))
+        app.typeKey("j", modifierFlags: modifiers)
+        assertValue("⇧⌘J", of: row)
+        XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
+            .contains("shortcuts.plugin-center = \"shift+command+j\""))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+
+        app.typeKey("x", modifierFlags: modifiers)
+        XCTAssertEqual(tabs.count, 0, "The old equivalent must stop working without a restart.")
+        app.typeKey("j", modifierFlags: modifiers)
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tabs.firstMatch.waitForNonExistence(timeout: 5))
+
+        let reopenedSettings = openShortcuts(in: app)
+        searchShortcuts("Plugin Center", in: app)
+        let reopenedRow = shortcut("plugin-center", in: reopenedSettings)
+        assertValue("⇧⌘J", of: reopenedRow)
+        reopenedRow.click()
+        XCTAssertTrue(recorder(in: reopenedSettings).waitForExistence(timeout: 5))
+        app.typeKey(.delete, modifierFlags: [])
+        assertValue("Unassigned", of: reopenedRow)
+        XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
+            .contains("shortcuts.plugin-center = false"))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(reopenedSettings.waitForNonExistence(timeout: 5))
+        app.typeKey("j", modifierFlags: modifiers)
+        XCTAssertEqual(tabs.count, 0)
+
+        let appMenu = app.menuBars.menuBarItems["Bailey Dev"]
+        appMenu.click()
+        appMenu.menuItems["Plugin Center"].click()
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertEqual(tabs.count, 1)
+    }
+
     func testLiveRecordingAndSearchUseEitherCommandKey() throws {
         continueAfterFailure = false
         try WorkspaceUITestSupport.requirePhysicalKeyboardAccess()

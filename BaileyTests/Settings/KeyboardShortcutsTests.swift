@@ -37,6 +37,25 @@ final class KeyboardShortcutsTests: XCTestCase {
         })
     }
 
+    func testPluginCenterOwnsItsNativeDefaultAndCanBeReassigned() throws {
+        let command = try XCTUnwrap(ShortcutCommand(rawValue: "plugin-center"))
+        let settings = load()
+        let shortcut = try XCTUnwrap(settings.shortcut(for: command))
+        XCTAssertEqual(shortcut.key.character, "x")
+        XCTAssertEqual(shortcut.modifiers, [.command, .shift])
+        XCTAssertThrowsError(try settings.setShortcut(command.defaultBinding, for: .newTerminal)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(command))
+        }
+        let custom = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+j"))
+        try settings.setShortcut(custom, for: command)
+        XCTAssertEqual(load().shortcutBinding(for: command), custom)
+        try settings.setShortcut(nil, for: command)
+        XCTAssertNil(load().shortcut(for: command))
+        try settings.resetShortcut(for: command)
+        XCTAssertEqual(load().shortcutBinding(for: command), command.defaultBinding)
+        XCTAssertFalse(settings.hasShortcutOverride(for: command))
+    }
+
     func testSideTogglesHaveNoDefaultAndUseExistingCustomizationAndReset() throws {
         let settings = load()
         let commands: [ShortcutCommand] = [.toggleLeftPanels, .toggleRightPanels]
@@ -825,6 +844,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         let settings = load()
         let evidence: [(ShortcutCommand, Character, EventModifiers)] = [
             (.settings, ",", .command), (.saveFile, "s", .command),
+            (.pluginCenter, "x", [.shift, .command]),
             (.find, "f", .command), (.commandPalette, "p", .command),
             (.restoreClosedItem, "t", [.shift, .command]),
             (.addProjects, "a", [.shift, .command]),
