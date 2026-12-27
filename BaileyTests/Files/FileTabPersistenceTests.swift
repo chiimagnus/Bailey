@@ -1194,8 +1194,8 @@ final class FileTabPersistenceTests: XCTestCase {
 
     func testCanonicalEquivalentCleanReloadInstallsNewBytes() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
-        let composed = "café 中文👋\r\n"
-        let decomposed = "cafe\u{301} 中文👋\r\n"
+        let composed = "café 中文👋\r\na\u{301}\u{323}"
+        let decomposed = "cafe\u{301} 中文👋\r\na\u{301}\u{323}"
         try Data(composed.utf8).write(to: path)
         defer { try? FileManager.default.removeItem(at: path) }
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
@@ -1210,6 +1210,20 @@ final class FileTabPersistenceTests: XCTestCase {
         file.reloadFromDiskIfClean()
         try await file.waitForText()
         XCTAssertEqual(file.reloadRevision, updated, "Identical bytes must not replace the document")
+        XCTAssertFalse(file.isDirty)
+
+        file.autoSaveSuspendedForClose = true
+        let storage = file.nativeTextStorage
+        let marks = NSRange(location: storage.length - 2, length: 2)
+        storage.replaceCharacters(in: marks, with: "\u{323}\u{301}")
+        file.nativeTextChangedWithoutReplacement()
+        file.refreshDirtyState()
+        XCTAssertEqual(file.text, decomposed)
+        XCTAssertNotEqual(Data(file.text.utf8), Data(decomposed.utf8))
+        XCTAssertTrue(file.isDirty)
+        storage.replaceCharacters(in: marks, with: "\u{301}\u{323}")
+        file.nativeTextChangedWithoutReplacement()
+        file.refreshDirtyState()
         XCTAssertFalse(file.isDirty)
     }
 

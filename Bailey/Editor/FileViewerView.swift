@@ -309,6 +309,7 @@ final class FileTab: nonisolated Identifiable {
         let storage = NSTextStorage(string: text)
         let contentStorage = SourceContentStorage()
         contentStorage.install(storage, paragraphs: paragraphs, index: index)
+        savedText = storage.string
         // A cached, retired NSTextView must never receive the new undo stack.
         nativeDocument = NativeDocument(storage: storage, contentStorage: contentStorage,
                                         undoManager: UndoManager())
@@ -1354,7 +1355,6 @@ final class FileTab: nonisolated Identifiable {
             tab.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
         }
         tab.content = loaded.content
-        tab.savedText = loaded.text
         tab.savedSourceVersion = loaded.sourceVersion
         tab.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
         if let encoding = loaded.encoding { tab.fileEncoding = encoding }
@@ -2334,7 +2334,6 @@ final class FileTab: nonisolated Identifiable {
                self.sourceLanguageForPresentation(previewOnly: false) == syntaxLanguage {
                 self.sourceInputPreparation?.accepted = true
             }
-            self.savedText = loaded.text
             self.savedSourceVersion = loaded.sourceVersion
             self.reusableTextReadOptions = loaded.hasStableTextDecoder ? textRead : nil
             self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
