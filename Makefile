@@ -24,6 +24,11 @@ XCODEBUILD = xcodebuild -project $(PROJECT) -scheme $(SCHEME) \
 	-derivedDataPath $(DERIVED_DATA) -clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 	-skipPackageUpdates -disableAutomaticPackageResolution
 TEST_COVERAGE ?= NO
+NO_COVERAGE_FLAGS := ENABLE_CODE_COVERAGE=NO CLANG_COVERAGE_MAPPING=NO
+VERIFY_NO_COVERAGE = segments="$$(xcrun size -m "$$executable")"; \
+	if printf '%s\n' "$$segments" | grep -Eq '^Segment __LLVM_COV:|^[[:space:]]+Section __llvm_prf_'; then \
+		echo 'Release 仍包含测试覆盖率插桩' >&2; exit 1; \
+	fi
 # Only suites verified with separate native XCTest workers may run in parallel.
 PARALLEL_HOST_CLASSES := GitBrowsingRecoveryTests GitCommitActionTests GitCommitPolicyTests \
 	GitWorktreeCommitActionTests GitBatchCommitActionTests GitSquashCommitActionTests \
@@ -123,22 +128,24 @@ build:
 build\:dev build\:test build\:ui test test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 
 build\:dev: APP_BUNDLE = Bailey Dev.app
+build\:dev: BUILD_FLAGS = $(if $(filter Release,$(CONFIGURATION)),$(NO_COVERAGE_FLAGS))
 build\:dev:
 	@$(DEV_OPERATION_LOCK); \
-	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) build; \
+	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(BUILD_FLAGS) build; \
 	codesign --verify --deep --strict '$(APP)'; \
-	test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' '$(APP)/Contents/Info.plist')" = chiimagnus.bailey.dev
+	test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' '$(APP)/Contents/Info.plist')" = chiimagnus.bailey.dev; \
+	if [ '$(CONFIGURATION)' = Release ]; then \
+		executable='$(APP)/Contents/MacOS/bailey'; $(VERIFY_NO_COVERAGE); \
+	fi
 
 build\:release: CONFIGURATION = Release
-build\:release: BUILD_FLAGS = ENABLE_CODE_COVERAGE=NO CLANG_COVERAGE_MAPPING=NO
+build\:release: BUILD_FLAGS = $(NO_COVERAGE_FLAGS)
 build\:release: build
 	@set -eu; \
 		app='$(RELEASE_APP)'; executable="$$app/Contents/MacOS/bailey"; \
 		fonts="$$app/Contents/Resources/swiftui-math_SwiftUIMath.bundle/Contents/Resources/mathFonts.bundle"; \
 		test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$$app/Contents/Info.plist")" = chiimagnus.bailey; \
-		if xcrun size -m "$$executable" | grep -q '^Segment __LLVM_COV:'; then \
-			echo 'Release 仍包含测试覆盖率数据' >&2; exit 1; \
-		fi; \
+		$(VERIFY_NO_COVERAGE); \
 		test -f "$$fonts/latinmodern-math.otf" && test -f "$$fonts/latinmodern-math.plist"; \
 		temp=$$(mktemp -d '.build/.release-sign.XXXXXX'); \
 		trap 'rm -f "$$temp"/cert-*; rmdir "$$temp"' EXIT; \
