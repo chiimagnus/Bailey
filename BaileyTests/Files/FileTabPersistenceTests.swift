@@ -2226,6 +2226,29 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(readCount, 1)
     }
 
+    func testRefreshBeforeReadBeginsUsesTheAlreadyScheduledRead() async throws {
+        let path = "/fixture/coalesced-\(UUID().uuidString).txt"
+        let backend = EditorWorkspaceFixture(path: path, contents: Data("first version".utf8))
+        let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture-\(UUID().uuidString)")
+        defer { file.retireContent() }
+
+        file.loadIfNeeded()
+        file.refreshWhenSelected()
+        file.refreshWhenSelected()
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "first version")
+        let initialReads = await backend.readCount
+        XCTAssertEqual(initialReads, 1)
+
+        await backend.replace(path: path, with: Data("next version".utf8))
+        file.refreshWhenSelected()
+        file.refreshWhenSelected()
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "next version")
+        let totalReads = await backend.readCount
+        XCTAssertEqual(totalReads, 2)
+    }
+
     func testRepeatedWindowFocusCoalescesInFlightCleanRefresh() async throws {
         let path = "/fixture/\(UUID().uuidString)-focus.txt"
         let backend = EditorWorkspaceFixture(path: path, contents: Data("original".utf8))

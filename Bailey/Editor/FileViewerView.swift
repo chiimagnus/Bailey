@@ -389,11 +389,15 @@ final class FileTab: nonisolated Identifiable {
         "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "icns",
     ]
 
+    private enum ReloadDemand {
+        case scheduled, reading, needsFollowUp
+    }
+
     @ObservationIgnored private var reloadGeneration: UInt = 0
     @ObservationIgnored private var isRetired = false
     private var reloadTask: Task<Void, Never>?
     @ObservationIgnored private var originalImageTask: (id: UUID, cancel: () -> Void)?
-    @ObservationIgnored private var refreshPending = false
+    @ObservationIgnored private var reloadDemand = ReloadDemand.scheduled
     /// A previously requested read must resume after reconnect; restored tabs
     /// that no consumer has touched must remain lazy.
     @ObservationIgnored private var hasReadDemand = false
@@ -1470,10 +1474,10 @@ final class FileTab: nonisolated Identifiable {
     }
 
     private func requestContentRefresh() {
-        if reloadTask != nil {
-            refreshPending = true
-        } else {
+        if reloadTask == nil {
             reloadFromDiskIfClean()
+        } else if reloadDemand == .reading {
+            reloadDemand = .needsFollowUp
         }
     }
 
@@ -2170,13 +2174,14 @@ final class FileTab: nonisolated Identifiable {
         default: reusableSourceVersion = nil
         }
         reloadTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.reloadGeneration == generation else { return }
+            self?.reloadDemand = .reading
             defer {
                 if let self, self.reloadGeneration == generation {
+                    let needsFollowUp = self.reloadDemand == .needsFollowUp
                     self.reloadTask = nil
-                    if self.refreshPending {
-                        self.refreshPending = false
-                        self.reloadFromDiskIfClean()
-                    }
+                    self.reloadDemand = .scheduled
+                    if needsFollowUp { self.reloadFromDiskIfClean() }
                 }
             }
             // Reject a known replaced source before loading or decoding the
@@ -2352,7 +2357,7 @@ final class FileTab: nonisolated Identifiable {
 
     private func cancelReload() {
         cancelSourceInputPreparation()
-        refreshPending = false
+        reloadDemand = .scheduled
         reloadTask?.cancel()
         reloadTask = nil
         reloadGeneration &+= 1
