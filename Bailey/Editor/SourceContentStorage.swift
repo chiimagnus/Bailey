@@ -193,7 +193,7 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
         let text = storage.mutableString
         var next = paragraphs
         if let touched = next.firstIndex(where: {
-            $0.start < edit.location && NSMaxRange(old) <= $0.bodyEnd
+            $0.start <= edit.location && NSMaxRange(old) <= $0.bodyEnd && $0.bodyEnd + delta > $0.start
         }), text.rangeOfCharacter(from: .newlines, options: [], range: edit).location == NSNotFound {
             let paragraph = next[touched]
             if delta != 0 {

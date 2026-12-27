@@ -328,6 +328,24 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertTrue(buffer.string.utf8.elementsEqual(split.utf8))
     }
 
+    func testLongParagraphHeadEditsPreserveOffsetsAndReclassifyJoinedCRLF() {
+        let limit = SourceContentStorage.paragraphLimit
+        let body = String(repeating: "x", count: limit)
+        let buffer = NSTextStorage(string: String(body.dropLast()) + "\r" + body + "\n" + body + "尾")
+        let storage = SourceContentStorage()
+        storage.install(buffer, paragraphs: SourceContentStorage.initialGeometry(in: buffer.mutableString).paragraphs)
+        func editHead(_ length: Int, with replacement: String) {
+            buffer.replaceCharacters(in: NSRange(location: limit, length: length), with: replacement)
+            let rebuilt = SourceContentStorage.longParagraphs(in: buffer.mutableString, from: 0, to: buffer.length)
+            XCTAssertEqual(storage.paragraphs.sorted { $0.start < $1.start }, rebuilt)
+        }
+        editHead(1, with: "文")
+        editHead(0, with: "👋")
+        editHead(2, with: "")
+        editHead(limit, with: "")
+        XCTAssertEqual(storage.paragraphs.first(where: { $0.start == 0 })?.end, limit + 1)
+    }
+
     func testUnterminatedTailCanCrossTheThresholdAndRejoinCRLFWithoutStaleRanges() {
         let initial = String(repeating: "a", count: SourceContentStorage.paragraphLimit) + "尾"
         let buffer = NSTextStorage(string: initial), storage = SourceContentStorage()
