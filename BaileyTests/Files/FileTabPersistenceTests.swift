@@ -1194,8 +1194,8 @@ final class FileTabPersistenceTests: XCTestCase {
 
     func testCanonicalEquivalentCleanReloadInstallsNewBytes() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
-        let composed = "café 中文👋\r\n"
-        let decomposed = "cafe\u{301} 中文👋\r\n"
+        let composed = "café 中文👋\r\na\u{301}\u{323}"
+        let decomposed = "cafe\u{301} 中文👋\r\na\u{301}\u{323}"
         try Data(composed.utf8).write(to: path)
         defer { try? FileManager.default.removeItem(at: path) }
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
@@ -1210,6 +1210,20 @@ final class FileTabPersistenceTests: XCTestCase {
         file.reloadFromDiskIfClean()
         try await file.waitForText()
         XCTAssertEqual(file.reloadRevision, updated, "Identical bytes must not replace the document")
+        XCTAssertFalse(file.isDirty)
+
+        file.autoSaveSuspendedForClose = true
+        let storage = file.nativeTextStorage
+        let marks = NSRange(location: storage.length - 2, length: 2)
+        storage.replaceCharacters(in: marks, with: "\u{323}\u{301}")
+        file.nativeTextChangedWithoutReplacement()
+        file.refreshDirtyState()
+        XCTAssertEqual(file.text, decomposed)
+        XCTAssertNotEqual(Data(file.text.utf8), Data(decomposed.utf8))
+        XCTAssertTrue(file.isDirty)
+        storage.replaceCharacters(in: marks, with: "\u{301}\u{323}")
+        file.nativeTextChangedWithoutReplacement()
+        file.refreshDirtyState()
         XCTAssertFalse(file.isDirty)
     }
 
@@ -2210,6 +2224,29 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(file.text, "visible")
         let readCount = await backend.readCount
         XCTAssertEqual(readCount, 1)
+    }
+
+    func testRefreshBeforeReadBeginsUsesTheAlreadyScheduledRead() async throws {
+        let path = "/fixture/coalesced-\(UUID().uuidString).txt"
+        let backend = EditorWorkspaceFixture(path: path, contents: Data("first version".utf8))
+        let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture-\(UUID().uuidString)")
+        defer { file.retireContent() }
+
+        file.loadIfNeeded()
+        file.refreshWhenSelected()
+        file.refreshWhenSelected()
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "first version")
+        let initialReads = await backend.readCount
+        XCTAssertEqual(initialReads, 1)
+
+        await backend.replace(path: path, with: Data("next version".utf8))
+        file.refreshWhenSelected()
+        file.refreshWhenSelected()
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "next version")
+        let totalReads = await backend.readCount
+        XCTAssertEqual(totalReads, 2)
     }
 
     func testRepeatedWindowFocusCoalescesInFlightCleanRefresh() async throws {
@@ -5252,6 +5289,66 @@ final class NativeFileTabTests: XCTestCase {
         XCTAssertTrue(file.isDirty)
     }
 
+    func testUnpairedOffscreenChangesBeforeAppendKeepTheActualDraft() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try Data("abc".utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        file.autoSaveSuspendedForClose = true
+        XCTAssertNil(file.editorCoordinator)
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: 2), with: "ba")
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 2, length: 1), with: "")
+        file.appendText("c")
+        XCTAssertTrue(file.isDirty)
+        await file.save()
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data("bac".utf8))
+    }
+
+    func testNativeInsertionRevertRequiresTheSameRangeAndUnchangedBaseline() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try Data("ab".utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        file.autoSaveSuspendedForClose = true
+        let host = NSHostingView(rootView: FileViewerView(file: file))
+        let window = NSWindow(contentRect: NSRect(x: -980, y: -980, width: 800, height: 460),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(mountedEditor(in: host))
+        let start = NSRange(location: 0, length: 0)
+        let first = NSRange(location: 0, length: 1)
+        editor.insertText("👋", replacementRange: start)
+        editor.insertText("", replacementRange: NSRange(location: 0, length: 2))
+        XCTAssertFalse(file.isDirty)
+        editor.insertText("b", replacementRange: start)
+        editor.insertText("", replacementRange: NSRange(location: 2, length: 1))
+        XCTAssertEqual(file.text, "ba")
+        XCTAssertTrue(file.isDirty)
+        editor.insertText("ab", replacementRange: NSRange(location: 0, length: 2))
+        XCTAssertFalse(file.isDirty)
+        editor.insertText("X", replacementRange: start)
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 1, length: 2), with: "ba")
+        editor.insertText("", replacementRange: first)
+        XCTAssertEqual(file.text, "ba")
+        XCTAssertTrue(file.isDirty)
+        await file.save()
+        XCTAssertFalse(file.isDirty)
+        editor.insertText("Y", replacementRange: start)
+        await file.save()
+        XCTAssertFalse(file.isDirty)
+        editor.insertText("", replacementRange: first)
+        XCTAssertTrue(file.isDirty)
+        XCTAssertEqual(file.text, "ba")
+        XCTAssertEqual(try Data(contentsOf: path), Data("Yba".utf8))
+    }
+
     func testNativeReorderAndInFlightSaveKeepExactDirtyBytes() async throws {
         let path = "/fixture/\(UUID().uuidString)-permutation.txt"
         let original = "abc 中文👋\r\n"
@@ -5584,6 +5681,27 @@ final class NativeFileTabTests: XCTestCase {
             print("P2_FILETAB_32M_NATIVE_EDIT position=\(label) insert_ms=\(insertedMs) delete_ms=\(deletedMs)")
             XCTAssertLessThan(deletedMs, 200, "Deleting the last typed character must not encode 32 MiB on the main actor")
             XCTAssertEqual(file.text, source)
+            if ProcessInfo.processInfo.environment["BAILEY_LARGE_EDITOR_BENCHMARK"] == "1" {
+                let firstUnit = NSRange(location: 0, length: 1)
+                let insertion = NSRange(location: offset, length: 0)
+                let deletion = NSRange(location: offset, length: 1)
+                for trial in 0..<30 {
+                    for remainsDirty in [trial.isMultiple(of: 2), !trial.isMultiple(of: 2)] {
+                        if remainsDirty { editor.insertText("L", replacementRange: firstUnit) }
+                        XCTAssertEqual(file.isDirty, remainsDirty)
+                        editor.insertText("Q", replacementRange: insertion)
+                        XCTAssertTrue(file.isDirty)
+                        let started = ProcessInfo.processInfo.systemUptime
+                        editor.insertText("", replacementRange: deletion)
+                        let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1_000
+                        XCTAssertEqual(file.isDirty, remainsDirty)
+                        print("FILETAB_DELETE position=\(label) trial=\(trial) dirty=\(remainsDirty) ms=\(elapsed)")
+                        if remainsDirty { editor.insertText("l", replacementRange: firstUnit) }
+                        XCTAssertFalse(file.isDirty)
+                    }
+                }
+                XCTAssertEqual(Data(file.text.utf8), originalBytes)
+            }
         }
         let before = "前缀👋\r\n"
         editor.insertText(before, replacementRange: NSRange(location: 0, length: 0))

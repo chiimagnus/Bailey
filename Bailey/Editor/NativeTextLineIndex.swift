@@ -69,22 +69,14 @@ nonisolated struct NativeTextLineIndex {
     var lineCount: Int { rows.count }
     var hasNativeOnlySeparators: Bool { nativeOnlySeparatorCount > 0 }
 
-    init(_ text: NSString, breakMode: BreakMode = .native) {
-        self.init(text, breakMode: breakMode, paragraphEnded: { _, _ in })
-    }
-
-    static func forSource(_ text: NSString, paragraphEnded: (Int, Int) -> Void) -> Self {
-        // The initial source geometry shares the same UTF-16 read as its line index.
-        Self(text, breakMode: .native, paragraphEnded: paragraphEnded)
-    }
-
-    private init(_ text: NSString, breakMode: BreakMode, paragraphEnded: (Int, Int) -> Void) {
+    init(_ text: NSString, breakMode: BreakMode = .native,
+         paragraphEnded: (Int, Int) -> Void = { _, _ in }, formFeed: () -> Void = {}) {
         self.breakMode = breakMode
         length = text.length
         var builder = RowBlocks.Builder()
         var flags = 0
         Self.scan(in: text, from: 0, to: length, includesEnd: true, breakMode: breakMode,
-                  paragraphEnded: paragraphEnded) { size, native in
+                  paragraphEnded: paragraphEnded, formFeed: formFeed) { size, native in
             builder.append(size, nativeOnly: native)
             if native { flags += 1 }
         }
@@ -529,6 +521,7 @@ nonisolated struct NativeTextLineIndex {
     private static func scan(in text: NSString, from start: Int, to end: Int,
                              includesEnd: Bool, breakMode: BreakMode,
                              paragraphEnded: (Int, Int) -> Void = { _, _ in },
+                             formFeed: () -> Void = {},
                              _ append: (Int, Bool) -> Void) {
         let length = text.length
         var previous = start
@@ -565,10 +558,11 @@ nonisolated struct NativeTextLineIndex {
                             if !pendingCR, i + 16 <= count {
                                 let vector = UnsafeRawPointer(buffer.baseAddress! + i)
                                     .loadUnaligned(as: SIMD16<UInt16>.self)
+                                let paired = vector & SIMD16(repeating: 0xFFFE)
                                 let possible = (vector .== SIMD16(repeating: 10))
-                                    .| (vector .== SIMD16(repeating: 13))
+                                    .| (paired .== SIMD16(repeating: 12))
                                     .| (vector .== SIMD16(repeating: 0x85))
-                                    .| ((vector & SIMD16(repeating: 0xFFFE)) .== SIMD16(repeating: 0x2028))
+                                    .| (paired .== SIMD16(repeating: 0x2028))
                                 if !any(possible) {
                                     i += 16
                                     continue
@@ -591,6 +585,7 @@ nonisolated struct NativeTextLineIndex {
                                 }
                                 switch unit {
                                 case 10: record(at + 1, nativeOnly: false, paragraphTerminator: 1)
+                                case 12: formFeed()
                                 case 13: pendingCR = true
                                 case 0x85, 0x2028: record(at + 1, nativeOnly: true, paragraphTerminator: 0)
                                 case 0x2029: record(at + 1, nativeOnly: true, paragraphTerminator: 1)

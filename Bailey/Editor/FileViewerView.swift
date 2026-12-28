@@ -124,7 +124,8 @@ final class FileTab: nonisolated Identifiable {
     private var acceptedUndoManager: UndoManager { acceptedTextDocument.undoManager }
     @ObservationIgnored private var textEditDelta = TextEditDelta()
     @ObservationIgnored private var nativeEditObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var pendingStorageChange = false
+    @ObservationIgnored private var dirtyBeforeStorageChange: Bool?
+    @ObservationIgnored private var insertionFromClean: NSRange?
     @ObservationIgnored private var pendingStorageChangeCheck = false
     @ObservationIgnored var text: String { nativeDocument?.storage.string ?? "" }
     /// The content as last loaded from or saved to disk. `isDirty` is the
@@ -232,7 +233,8 @@ final class FileTab: nonisolated Identifiable {
         reusableTextReadOptions = nil
         savedTextPreservesOriginalBytes = false
         pendingTextPublication = nil
-        pendingStorageChange = false
+        dirtyBeforeStorageChange = nil
+        insertionFromClean = nil
         textEditDelta = .init()
     }
 
@@ -307,6 +309,7 @@ final class FileTab: nonisolated Identifiable {
         let storage = NSTextStorage(string: text)
         let contentStorage = SourceContentStorage()
         contentStorage.install(storage, paragraphs: paragraphs, index: index)
+        savedText = storage.string
         // A cached, retired NSTextView must never receive the new undo stack.
         nativeDocument = NativeDocument(storage: storage, contentStorage: contentStorage,
                                         undoManager: UndoManager())
@@ -355,7 +358,8 @@ final class FileTab: nonisolated Identifiable {
         if pendingMarkdownFragment != nil { pendingMarkdownFragment = nil }
         preparedLineWidths = nil
         cancelSourceInputPreparation()
-        pendingStorageChange = true
+        if dirtyBeforeStorageChange != nil { nativeTextChangedWithoutReplacement() }
+        dirtyBeforeStorageChange = isDirty
         if !isDirty {
             isDirty = true
             invalidateReload()
@@ -365,9 +369,8 @@ final class FileTab: nonisolated Identifiable {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.pendingStorageChangeCheck = false
-            guard self.pendingStorageChange else { return }
-            self.pendingStorageChange = false
-            self.textEditDelta.invalidate()
+            guard self.dirtyBeforeStorageChange != nil else { return }
+            self.nativeTextChangedWithoutReplacement()
             self.refreshDirtyState()
         }
     }
@@ -386,11 +389,15 @@ final class FileTab: nonisolated Identifiable {
         "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "icns",
     ]
 
+    private enum ReloadDemand {
+        case scheduled, reading, needsFollowUp
+    }
+
     @ObservationIgnored private var reloadGeneration: UInt = 0
     @ObservationIgnored private var isRetired = false
     private var reloadTask: Task<Void, Never>?
     @ObservationIgnored private var originalImageTask: (id: UUID, cancel: () -> Void)?
-    @ObservationIgnored private var refreshPending = false
+    @ObservationIgnored private var reloadDemand = ReloadDemand.scheduled
     /// A previously requested read must resume after reconnect; restored tabs
     /// that no consumer has touched must remain lazy.
     @ObservationIgnored private var hasReadDemand = false
@@ -1352,7 +1359,6 @@ final class FileTab: nonisolated Identifiable {
             tab.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
         }
         tab.content = loaded.content
-        tab.savedText = loaded.text
         tab.savedSourceVersion = loaded.sourceVersion
         tab.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
         if let encoding = loaded.encoding { tab.fileEncoding = encoding }
@@ -1468,10 +1474,10 @@ final class FileTab: nonisolated Identifiable {
     }
 
     private func requestContentRefresh() {
-        if reloadTask != nil {
-            refreshPending = true
-        } else {
+        if reloadTask == nil {
             reloadFromDiskIfClean()
+        } else if reloadDemand == .reading {
+            reloadDemand = .needsFollowUp
         }
     }
 
@@ -1510,8 +1516,7 @@ final class FileTab: nonisolated Identifiable {
            editorCoordinator?.appendText(suffix) == true { return }
         let range = NSRange(location: acceptedTextStorage.length, length: 0)
         acceptedTextStorage.replaceCharacters(in: range, with: suffix)
-        recordNativeReplacement(removing: "", inserting: suffix)
-        refreshDirtyState()
+        recordNativeReplacement(in: range, removing: "", inserting: suffix)
     }
 
     /// Re-checks this tab against the project's connections: adopts a live
@@ -1602,13 +1607,27 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
-    func recordNativeReplacement(removing old: String, inserting new: String) {
-        pendingStorageChange = false
+    func recordNativeReplacement(in range: NSRange, removing old: String, inserting new: String) {
+        let wasDirty = dirtyBeforeStorageChange
+        dirtyBeforeStorageChange = nil
+        let previous = insertionFromClean
+        insertionFromClean = nil
+        if wasDirty == true, range == previous, new.isEmpty, pendingTextPublication == nil,
+           acceptedTextStorage.length == (savedText as NSString).length {
+            textEditDelta = .init()
+            isDirty = false
+            return
+        }
+        if wasDirty == false, range.length == 0, !new.isEmpty {
+            insertionFromClean = NSRange(location: range.location, length: new.utf16.count)
+        }
         textEditDelta.record(removing: old, inserting: new)
+        refreshDirtyState()
     }
 
     func nativeTextChangedWithoutReplacement() {
-        pendingStorageChange = false
+        dirtyBeforeStorageChange = nil
+        insertionFromClean = nil
         textEditDelta.invalidate()
     }
 
@@ -2120,6 +2139,7 @@ final class FileTab: nonisolated Identifiable {
         reusableTextReadOptions = nil
         // The acknowledged bytes were produced by strict prepareSave.
         savedTextPreservesOriginalBytes = true
+        insertionFromClean = nil
         textEditDelta.rebase(onto: deltaAtWrite)
         refreshDirtyState()
         saveError = nil
@@ -2154,13 +2174,14 @@ final class FileTab: nonisolated Identifiable {
         default: reusableSourceVersion = nil
         }
         reloadTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.reloadGeneration == generation else { return }
+            self?.reloadDemand = .reading
             defer {
                 if let self, self.reloadGeneration == generation {
+                    let needsFollowUp = self.reloadDemand == .needsFollowUp
                     self.reloadTask = nil
-                    if self.refreshPending {
-                        self.refreshPending = false
-                        self.reloadFromDiskIfClean()
-                    }
+                    self.reloadDemand = .scheduled
+                    if needsFollowUp { self.reloadFromDiskIfClean() }
                 }
             }
             // Reject a known replaced source before loading or decoding the
@@ -2318,7 +2339,6 @@ final class FileTab: nonisolated Identifiable {
                self.sourceLanguageForPresentation(previewOnly: false) == syntaxLanguage {
                 self.sourceInputPreparation?.accepted = true
             }
-            self.savedText = loaded.text
             self.savedSourceVersion = loaded.sourceVersion
             self.reusableTextReadOptions = loaded.hasStableTextDecoder ? textRead : nil
             self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
@@ -2337,7 +2357,7 @@ final class FileTab: nonisolated Identifiable {
 
     private func cancelReload() {
         cancelSourceInputPreparation()
-        refreshPending = false
+        reloadDemand = .scheduled
         reloadTask?.cancel()
         reloadTask = nil
         reloadGeneration &+= 1

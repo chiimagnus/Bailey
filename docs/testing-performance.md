@@ -35,6 +35,8 @@
 | 空间切换 | 选中状态更新时间、目标编辑器挂载时间，以及实际操作可用性 |
 
 比较冷启动内存时，用同尺寸的独立 Release 窗口和相同夹具，分别测空窗、单终端及逐项增加内容后的稳定占用。
+独立窗口使用 `make build:dev CONFIGURATION=Release`；该入口关闭并在成品中核查覆盖率插桩。
+只看到 Release 优化级别或签名不能证明没有插桩；不得拿 Debug 安装包或覆盖率测试产物作同组对照。
 重复冷启动，并在每次启动稳定后取多次样本。分开记录主进程、Shell 和确认归属的 WebKit 进程的物理占用，
 RSS 只作诊断；不要把不同布局或活动状态的样本当成回归证据。
 另测多项目长会话及关闭后的稳定占用。空窗或单终端的结果不能代替已打开文件、Git 和 Diff 的日常工作区。
@@ -61,6 +63,15 @@ RSS 只作诊断；不要把不同布局或活动状态的样本当成回归证�
 ```sh
 BAILEY_LARGE_EDITOR_BENCHMARK=1 TEST_RUNNER_BAILEY_LARGE_EDITOR_BENCHMARK=1 make test:ui CONFIGURATION=Release \
   ONLY_TESTING=BaileyUITests/EditorNavigationUITests/testMaximumPlainTextPreservesNativeInputSaveUndoAndReopen
+```
+
+要区分普通删除与恢复已保存正文的成本，用同一份接近 32 MiB 的 Unicode 源码做配对测量。
+首尾各 30 对，交替顺序；两组都插入再删除同一个字符，只有一组保留等长的首字母修改。
+`FILETAB_DELETE` 只计原生删除同步耗时，不含插入、状态断言、恢复夹具或上屏。
+
+```sh
+BAILEY_LARGE_EDITOR_BENCHMARK=1 TEST_RUNNER_BAILEY_LARGE_EDITOR_BENCHMARK=1 make test CONFIGURATION=Release TEST_WORKERS=1 \
+  ONLY_TESTING=BaileyTests/NativeFileTabTests/testThirtyTwoMiBFileTabActuallyEditsAndPublishesExactLocalBytes
 ```
 
 大文件标签关闭后 RSS 不回落时，先核查真实文件／TextKit 所有者、旧 `NSTextStorage` 的正文长度，

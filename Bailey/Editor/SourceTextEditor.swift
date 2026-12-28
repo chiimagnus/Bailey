@@ -604,11 +604,11 @@ struct SourceTextEditor: NSViewRepresentable {
         private func handleNativeCharacterEdit(_ precise: NativeCodeTextView.CharacterReplacement?) {
             guard let file, file.editorCoordinator === self else { return }
             if let precise {
-                file.recordNativeReplacement(removing: precise.removed, inserting: precise.inserted)
+                file.recordNativeReplacement(in: precise.range, removing: precise.removed, inserting: precise.inserted)
             } else {
                 file.nativeTextChangedWithoutReplacement()
+                file.refreshDirtyState()
             }
-            file.refreshDirtyState()
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
