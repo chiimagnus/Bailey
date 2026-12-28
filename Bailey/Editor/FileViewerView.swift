@@ -124,7 +124,8 @@ final class FileTab: nonisolated Identifiable {
     private var acceptedUndoManager: UndoManager { acceptedTextDocument.undoManager }
     @ObservationIgnored private var textEditDelta = TextEditDelta()
     @ObservationIgnored private var nativeEditObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var pendingStorageChange = false
+    @ObservationIgnored private var dirtyBeforeStorageChange: Bool?
+    @ObservationIgnored private var insertionFromClean: NSRange?
     @ObservationIgnored private var pendingStorageChangeCheck = false
     @ObservationIgnored var text: String { nativeDocument?.storage.string ?? "" }
     /// The content as last loaded from or saved to disk. `isDirty` is the
@@ -232,7 +233,8 @@ final class FileTab: nonisolated Identifiable {
         reusableTextReadOptions = nil
         savedTextPreservesOriginalBytes = false
         pendingTextPublication = nil
-        pendingStorageChange = false
+        dirtyBeforeStorageChange = nil
+        insertionFromClean = nil
         textEditDelta = .init()
     }
 
@@ -355,7 +357,8 @@ final class FileTab: nonisolated Identifiable {
         if pendingMarkdownFragment != nil { pendingMarkdownFragment = nil }
         preparedLineWidths = nil
         cancelSourceInputPreparation()
-        pendingStorageChange = true
+        if dirtyBeforeStorageChange != nil { nativeTextChangedWithoutReplacement() }
+        dirtyBeforeStorageChange = isDirty
         if !isDirty {
             isDirty = true
             invalidateReload()
@@ -365,9 +368,8 @@ final class FileTab: nonisolated Identifiable {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.pendingStorageChangeCheck = false
-            guard self.pendingStorageChange else { return }
-            self.pendingStorageChange = false
-            self.textEditDelta.invalidate()
+            guard self.dirtyBeforeStorageChange != nil else { return }
+            self.nativeTextChangedWithoutReplacement()
             self.refreshDirtyState()
         }
     }
@@ -1510,8 +1512,7 @@ final class FileTab: nonisolated Identifiable {
            editorCoordinator?.appendText(suffix) == true { return }
         let range = NSRange(location: acceptedTextStorage.length, length: 0)
         acceptedTextStorage.replaceCharacters(in: range, with: suffix)
-        recordNativeReplacement(removing: "", inserting: suffix)
-        refreshDirtyState()
+        recordNativeReplacement(in: range, removing: "", inserting: suffix)
     }
 
     /// Re-checks this tab against the project's connections: adopts a live
@@ -1602,13 +1603,27 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
-    func recordNativeReplacement(removing old: String, inserting new: String) {
-        pendingStorageChange = false
+    func recordNativeReplacement(in range: NSRange, removing old: String, inserting new: String) {
+        let wasDirty = dirtyBeforeStorageChange
+        dirtyBeforeStorageChange = nil
+        let previous = insertionFromClean
+        insertionFromClean = nil
+        if wasDirty == true, range == previous, new.isEmpty, pendingTextPublication == nil,
+           acceptedTextStorage.length == (savedText as NSString).length {
+            textEditDelta = .init()
+            isDirty = false
+            return
+        }
+        if wasDirty == false, range.length == 0, !new.isEmpty {
+            insertionFromClean = NSRange(location: range.location, length: new.utf16.count)
+        }
         textEditDelta.record(removing: old, inserting: new)
+        refreshDirtyState()
     }
 
     func nativeTextChangedWithoutReplacement() {
-        pendingStorageChange = false
+        dirtyBeforeStorageChange = nil
+        insertionFromClean = nil
         textEditDelta.invalidate()
     }
 
@@ -2120,6 +2135,7 @@ final class FileTab: nonisolated Identifiable {
         reusableTextReadOptions = nil
         // The acknowledged bytes were produced by strict prepareSave.
         savedTextPreservesOriginalBytes = true
+        insertionFromClean = nil
         textEditDelta.rebase(onto: deltaAtWrite)
         refreshDirtyState()
         saveError = nil

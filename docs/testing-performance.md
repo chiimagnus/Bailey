@@ -63,6 +63,15 @@ BAILEY_LARGE_EDITOR_BENCHMARK=1 TEST_RUNNER_BAILEY_LARGE_EDITOR_BENCHMARK=1 make
   ONLY_TESTING=BaileyUITests/EditorNavigationUITests/testMaximumPlainTextPreservesNativeInputSaveUndoAndReopen
 ```
 
+要区分普通删除与恢复已保存正文的成本，用同一份接近 32 MiB 的 Unicode 源码做配对测量。
+首尾各 30 对，交替顺序；两组都插入再删除同一个字符，只有一组保留等长的首字母修改。
+`FILETAB_DELETE` 只计原生删除同步耗时，不含插入、状态断言、恢复夹具或上屏。
+
+```sh
+BAILEY_LARGE_EDITOR_BENCHMARK=1 TEST_RUNNER_BAILEY_LARGE_EDITOR_BENCHMARK=1 make test CONFIGURATION=Release TEST_WORKERS=1 \
+  ONLY_TESTING=BaileyTests/NativeFileTabTests/testThirtyTwoMiBFileTabActuallyEditsAndPublishesExactLocalBytes
+```
+
 大文件标签关闭后 RSS 不回落时，先核查真实文件／TextKit 所有者、旧 `NSTextStorage` 的正文长度，
 再用 `vmmap` 区分 `Malloc Large/Small (empty)` 驻留页与实际物理占用，
 用 `heap` 区分活跃分配与分配器碎片；不能把空闲驻留页当成仍存活的完整正文，
